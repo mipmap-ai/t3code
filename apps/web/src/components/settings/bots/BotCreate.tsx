@@ -267,6 +267,7 @@ export function BotCreate({
         validateDirtyBotTriggerDrafts(host.triggers, {
           offersOnce: facts.offersOnce,
           webhookDenial: facts.webhookDenial,
+          requiresSignature: draft.runtimeMode === "full-access",
           nowMs,
           resolve: messages,
         }) ?? undefined,
@@ -1126,6 +1127,7 @@ export function BotCreate({
               timeZone={hostFacts(editing.environmentId).timeZone}
               offersOnce={hostFacts(editing.environmentId).offersOnce}
               webhookDenial={hostFacts(editing.environmentId).webhookDenial}
+              fullAccess={draft.runtimeMode === "full-access"}
               submitLabel={editing.isNew ? gt`Add trigger` : gt`Done`}
               onCancel={() => setEditing(null)}
               onRemove={

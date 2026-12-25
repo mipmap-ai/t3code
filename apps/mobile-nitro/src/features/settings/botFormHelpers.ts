@@ -356,10 +356,9 @@ export function applyBotSaveResult<
     nextErrors[failure.triggerId] = failure.message;
   }
   const hasFailures = result.botError !== null || result.failures.length > 0;
-  const botPersisted = result.botPersisted ?? result.botSaved;
   return {
     ...draft,
-    ...(botPersisted
+    ...(result.botSaved
       ? {
           bot: savedBot,
           botBaseline: savedBot,

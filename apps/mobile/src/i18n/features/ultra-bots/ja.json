@@ -480,6 +480,7 @@
   "5baa09b75a8a8535": "Unknown",
   "5c2fa3d27038c518": "When an event happens",
   "5c5af61f33de914c": "No Bots in this group.",
+  "5c6755dde7226a99": "フルアクセスのBotには署名付きWebhookが必要です。署名を有効にしてください。",
   "5c67637ee37c0d10": "Enable after creating",
   "5c7baf52969ddf5d": ["Update ", ["host"], " to include its run activity."],
   "5cfd3ba2e3b06539": "Could not save progress on this device",

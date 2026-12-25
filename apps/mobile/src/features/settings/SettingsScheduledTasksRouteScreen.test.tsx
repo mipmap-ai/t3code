@@ -549,7 +549,7 @@ describe("scheduled task batched edits", () => {
           description: "",
           instructions: "Prompt",
           scheduling: "self",
-          limitMinutes: null,
+          limitMinutes: 15,
           runtimeMode: "approval-required",
         }),
       },

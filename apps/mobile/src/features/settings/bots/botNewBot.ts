@@ -26,6 +26,7 @@ import {
   type ScheduledTaskThreadMode,
   type UltraBot,
 } from "@t3tools/contracts";
+import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 
 export type NewBotCloudMode = "local" | "pinned" | "any";
 
@@ -323,6 +324,7 @@ export function newBotIssues(
       const message = validateBotTriggerDraft(newBotTriggerForHost(trigger, environmentId), {
         offersOnce: context.offersOnce,
         webhookDenial: context.webhookDenial,
+        requiresSignature: context.runtimeMode === "full-access",
         nowMs,
         ...(resolve ? { resolve } : {}),
       });
@@ -352,7 +354,7 @@ function hostBot(
     interactionMode: "default",
     threadMode: NEW_BOT_THREAD_MODE,
     scheduling: "disabled",
-    limitMinutes: null,
+    limitMinutes: DEFAULT_BOT_LIMIT_MINUTES,
     ...(draft.cloudMode === "local" ? {} : { cloudMode: draft.cloudMode }),
   };
 }

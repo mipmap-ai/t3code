@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./appBranding": "./src/appBranding.ts",
+    "./botReadiness": "./src/botReadiness.ts",
     "./directoryEntries": "./src/directoryEntries.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
