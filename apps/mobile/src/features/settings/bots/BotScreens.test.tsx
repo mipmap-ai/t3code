@@ -435,7 +435,6 @@ function button(label: string) {
 }
 describe("scheduled task batched edits", () => {
   it("keeps the draft and refuses Bot submission until the host updates", async () => {
-    expect(fabSuppressionCount).toBe(0);
     const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
     if (!editor) throw new Error("Missing editor");
     const renderEditor = () =>
@@ -2153,6 +2152,70 @@ describe("scheduled task batched edits", () => {
     expect(fabSuppressionCount).toBe(0);
     expect(container.textContent).toContain("Every 6 hours");
     expect(container.textContent).not.toContain("360");
+  });
+
+  it("submits the selected interval when saved before React commits", async () => {
+    expect(fabSuppressionCount).toBe(0);
+    await act(async () => {
+      button("Interval").click();
+      button("Save changes").click();
+    });
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({
+        id: "task",
+        requireExisting: true,
+        schedule: { type: "interval", everyMs: 3_600_000 },
+      }),
+    });
+  });
+  it("keeps a fixed time on a DST spring-forward day in the phone's zone", () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    const previousZone = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // 02:00 to 02:59 does not exist in New York on this day.
+    vi.setSystemTime(new Date("2026-03-08T12:00:00-04:00"));
+    try {
+      act(() =>
+        startScheduledTaskEditor({
+          ...editor,
+          draft: { ...editor.draft, schedule: { ...editor.draft.schedule, timeOfDay: "02:30" } },
+        }),
+      );
+      const timeRow = Array.from(container.querySelectorAll("button")).find((element) =>
+        element.textContent?.startsWith("Time"),
+      );
+      if (!timeRow) throw new Error("Missing time row");
+      const label = timeRow.textContent;
+      act(() => timeRow.click());
+      const picker = mocks.timePicker;
+      if (!picker) throw new Error("Missing time picker");
+      // Native pickers keep the value's date and set the chosen local hour and minute.
+      const picked = new Date(picker.value);
+      picked.setHours(2, 30);
+      act(() => picker.onValueChange({}, picked));
+      expect({
+        label,
+        pickerTime: [picker.value.getHours(), picker.value.getMinutes()],
+        saved: appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.schedule
+          .timeOfDay,
+      }).toEqual({
+        label: `Time${new Date(Date.UTC(2000, 0, 1, 2, 30)).toLocaleTimeString([], {
+          hour: "numeric",
+          minute: "2-digit",
+          timeZone: "UTC",
+        })}`,
+        pickerTime: [2, 30],
+        saved: "02:30",
+      });
+    } finally {
+      vi.useRealTimers();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
   });
 
   it("separates Bots and Scheduled tasks into dedicated pages with positive and negative coverage", () => {
