@@ -223,15 +223,16 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     run: (typeof runs)[number] = shownRun,
     now?: number,
   ) => {
+    const staysOnMachine = environmentId === draftThread?.environmentId;
     // A multiple-model send that stays on its machine keeps the instances picked for it.
-    const keepsInstances =
-      !!fanoutSelections?.length && environmentId === draftThread?.environmentId;
+    const keepsInstances = !!fanoutSelections?.length && staysOnMachine;
     return findMatchingBalancedProvider({
       providers: providersByEnvironment.get(environmentId) ?? [],
       settings: environmentById.get(environmentId)?.serverConfig?.settings,
       projectId,
       ...run,
       requireModelMatch,
+      keepPreferred: staysOnMachine,
       usage: now === undefined || keepsInstances ? undefined : usageOn(environmentId, now),
     });
   };

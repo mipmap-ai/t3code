@@ -405,7 +405,7 @@ describe("load balancing shared project machines", () => {
     const withoutModel = makeProvider("antigravity", "antigravity", {
       models: [{ slug: "gemini-3", name: "Gemini 3", isCustom: false, capabilities: null }],
     });
-    const match = (providers: ServerProvider[], requireModelMatch = false) =>
+    const match = (providers: ServerProvider[], requireModelMatch = false, keepPreferred = false) =>
       findMatchingBalancedProvider({
         providers,
         projectId: null,
@@ -413,10 +413,14 @@ describe("load balancing shared project machines", () => {
         driver: ProviderDriverKind.make("antigravity"),
         model: "gemini-4-neon",
         requireModelMatch,
+        keepPreferred,
       })?.instanceId ?? null;
     expect(match([checking])).toBe("antigravity");
     expect(match([checking], true)).toBeNull();
     expect(match([checking, airProviders[1]!])).toBe("antigravity_easyproxy");
+    // On the draft's own host that would swap the account the user picked.
+    expect(match([checking, airProviders[1]!], false, true)).toBe("antigravity");
+    expect(match([withoutModel, airProviders[1]!], false, true)).toBe("antigravity_easyproxy");
     expect(match([withoutModel])).toBeNull();
     expect(match([{ ...withoutModel, modelsIncomplete: true }])).toBe("antigravity");
   });

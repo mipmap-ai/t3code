@@ -213,6 +213,8 @@ export function findMatchingBalancedProvider(input: {
   readonly driver: ProviderDriverKind | null;
   readonly model?: string | null | undefined;
   readonly requireModelMatch?: boolean | undefined;
+  /** For the draft's own host: only a list that rules the model out moves it to another account. */
+  readonly keepPreferred?: boolean | undefined;
   readonly usage?: BalancedUsage | undefined;
 }): ServerProvider | null {
   const offersModel = (provider: ServerProvider) =>
@@ -238,7 +240,9 @@ export function findMatchingBalancedProvider(input: {
   });
   const offering = eligible.filter(offersModel);
   const matches = offering.length > 0 ? offering : eligible;
-  const exact = matches.filter(({ instanceId }) => instanceId === input.preferredInstanceId);
+  const exact = (input.keepPreferred ? eligible : matches).filter(
+    ({ instanceId }) => instanceId === input.preferredInstanceId,
+  );
   const sameDriver = input.driver !== null || input.preferredInstanceId === null ? matches : [];
   const choices = [...exact, ...sameDriver];
   const { model, usage } = input;
