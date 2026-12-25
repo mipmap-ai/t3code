@@ -314,7 +314,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       canSendFileFrom(file, maxBytes, environment.environmentId),
     );
   };
-  // Not only while Auto balance is on: a send that started on it can be left with one machine.
+  // Not only while Auto balance is on: it can turn off while a send that started on it is picking,
+  // as when one machine is left or the last used one comes back.
   const usableEnvironments = draftId
     ? logicalProjectEnvironments
         .filter((candidate) => {
@@ -343,7 +344,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const environmentsWithModel = environmentsWithProvider(true);
   const eligibleEnvironmentIds =
     environmentsWithModel.length > 0 ? environmentsWithModel : environmentsWithProvider(false);
-  const draftEnvironmentId = automaticEnvironment ? (draftThread?.environmentId ?? null) : null;
+  const draftEnvironmentId = draftThread?.environmentId ?? null;
   const linkedEnvironments = useLinkedEnvironments(draftEnvironmentId);
   const loadBalancingCandidates = environmentsReadingEveryThread({
     threadContexts: referencedThreadContexts,
@@ -451,11 +452,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         current.input.selectedProvider === selectedProvider &&
         current.input.activeProviderInstanceId === activeProviderInstanceId &&
         draftMatches &&
-        (readEdits === null ||
-          // Auto balance also turns off when one machine is left, which this send may still use.
-          ((current.input.automaticEnvironment ||
-            current.input.logicalProjectEnvironments.length === 1) &&
-            readEdits({ keepWatching: true }) === "ready"))
+        (readEdits === null || readEdits({ keepWatching: true }) === "ready")
         ? current
         : null;
     };

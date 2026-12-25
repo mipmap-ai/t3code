@@ -1732,7 +1732,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const referencedThreadContexts = useComposerDraftStore(
     useShallow((store) => {
-      if (!automaticEnvironment) return EMPTY_THREAD_CONTEXTS;
+      if (!draftId) return EMPTY_THREAD_CONTEXTS;
       const draft = store.getComposerDraft(composerDraftTarget);
       if (!draft?.threadContexts.length) return EMPTY_THREAD_CONTEXTS;
       // Linked prompts can replace text without pruning stored context records.
