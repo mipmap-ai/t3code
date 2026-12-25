@@ -466,6 +466,22 @@ export function useComposerSend(input: ComposerSendInput) {
     respondingRequestIdsRef.current = respondingRequestIds;
   }, [pendingApprovals, respondingRequestIds]);
 
+  const offerUnsentDraft = (unsentDraftId: DraftId, title: string, description: string) => {
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title,
+        description,
+        actionProps: {
+          children: m(msg("Open draft")),
+          onClick: () => {
+            void navigate({ to: "/draft/$draftId", params: { draftId: unsentDraftId } });
+          },
+        },
+      }),
+    );
+  };
+
   const onSend = async (
     e?: { preventDefault: () => void },
     dispatchMode: ComposerDispatchMode = "auto",
@@ -2020,21 +2036,12 @@ export function useComposerSend(input: ComposerSendInput) {
           draftId &&
           (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey)
         ) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title:
-                submissionIntent === "background"
-                  ? m(msg("Background task failed"))
-                  : m(msg("Could not start thread")),
-              description: thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
-              actionProps: {
-                children: m(msg("Open draft")),
-                onClick: () => {
-                  void navigate({ to: "/draft/$draftId", params: { draftId } });
-                },
-              },
-            }),
+          offerUnsentDraft(
+            draftId,
+            submissionIntent === "background"
+              ? m(msg("Background task failed"))
+              : m(msg("Could not start thread")),
+            thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
           );
         }
       }
@@ -2051,18 +2058,37 @@ export function useComposerSend(input: ComposerSendInput) {
 
   const onSendLatest = useStableCallback(onSend);
   // Runs in the latest render: a send that moved its draft to another machine changed its route.
-  const reportDraftChangedBeforeSend = useStableCallback((sentDraftId: DraftId | null) => {
-    if (
-      draftId !== sentDraftId ||
-      currentRouteThreadKeyRef.current !== routeThreadKey ||
-      !activeThread
-    )
-      return;
-    setThreadError(
-      activeThread.id,
-      m(msg("Draft changed while preparing this message. Review it and send again.")),
-    );
-  });
+  const reportUnsentDraft = useStableCallback(
+    (sentDraftId: DraftId, draftStatus: ReturnType<ReturnType<typeof watchComposerSendEdits>>) => {
+      const { getDraftSession, getComposerDraft } = useComposerDraftStore.getState();
+      const sentDraft = getDraftSession(sentDraftId);
+      // The user discarded it, so there is nothing left to send.
+      if (!sentDraft || sentDraft.promotedTo) return;
+      if (
+        draftId !== sentDraftId ||
+        currentRouteThreadKeyRef.current !== routeThreadKey ||
+        !activeThread
+      )
+        return offerUnsentDraft(
+          sentDraftId,
+          m(msg("Could not start thread")),
+          m(msg("Failed to send message.")),
+        );
+      const reason = m(
+        msg("Draft changed while preparing this message. Review it and send again."),
+      );
+      if (draftStatus !== "attachments-cancelled") return setThreadError(activeThread.id, reason);
+      if (!composerDraftHasUserContent(getComposerDraft(sentDraftId))) return;
+      // A toast, because the thread's error already names the attachment that failed.
+      toastManager.add(
+        stackedThreadToast({
+          type: "warning",
+          title: m(msg("Message not sent")),
+          description: reason,
+        }),
+      );
+    },
+  );
   const waitBeforeSend = async <T>(pending: Promise<T>) => {
     const finishWatching = watchComposerSendEdits(composerDraftTarget);
     const fanoutSelectionsAtom = draftFanoutSelectionsAtom(routeThreadKey);
@@ -2082,30 +2108,35 @@ export function useComposerSend(input: ComposerSendInput) {
       !Equal.equals(fanoutSelections, appAtomRegistry.get(fanoutSelectionsAtom))
         ? "edited"
         : watchedStatus;
-    const sameRoute = currentRouteThreadKeyRef.current === routeThreadKey;
-    if (draftStatus === "edited") reportDraftChangedBeforeSend(draftId);
-    return { result, draftReady: draftStatus === "ready", sameRoute };
+    return { result, draftStatus };
   };
   const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
     const refresh =
       args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
         ? null
         : refreshBeforeSend(isGitRepo);
-    if (refresh === null) return onSend(...args);
-    const { result, draftReady } = await waitBeforeSend(refresh);
-    if (!draftReady) return;
-    if (result === "changed") return reportDraftChangedBeforeSend(draftId);
-    if (result) return onSendLatest(...args);
+    if (refresh === null || draftId === null) return onSend(...args);
+    const { result, draftStatus } = await waitBeforeSend(refresh);
+    if (result === false) return;
+    if (result === "changed" || draftStatus !== "ready")
+      return reportUnsentDraft(draftId, draftStatus);
+    return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
-    if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
-    const { result, draftReady, sameRoute } = await waitBeforeSend(workspaceDefault);
-    if (result === "moved") reportDraftChangedBeforeSend(draftId);
-    if (result === false || result === "moved" || !draftReady || !sameRoute) return;
+    if (workspaceDefault === null || draftId === null) return sendWithEnvironmentRefresh(...args);
+    const { result, draftStatus } = await waitBeforeSend(workspaceDefault);
+    // The checkout it waited for failed or was dismissed, which that checkout's toast shows.
+    if (result === false) return;
+    if (
+      result === "moved" ||
+      draftStatus !== "ready" ||
+      currentRouteThreadKeyRef.current !== routeThreadKey
+    )
+      return reportUnsentDraft(draftId, draftStatus);
     return sendWithEnvironmentRefreshLatest(...args);
   };
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
