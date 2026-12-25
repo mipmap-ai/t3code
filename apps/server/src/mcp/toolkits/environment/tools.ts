@@ -82,7 +82,7 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
     preferences: Schema.Struct(PreferenceFields),
     /** Absent while set to Never auto, and from older servers, which may refuse the worktree such a task starts in. */
     takesAutoTasks: Schema.optionalKey(Schema.Literal(true)),
-    /** Absent while nobody has chosen, and from older servers. */
+    /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
   }),
 })
