@@ -81,6 +81,7 @@ import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCi
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { areUsedUp, billingOf } from "@t3tools/shared/providerBilling";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -183,7 +184,7 @@ import {
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
-import { AUTO_ENVIRONMENT } from "../peer/AutoPlacement.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
@@ -1718,6 +1719,7 @@ const make = Effect.gen(function* () {
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const refuseBanned = yield* bannedModelRefusal;
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3464,6 +3466,10 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const sources = Option.isSome(usageLimitSources)
+        ? yield* usageLimitSources.value.current
+        : [];
+      const now = yield* Clock.currentTimeMillis;
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3499,11 +3505,19 @@ const make = Effect.gen(function* () {
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
               isFavorite(model),
           });
+          const [billing, ...otherBilling] = new Set(
+            listed.map((model) => billingOf(provider, sources, model.slug)),
+          );
+          const usedUp = areUsedUp(
+            listed.map((model) => ({ provider, sources, model: model.slug })),
+            now,
+          );
           return {
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
-            models: listed.map((model) => {
+            ...(billing && otherBilling.length === 0 ? { billing } : {}),
+            models: listed.map((model, index) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
                 id: model.slug,
@@ -3512,6 +3526,7 @@ const make = Effect.gen(function* () {
                   : { label: model.name }),
                 ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
                 ...(isFavorite(model) ? { favorite: true as const } : {}),
+                ...(usedUp[index] ? { usedUp: true as const } : {}),
               };
             }),
             ...(omitted === 0 ? {} : { omittedModels: omitted }),
@@ -3538,7 +3553,7 @@ const make = Effect.gen(function* () {
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, asked) {
       let input = asked;
-      if (asked.target?.environmentId === AUTO_ENVIRONMENT) {
+      if (asked.target?.environmentId === PeerForwarding.AUTO_ENVIRONMENT) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
         const { environmentId: _auto, ...target } = asked.target;
         const here = Effect.gen(function* () {
@@ -3549,11 +3564,7 @@ const make = Effect.gen(function* () {
             cwd: yield* parentWorkspaceCwd(parent),
           });
           return {
-            providerInstanceId: resolved.modelSelection.instanceId,
-            model: resolved.modelSelection.model,
-            ...(target.model === undefined || target.model === resolved.modelSelection.model
-              ? {}
-              : { options: resolved.modelSelection.options }),
+            modelSelection: resolved.modelSelection,
             runtimeMode: yield* resolveRuntimeMode(
               parent.thread.runtimeMode,
               asked.runtimeMode,

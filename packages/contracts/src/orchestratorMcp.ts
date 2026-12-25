@@ -765,10 +765,16 @@ export const OrchestratorMcpModelOption = Schema.Struct({
 });
 export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 
+/** Whether runs come out of a plan or are charged for one by one. */
+export const ProviderBilling = Schema.Literals(["subscription", "pay-per-use"]);
+export type ProviderBilling = typeof ProviderBilling.Type;
+
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
   displayName: Schema.NullOr(Schema.String),
+  /** How runs on the listed models are paid for. Omitted when that is unknown or differs by model. */
+  billing: Schema.optional(ProviderBilling),
   models: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -777,6 +783,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
+      /** Set only while the subscription has nothing left for this model. */
+      usedUp: Schema.optional(Schema.Literal(true)),
     }),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */

@@ -72,6 +72,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -79,7 +80,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
-import { AUTO_ENVIRONMENT } from "./AutoPlacement.ts";
+import * as AutoPlacement from "./AutoPlacement.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -177,6 +178,8 @@ interface BoxThread {
     readonly cpuUtilization: number;
     readonly memory: HostPressureLevel;
   }>;
+  /** The Codex both machines have, as the box reports its sign-in and usage. */
+  readonly codex: Ref.Ref<ServerProvider>;
   /** Once set, the box's thread calls go to this real orchestration. */
   readonly real: Ref.Ref<ThreadManagement.ThreadManagementService["Service"] | null>;
 }
@@ -219,6 +222,7 @@ const makeBoxThread = Effect.gen(function* () {
     queuedStarted: yield* Deferred.make<void>(),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     machine: yield* Ref.make<BoxLoad>({ cpuUtilization: 0.1, memory: "none" }),
+    codex: yield* Ref.make(sharedCodex),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
   } satisfies BoxThread;
 });
@@ -842,7 +846,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
         ),
       ),
     ),
-    Layer.provide(ProviderRegistryMock.layer([boxClaude, sharedCodex])),
+    Layer.provide(layerProviders(thread.codex, boxClaude)),
     Layer.provide(ProviderAdapterRegistry.layerFromAdapters([boxClaudeAdapter, adapter])),
     Layer.provide(
       Layer.effect(
@@ -898,6 +902,18 @@ const sharedCodex: ServerProvider = {
   skills: [],
 };
 
+/** One machine's providers, whose shared Codex a test can sign in another way. */
+const layerProviders = (codex: Ref.Ref<ServerProvider>, ...others: ReadonlyArray<ServerProvider>) =>
+  Layer.effect(
+    ProviderRegistry.ProviderRegistry,
+    Effect.map(ProviderRegistry.ProviderRegistry, (mock) =>
+      ProviderRegistry.ProviderRegistry.of({
+        ...mock,
+        getProviders: Effect.map(Ref.get(codex), (shared) => [...others, shared]),
+      }),
+    ),
+  ).pipe(Layer.provide(ProviderRegistryMock.layer()));
+
 /** A Claude instance only the box has. */
 const boxClaude: ServerProvider = {
   instanceId: ProviderInstanceId.make("claude-box"),
@@ -941,6 +957,7 @@ const makeLaptop = (
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
+    const codex = yield* Ref.make(sharedCodex);
     const layerDatabase = Layer.succeedContext(database);
     const layerOrchestrator = Layer.mergeAll(
       layerDatabase,
@@ -990,6 +1007,7 @@ const makeLaptop = (
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
+          Layer.provideMerge(AutoPlacement.layer),
           Layer.provide(McpToolkitSupport.layerHostResources(laptopLoad)),
           Layer.provide(
             Layer.effect(
@@ -1030,7 +1048,7 @@ const makeLaptop = (
           ),
         ),
       ),
-      Layer.provide(ProviderRegistryMock.layer([sharedCodex])),
+      Layer.provide(layerProviders(codex)),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
       Layer.provide(layerSettings),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
@@ -1049,6 +1067,7 @@ const makeLaptop = (
     const here = yield* Layer.build(layerHere);
     const server = Context.get(here, McpServer.McpServer);
     return {
+      codex,
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
@@ -1613,12 +1632,8 @@ it.effect("an auto task goes to the machine with room once, however often it is 
       expect(yield* Ref.get(thread.launched)).toBe(launched);
       const next = yield* a.remote.place(
         parentScope,
-        { task: "Another suite.", target: { environmentId: AUTO_ENVIRONMENT } },
-        Effect.succeed({
-          providerInstanceId: instanceId,
-          model: modelSelection.model,
-          runtimeMode: "full-access",
-        }),
+        { task: "Another suite.", target: { environmentId: PeerForwarding.AUTO_ENVIRONMENT } },
+        Effect.succeed({ modelSelection, runtimeMode: "full-access" }),
       );
       expect(next.target).toEqual({});
     }),
@@ -1632,12 +1647,8 @@ it.effect("auto keeps off a machine set to Never auto, on either side", () =>
       const placed = a.remote
         .place(
           parentScope,
-          { task: "Anywhere.", target: { environmentId: AUTO_ENVIRONMENT } },
-          Effect.succeed({
-            providerInstanceId: instanceId,
-            model: modelSelection.model,
-            runtimeMode: "full-access",
-          }),
+          { task: "Anywhere.", target: { environmentId: PeerForwarding.AUTO_ENVIRONMENT } },
+          Effect.succeed({ modelSelection, runtimeMode: "full-access" }),
         )
         .pipe(Effect.map(({ target }) => target?.environmentId ?? laptop.environmentId));
       const setBox = (neverAuto: boolean) =>
@@ -1661,6 +1672,45 @@ it.effect("auto keeps off a machine set to Never auto, on either side", () =>
       expect(yield* placed).toBe(box.environmentId);
       yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
       expect(yield* placed).toBe(laptop.environmentId);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("auto only moves a task to an account that is paid for the same way", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0, memory: "none" });
+      const placed = (here: ServerProvider, there: ServerProvider) =>
+        Effect.gen(function* () {
+          yield* Ref.set(a.codex, here);
+          yield* Ref.set(thread.codex, there);
+          const { target } = yield* a.remote.place(
+            parentScope,
+            { task: "Anywhere.", target: { environmentId: PeerForwarding.AUTO_ENVIRONMENT } },
+            Effect.succeed({ modelSelection, runtimeMode: "full-access" }),
+          );
+          return target?.environmentId ?? laptop.environmentId;
+        });
+      const unknown = sharedCodex;
+      const apiKey = { ...sharedCodex, auth: { ...sharedCodex.auth, type: "apiKey" } };
+      const plan = { ...sharedCodex, auth: { ...sharedCodex.auth, type: "chatgpt" } };
+      const planUsed = (usedPercent: number): ServerProvider => ({
+        ...plan,
+        usageLimits: {
+          checkedAt: "1970-01-01T00:00:00.000Z",
+          windows: [{ id: "primary", kind: "session", label: "Session", usedPercent }],
+        },
+      });
+
+      expect(yield* placed(plan, planUsed(99))).toBe(box.environmentId);
+      expect(yield* placed(plan, planUsed(100))).toBe(laptop.environmentId);
+      expect(yield* placed(plan, apiKey)).toBe(laptop.environmentId);
+      // As a machine on an older version is, which does not report its billing.
+      expect(yield* placed(plan, unknown)).toBe(laptop.environmentId);
+      expect(yield* placed(unknown, apiKey)).toBe(laptop.environmentId);
+      expect(yield* placed(apiKey, plan)).toBe(laptop.environmentId);
+      expect(yield* placed(apiKey, apiKey)).toBe(box.environmentId);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
