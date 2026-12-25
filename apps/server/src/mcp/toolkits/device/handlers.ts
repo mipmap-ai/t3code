@@ -314,9 +314,10 @@ const handlers = {
           Object.entries(state.hostStatuses).filter(([id]) => !hostId || id === hostId),
         ),
         hosts: hostId ? state.hosts.filter((host) => host.id === hostId) : state.hosts,
-        devices: hostId
-          ? state.devices.filter((device) => device.hostId === hostId)
-          : state.devices,
+        // Agents tend to take the first device that fits, and a running one costs no extra memory.
+        devices: state.devices
+          .filter((device) => !hostId || device.hostId === hostId)
+          .sort((a, b) => Number(b.booted) - Number(a.booted)),
         open,
       };
     }).pipe(Effect.mapError(toolError)),
