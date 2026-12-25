@@ -247,6 +247,40 @@ class PrepareUpdateTests(unittest.TestCase):
         self.assertEqual(web.splitlines()[1].strip(), "apps/web/src/both.ts (automatic) for panes")
         self.assertNotIn("clash.ts", web)
 
+    def test_steps_reach_the_release_one_small_merge_at_a_time(self) -> None:
+        first = self.commit(self.upstream, {"apps/server/src/clash.ts": edited(l1="upstream\n")})
+        middle = self.commit(self.upstream, {"apps/web/src/new.ts": "new\n"})
+        self.release("1.1.0", {"apps/web/src/both.ts": edited(l1="upstream\n")})
+        step = ("--prepare", BRANCH, "--step", "1")
+
+        self.updates(*step, code=1)
+        self.assertEqual(self.git(self.ultra, "rev-parse", "MERGE_HEAD"), middle)
+        self.assertNotEqual(first, middle)
+        self.updates("--prepare", BRANCH, code=1)  # a step is resumed only as a step
+        # A release published meanwhile only moves the goal.
+        goal = self.release("1.2.0", {"apps/web/src/newer.ts": "newer\n"})
+        (self.ultra / "apps/server/src/clash.ts").write_text(edited(l1="both\n"))
+        self.git(self.ultra, "add", "-A")
+        self.assertIn("2 upstream commits are left", self.updates(*step))
+        self.assertFalse((self.ultra / "mipmap/upstream.json").exists())
+        self.assertIn("clash.ts (resolved", self.updates("--review", "apps/server"))
+        self.assertIn("part of a release", self.updates("--verify", code=1))
+        # Also when the steps arrive through another branch.
+        self.git(self.ultra, "switch", "-q", "-c", "other", "ultra")
+        self.git(self.ultra, "merge", "-q", "--no-ff", "-m", "bring steps", BRANCH)
+        self.assertIn("part of a release", self.updates("--verify", code=1))
+        self.git(self.ultra, "switch", "-q", BRANCH)
+
+        self.updates(*step, code=1)
+        self.assertEqual(self.git(self.ultra, "rev-parse", "MERGE_HEAD"), goal)
+        (self.ultra / "apps/web/src/both.ts").write_text(edited(l1="both\n"))
+        self.git(self.ultra, "add", "-A")
+        self.assertIn("Merged T3 Code v1.2.0", self.updates(*step))
+        record = json.loads((self.ultra / "mipmap/upstream.json").read_text())
+        self.assertEqual(record, {"version": "1.2.0", "commit": goal})
+        self.assertIn("both.ts (resolved", self.updates("--review", "apps/web"))
+        self.assertIn("Nothing to do", self.updates(*step))
+
     def test_refuses_unsafe_checkouts(self) -> None:
         commit = self.clean_release()
         self.refuse("shared branch", branch="ultra")
