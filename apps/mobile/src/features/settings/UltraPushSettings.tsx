@@ -117,7 +117,7 @@ export function UltraPushSettings() {
               ))}
             </SettingsSection>
             <SettingsSection
-              footer={gt`Previews send project names, account names, text, and thumbnails through Cloudflare and Apple or Google. Your device settings control what appears on the lock screen.`}
+              footer={gt`Previews send project names, account names, text, and thumbnails through Cloudflare and Apple or Google. For watched tags, Cloudflare keeps thread titles and tag names until 5 minutes after the last update, and they can be recovered for 30 days. Your device settings control what appears on the lock screen.`}
             >
               <SettingsSwitchRow
                 label={gt`Content previews`}
