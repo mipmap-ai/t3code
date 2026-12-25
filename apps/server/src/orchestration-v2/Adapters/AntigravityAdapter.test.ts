@@ -1947,7 +1947,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         yield* agy.send(AGY_USAGE);
         yield* TestClock.adjust("3 seconds");
         assert.equal((yield* wake.awaitTerminal()).status, "completed");
-        assert.include(agy.harness.assistantText(wake), "Here is the chart.");
+        assert.equal(agy.harness.assistantText(wake), "Here is the chart.");
       }).pipe(Effect.provide(layerSession)),
   );
 
@@ -1969,7 +1969,10 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       yield* TestClock.adjust("16 minutes");
       const terminal = yield* next.awaitTerminal();
       assert.equal(terminal.status, "failed");
-      assert.include(terminal.failure?.message, "sent nothing for 15 minutes");
+      assert.equal(
+        terminal.failure?.message,
+        "Antigravity sent nothing for 15 minutes, so T3 Code stopped the turn and restarted the agent. Send a message to continue.",
+      );
     }).pipe(Effect.provide(layerSession)),
   );
 
