@@ -4,6 +4,7 @@ import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import { createEnvironmentSubscriptionAtomFamily } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -26,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   refs: vi.fn(),
   readFile: vi.fn(),
   session: vi.fn(),
+  readScope: vi.fn(),
   presentation: vi.fn(),
   registry: vi.fn(),
   drafts: vi.fn(),
@@ -81,6 +83,7 @@ vi.mock("../../state/projects", () => ({
 }));
 vi.mock("../../state/session", () => ({
   environmentSession: { sessionStateAtom: mocks.session },
+  readEnvironmentScope: mocks.readScope,
 }));
 vi.mock("../../state/presentation", () => ({
   useEnvironmentConnection: mocks.presentation,
@@ -102,7 +105,12 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
       two: { environmentLabel: "Mini" },
     },
   }),
-  useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
+  useRemoteConnectionStatus: () => ({
+    connectedEnvironments: ["one", "two"].map((environmentId) => ({
+      environmentId,
+      connectionState: "connected",
+    })),
+  }),
   setPendingConnectionError: vi.fn(),
 }));
 vi.mock("../../state/use-model-option-memory", () => ({
@@ -249,6 +257,7 @@ function setup() {
     AsyncResult.success({ authenticated: true, scopes: [AuthFilesystemReadScope] }),
   );
   mocks.session.mockReturnValue(session);
+  mocks.readScope.mockReturnValue(true);
   const file = Atom.make(AsyncResult.success({ exists: true, contents: "{}" }));
   mocks.readFile.mockReturnValue(file);
 
@@ -640,6 +649,19 @@ it("offers Auto only while another machine is left to it", async () => {
   expect(screen.current.autoEnvironmentSelected).toBe(true);
 });
 
+it("never offers Auto a machine this phone may only view", async () => {
+  using screen = setup();
+  await renderSharedDraft(screen, { newThreadAutoEnvironment: true });
+  mocks.readScope.mockImplementation(
+    (id: string, scope: string) => scope === AuthOrchestrationOperateScope && id !== "two",
+  );
+  mocks.pickBalancedProject.mockResolvedValue(null);
+  await act(() => screen.current.resolveAutoTarget());
+  expect(mocks.pickBalancedProject.mock.calls.map(([input]) => input.connected)).toEqual([
+    new Set(["one"]),
+  ]);
+});
+
 it("sends an Auto worktree only from a base branch its machine confirmed", async () => {
   using screen = setup();
   const projects = await renderSharedDraft(screen, { newThreadAutoEnvironment: true });
@@ -690,11 +712,11 @@ it("starts a new draft on Auto and sends it to the machine Auto picks, staying o
     target = await screen.current.resolveAutoTarget();
   });
   // The other machine takes its own checkout, not this one's branch.
-  const autoTarget = { project: projects[2]!, branch: null };
-  expect(target).toEqual(autoTarget);
+  expect(target).toEqual({ project: projects[2], branch: null });
+  if (target === null || !("branch" in target)) throw new Error("No confirmed target");
   const message = screen.current.buildPendingTaskMessage(autoMetadata, {
     currentCheckoutBranch: "main",
-    autoTarget,
+    autoTarget: target,
   });
   expect(message?.environmentId).toBe("two");
   expect(message?.creation).toMatchObject({ projectId: "b", projectCwd: "/b", branch: null });

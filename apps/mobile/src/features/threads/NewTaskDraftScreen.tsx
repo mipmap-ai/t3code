@@ -716,7 +716,10 @@ export function NewTaskDraftScreen(props: {
       // Lock the composer while Auto reads each machine's load.
       flow.setSubmitting(true);
       const target = await flow.resolveAutoTarget();
-      if (target === null) {
+      if (
+        target === null ||
+        !readEnvironmentScope(target.project.environmentId, AuthOrchestrationOperateScope)
+      ) {
         flow.setSubmitting(false);
         Dialog.alert(
           gt`No machine available`,
@@ -734,10 +737,6 @@ export function NewTaskDraftScreen(props: {
           gt`Could not check base branch`,
           gt`Auto picked ${{ machine }}, but could not check whether it has the branch "${{ branch: target.unconfirmedBranch }}". Try again, or choose a machine.`,
         );
-        return null;
-      }
-      if (!readEnvironmentScope(target.project.environmentId, AuthOrchestrationOperateScope)) {
-        flow.setSubmitting(false);
         return null;
       }
       autoTarget = target;

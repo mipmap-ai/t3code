@@ -66,7 +66,7 @@ describe("resolveRoutingEligibility", () => {
     expect(resolveRoutingEligibility({ ...base, balancingEnabled: false })).toMatchObject({
       reason: "balancing-off",
     });
-    expect(resolveRoutingEligibility({ ...base, excluded: true })).toMatchObject({
+    expect(resolveRoutingEligibility({ ...base, excluded: true, receivedAt: null })).toMatchObject({
       reason: "excluded",
     });
     expect(resolveRoutingEligibility({ ...base, now: NOW + 16_000 })).toMatchObject({

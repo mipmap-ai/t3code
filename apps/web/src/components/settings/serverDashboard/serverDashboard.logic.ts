@@ -156,9 +156,9 @@ export function resolveRoutingEligibility(input: {
 }): RoutingEligibility {
   if (!input.balancingEnabled) return { eligible: false, reason: "balancing-off" };
   if (!input.connected) return { eligible: false, reason: "offline" };
+  if (input.excluded) return { eligible: false, reason: "excluded" };
   const { resources, receivedAt } = input;
   if (resources === null || receivedAt === null) return { eligible: false, reason: "no-reading" };
-  if (input.excluded) return { eligible: false, reason: "excluded" };
   const reason = notReadyReason({ environmentId: "candidate", resources, receivedAt }, input.now);
   return reason === null ? { eligible: true } : { eligible: false, reason };
 }

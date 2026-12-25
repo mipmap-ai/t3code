@@ -66,6 +66,8 @@ Each machine can override this when it was your last pick, or be set to **Never 
 
 In the mobile app, pick **Auto** as a new thread's environment to start it on the least busy machine. To keep Auto off a machine, open the machine under **Settings → Environments** and turn on **Never auto**. This applies to that phone or tablet only, so repeat it there for a machine you set to Never auto on web or desktop.
 
+A new worktree starts from the branch you chose. If Auto picks a machine that doesn't have that branch, the worktree starts from the default branch there. Pick a machine by hand to stay on one that has it.
+
 On every device, Auto never moves a thread from a subscription to an API key, other pay-per-use billing, or an account whose billing T3 Code can't tell, even when the subscription has no usage left. A thread on an API key stays on pay-per-use billing.
 
 ### Machines that are often offline

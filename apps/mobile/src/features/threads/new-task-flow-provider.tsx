@@ -27,6 +27,7 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 import {
+  AuthOrchestrationOperateScope,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   MessageId,
@@ -104,6 +105,7 @@ import {
   type HomeProjectScope,
 } from "../home/homeThreadList";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
+import { readEnvironmentScope } from "../../state/session";
 import {
   resolveNewTaskDraftWorkspace,
   resolveNewTaskBranchWorktreePath,
@@ -1102,7 +1104,11 @@ export function NewTaskFlowProvider(
             selection: selectedModel,
             connected: new Set(
               connectedEnvironments
-                .filter((e) => e.connectionState === "connected")
+                .filter(
+                  (e) =>
+                    e.connectionState === "connected" &&
+                    readEnvironmentScope(e.environmentId, AuthOrchestrationOperateScope),
+                )
                 .map((e) => e.environmentId),
             ),
             excluded,

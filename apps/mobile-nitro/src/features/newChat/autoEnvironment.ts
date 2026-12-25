@@ -6,7 +6,11 @@ import {
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { readWorktreeBase } from "@t3tools/client-runtime/state/vcs";
-import type { EnvironmentId, ModelSelection } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ModelSelection,
+} from "@t3tools/contracts";
 import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
 
 import { readComposerDraft } from "../../state/composerDrafts.ts";
@@ -14,7 +18,7 @@ import { defaultNewThreadModel, type NewChatDraft, updateNewChat } from "../../s
 import { readPreferences, savePreferences } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { composerSettingsAtom } from "../../state/threads.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
 
@@ -112,7 +116,14 @@ export async function resolveAutoEnvironmentTarget(
       : {}),
     selection,
     config: configOf,
-    connected: new Set(source.targets.filter((t) => t.connected).map((t) => t.environmentId)),
+    connected: new Set(
+      source.targets
+        .filter(
+          (t) =>
+            t.connected && readEnvironmentScope(t.environmentId, AuthOrchestrationOperateScope),
+        )
+        .map((t) => t.environmentId),
+    ),
     excluded: new Set(source.autoExcludedEnvironments),
     read: async (id, signal) => {
       const result = await executeAtomQuery(
