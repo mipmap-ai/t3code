@@ -662,11 +662,21 @@ it("sends an Auto worktree only from a base branch its machine confirmed", async
   mocks.runAtomCommand.mockResolvedValueOnce(listing("feature"));
   expect.soft(await resolve()).toEqual({ project: projects[2], branch: "feature" });
 
-  // It lacks the branch, so its default branch stands in, not whatever is checked out there.
+  // It lacks the branch, so its default branch stands in, or its checkout when none is marked.
   mocks.runAtomCommand
     .mockResolvedValueOnce(listing())
     .mockResolvedValueOnce(listing("wip", "main"));
   expect.soft(await resolve()).toEqual({ project: projects[2], branch: "main" });
+  mocks.runAtomCommand.mockResolvedValueOnce(listing()).mockResolvedValueOnce(listing("wip"));
+  expect.soft(await resolve()).toEqual({ project: projects[2], branch: "wip" });
+
+  // Its project folder is gone, so Auto goes on to the next machine.
+  mocks.pickBalancedProject.mockImplementation(
+    async ({ excluded }: { excluded: ReadonlySet<EnvironmentId> }) =>
+      [projects[2]!, projects[1]!].find((copy) => !excluded.has(copy.environmentId)) ?? null,
+  );
+  mocks.runAtomCommand.mockResolvedValueOnce(listing()).mockResolvedValueOnce(listing());
+  expect.soft(await resolve()).toEqual({ project: projects[1], branch: "feature" });
 });
 
 it("starts a new draft on Auto and sends it to the machine Auto picks, staying on Auto", async () => {

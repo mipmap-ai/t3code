@@ -1,7 +1,7 @@
 import { useDraftAttachments } from "../../state/composerAttachments.ts";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { readRefExists } from "@t3tools/client-runtime/state/vcs";
+import { startWorktreeBaseCheck } from "@t3tools/client-runtime/state/vcs";
 import {
   type EnvironmentId,
   repositoryGroupingKeyOf,
@@ -247,20 +247,25 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
         repositories: null,
       });
       if (match !== undefined && base !== null) {
-        void readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
-          environmentId: chosen,
-          cwd: match.workspaceRoot,
-          name: base,
-        }).then((exists) => {
+        void startWorktreeBaseCheck(
+          props.draft.threadId,
+          appAtomRegistry,
+          vcsEnvironment.readRefs,
+          {
+            environmentId: chosen,
+            cwd: match.workspaceRoot,
+            name: base,
+          },
+        ).then((answer) => {
           const draft = appAtomRegistry.get(newChatDraftAtom);
           if (
-            exists === true ||
+            answer?.branch === base ||
             draft?.environmentId !== chosen ||
             draft.projectId !== match.id ||
             draft.baseBranch !== base
           )
             return;
-          if (exists === false) {
+          if (answer !== null) {
             updateNewChat({ baseBranch: null });
             return;
           }

@@ -6,6 +6,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { pendingWorktreeBaseCheck } from "@t3tools/client-runtime/state/vcs";
 import {
   AuthFilesystemReadScope,
   type OrchestrationMessageContext,
@@ -331,6 +332,16 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     const ready = environmentId !== null && readEnvironmentReady(environmentId);
     if (ready && branchesResult._tag === "Initial" && project !== null && !isScratchDraft)
       return m(msg("Still reading the project's branches."));
+    // A machine picked by hand may still be saying whether it has the base branch.
+    const base = workspaceMode === "worktree" ? draft.baseBranch : null;
+    const baseCheck =
+      base === null || environmentId === null || project === null
+        ? undefined
+        : pendingWorktreeBaseCheck(draft.threadId, {
+            environmentId,
+            cwd: project.workspaceRoot,
+            name: base,
+          });
     setSubmitting(true);
     // An incoming share waits for this, so it never lands on the thread being sent.
     return sendNewChat(draft.threadId, async () => {
@@ -359,8 +370,19 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         );
       }
       const moved = auto !== null && auto.project.environmentId !== environmentId;
+      const checkedBase = moved ? undefined : await baseCheck;
+      if (checkedBase === null || checkedBase?.branch === null) {
+        setSubmitting(false);
+        const machine = target?.label ?? m(msg("Environment"));
+        return m(
+          msg`The thread can only start on ${{ machine }} if it has the branch "${{ branch: base }}".`,
+        );
+      }
       const result = await startNewChat({
-        draft: moved ? { ...effective, baseBranch: auto.baseBranch } : effective,
+        draft: {
+          ...effective,
+          baseBranch: moved ? auto.baseBranch : (checkedBase?.branch ?? effective.baseBranch),
+        },
         text,
         attachments,
         mentions,

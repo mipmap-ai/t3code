@@ -134,15 +134,19 @@ export async function resolveAutoEnvironmentTarget(
     targetSettings: configOf(target.environmentId)?.settings,
     targetProjectId: target.id,
   });
-  // A local thread takes that machine's own checkout; a worktree base it lacks falls back to its default.
+  // A local thread takes that machine's own checkout.
   if (source.workspaceMode === "local" || source.baseBranch === null || target.workspaceRoot === "")
     return { project: target, modelSelection, baseBranch: null };
-  const baseBranch = await readWorktreeBase(appAtomRegistry, vcsEnvironment.readRefs, {
+  const base = await readWorktreeBase(appAtomRegistry, vcsEnvironment.readRefs, {
     environmentId: target.environmentId,
     cwd: target.workspaceRoot,
     name: source.baseBranch,
   });
-  return baseBranch === null
-    ? { project: target, unconfirmedBranch: source.baseBranch }
-    : { project: target, modelSelection, baseBranch };
+  if (base === null) return { project: target, unconfirmedBranch: source.baseBranch };
+  if (base.branch !== null) return { project: target, modelSelection, baseBranch: base.branch };
+  // The project's folder there has no usable repository, so Auto goes on to the next machine.
+  return resolveAutoEnvironmentTarget({
+    ...source,
+    autoExcludedEnvironments: [...source.autoExcludedEnvironments, target.environmentId],
+  });
 }
