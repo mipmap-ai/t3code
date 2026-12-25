@@ -215,6 +215,7 @@ export function toolOutcome(
     | { readonly isError?: boolean | undefined; readonly structuredContent?: unknown }
     | undefined,
   declared?: string,
+  tool?: string,
 ) {
   // Codes and tags are identifiers; anything else may be a message or a value, which stays in
   // local traces rather than analytics.
@@ -222,6 +223,12 @@ export function toolOutcome(
     code !== undefined && ERROR_CODE_SHAPE.test(code) ? code : fallback;
   if (result === undefined) return { outcome: "error", errorCode: closed(declared, "exception") };
   const content = asFields(result.structuredContent);
+  if (tool === "t3_bots_notify" && content.delivered === false) {
+    return {
+      outcome: "error",
+      errorCode: closed(stringField(content, "errorCode"), "delivery_failed"),
+    };
+  }
   // Results built by hand carry a closed `code` or an error tag in their structured content; the
   // MCP layer does not always set isError for them. The handler's own code is the more exact.
   const code =

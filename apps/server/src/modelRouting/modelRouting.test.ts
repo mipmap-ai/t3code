@@ -1003,6 +1003,40 @@ it.effect(
       );
       expect((yield* booted.service.getStatus).unpushedCount).toBe(0);
 
+      for (const [driverKind, canonicalModel, family, evalId, options] of [
+        [
+          "antigravity",
+          "gemini-4-neon",
+          "google",
+          "disk-cleanup-judgment",
+          { thought_level: "medium" },
+        ],
+        ["codex", "gpt-6.3-astra", "openai", "post-layout", { reasoningEffort: "high" }],
+      ] as const) {
+        const outcome = {
+          ...(yield* makeOutcomeRecord({
+            options,
+            evalDigest: realEvalDigest,
+            servedModelIds: [canonicalModel],
+          })),
+          driverKind,
+          harnessProfileVersion: `${driverKind}:v1`,
+          canonicalModel,
+          family,
+          evalId,
+        };
+        const written = yield* booted.service.writeRecord({
+          ...outcome,
+          meanInputTokens: 1200,
+          meanOutputTokens: 80,
+          meanCachedInputTokens: 0,
+        });
+        expect(yield* readLedgerFile(written.recordPath)).toBe(`${canonicalJson(outcome)}\n`);
+        expect((yield* booted.service.getActiveSnapshot)?.records[written.recordPath]).toEqual(
+          outcome,
+        );
+      }
+
       // 5. Offline write, offline skip rejection, offline restart restores snapshot/lastPulledAt/staleness, and retry on reconnect.
       const parkedOrigin = path.join(sandbox, "origin-offline.git");
       yield* fs.rename(emptyOrigin, parkedOrigin);

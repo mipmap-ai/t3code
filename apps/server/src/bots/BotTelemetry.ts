@@ -1,4 +1,7 @@
 import type { ScheduledTask, UltraBot } from "@t3tools/contracts";
+import { hashTelemetryId } from "@t3tools/shared/telemetryId";
+import * as Option from "effect/Option";
+import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -109,8 +112,48 @@ interface BotTelemetryEvent extends BotTelemetryIdentity {
   readonly payload: Readonly<Record<string, string | number | boolean | null | readonly string[]>>;
 }
 
+interface BotAttribution {
+  readonly botId: string;
+  readonly triggerId: string | null;
+  readonly triggerType: string | null;
+}
+
+// A trigger can change or be deleted before a turn ends. Use the request's captured schedule type.
+export const readBotAttribution = Effect.fn("BotTelemetry.readBotAttribution")(function* (
+  sql: SqlClient.SqlClient,
+  target: { readonly threadId: string } | { readonly runId: string },
+) {
+  const match =
+    "threadId" in target
+      ? sql`b.thread_id = ${target.threadId}`
+      : sql`b.message_id IN (
+        WITH RECURSIVE chain(message_id, parent, depth) AS (
+          SELECT json_extract(payload_json, '$.userMessageId'), json_extract(payload_json, '$.restartContinuationOfRunId'), 0
+          FROM orchestration_v2_projection_runs WHERE run_id = ${target.runId}
+          UNION ALL
+          SELECT json_extract(r.payload_json, '$.userMessageId'), json_extract(r.payload_json, '$.restartContinuationOfRunId'), chain.depth + 1
+          FROM chain JOIN orchestration_v2_projection_runs r ON r.run_id = chain.parent
+          WHERE chain.depth < ${MAX_CONTINUATION_CHAIN}
+        ) SELECT message_id FROM chain
+      )`;
+  const [row] = yield* sql<BotAttribution>`
+    SELECT b.bot_id AS botId, b.task_id AS triggerId,
+      json_extract(e.payload_json, '$.triggerType') AS triggerType
+    FROM ultra_bot_runs b
+    LEFT JOIN ultra_bot_telemetry_events e ON e.event_id = 'bot.run.requested:' || b.message_id
+    WHERE ${match} ORDER BY b.requested_at DESC LIMIT 1`;
+  return row;
+});
+
+export const botAnalyticsProperties = ({ botId, triggerId, triggerType }: BotAttribution) => ({
+  botId: hashTelemetryId(botId),
+  triggerId: triggerId === null ? null : hashTelemetryId(triggerId),
+  triggerType,
+});
+
 export const makeBotTelemetry = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const analytics = yield* Effect.serviceOption(AnalyticsService);
 
   /**
    * Inserts once per event id. Callers pass the identity the fact describes: execution facts use
@@ -199,6 +242,8 @@ export const makeBotTelemetry = Effect.gen(function* () {
       config_revision: number | null;
       origin: BotRunOrigin | null;
       task_id: string | null;
+      thread_id: string;
+      trigger_type: string | null;
       invoker_thread_id: string | null;
       requested_at: string;
       timed_out: number;
@@ -211,6 +256,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
       attempts: number;
     }>`
       SELECT c.message_id, c.bot_id, c.logical_bot_id, c.config_revision, c.origin, c.task_id,
+        c.thread_id, json_extract(request.payload_json, '$.triggerType') AS trigger_type,
         c.invoker_thread_id, c.requested_at, c.timed_out, c.run_id, c.started_at,
         leaf.run_id AS answering_run_id, leaf.status, leaf.completed_at,
         json_extract(leaf.payload_json, '$.activeAttemptId') AS attempt_id,
@@ -244,6 +290,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
           AND (r.status IN ${sql.in(TERMINAL_STATUSES)}
             OR (r.run_id IS NULL AND b.requested_at < ${neverStartedBefore}))
       ) c
+      LEFT JOIN ultra_bot_telemetry_events request ON request.event_id = 'bot.run.requested:' || c.message_id
       LEFT JOIN orchestration_v2_projection_runs leaf
         ON leaf.run_id = json_extract(c.chain, '$[#-1]') AND leaf.thread_id = c.thread_id
       LEFT JOIN orchestration_v2_effect_outbox e
@@ -259,11 +306,15 @@ export const makeBotTelemetry = Effect.gen(function* () {
     for (const row of rows) {
       const outcome = outcomeOf(row.status, row.timed_out === 1) ?? "never_started";
       const occurredAt = row.completed_at ?? row.requested_at;
-      yield* sql.withTransaction(
+      const failed = outcome === "failed" || outcome === "timed_out";
+      const claimed = yield* sql.withTransaction(
         Effect.gen(function* () {
-          yield* record({
-            eventId: `bot.run.terminal:${row.message_id}`,
-            kind: "bot.run.terminal",
+          const updated =
+            yield* sql`UPDATE ultra_bot_runs SET terminal_recorded_at = ${DateTime.formatIso(
+              yield* DateTime.now,
+            )} WHERE message_id=${row.message_id} AND terminal_recorded_at IS NULL RETURNING message_id`;
+          if (updated.length === 0) return false;
+          const fact = {
             occurredAt,
             botId: row.bot_id,
             // Runs from before telemetry have no captured identity: keep the local id and leave
@@ -278,6 +329,8 @@ export const makeBotTelemetry = Effect.gen(function* () {
             attemptId: row.attempt_id,
             payload: {
               outcome,
+              threadId: row.thread_id,
+              triggerType: row.trigger_type,
               // Runs from before origins were stored: MCP and trigger runs are still recognizable,
               // but a manual run and a composer run look the same.
               origin:
@@ -295,12 +348,25 @@ export const makeBotTelemetry = Effect.gen(function* () {
               attempts: row.attempts,
               answeringRunId: row.answering_run_id,
             },
-          });
-          yield* sql`UPDATE ultra_bot_runs SET terminal_recorded_at = ${DateTime.formatIso(
-            yield* DateTime.now,
-          )} WHERE message_id = ${row.message_id}`;
+          };
+          for (const kind of failed
+            ? ["bot.run.terminal", "bot.run.failed"]
+            : ["bot.run.terminal"]) {
+            yield* record({ ...fact, eventId: `${kind}:${row.message_id}`, kind });
+          }
+          return true;
         }),
       );
+      if (claimed && failed && Option.isSome(analytics)) {
+        yield* analytics.value.record("bot.run.failed", {
+          ...botAnalyticsProperties({
+            botId: row.bot_id,
+            triggerId: row.task_id,
+            triggerType: row.trigger_type,
+          }),
+          outcome,
+        });
+      }
     }
     const cutoff = DateTime.formatIso(
       DateTime.subtract(now, { days: BOT_TELEMETRY_RETENTION_DAYS }),

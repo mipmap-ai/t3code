@@ -599,6 +599,9 @@ export const sameThreadGroup = (
 ) => a?.id === b?.id && a?.name === b?.name && iconKey(a?.icon) === iconKey(b?.icon);
 
 export const OrchestrationV2AppThread = Schema.Struct({
+  botId: Schema.optional(Schema.String),
+  triggerId: Schema.optional(Schema.NullOr(Schema.String)),
+  triggerType: Schema.optional(Schema.NullOr(Schema.String)),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,

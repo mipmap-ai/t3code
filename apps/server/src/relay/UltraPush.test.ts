@@ -289,6 +289,31 @@ describe("Ultra push", () => {
       );
     }
   });
+  it.effect("reports why no phone accepted an explicit Bot alert", () =>
+    Effect.gen(function* () {
+      const { create, statuses, revoked } = yield* fixture;
+      const registry = yield* create;
+      const alert = (kind: "completed" | "failed") =>
+        registry.deliverBot({ ...notice, kind }, current, noPreview);
+      assert.deepEqual(yield* alert("completed"), {
+        delivered: false,
+        errorCode: "no_device",
+        reason: "No paired push device. Enable push notifications in the mobile app on this host.",
+      });
+      yield* registry.register(sessionId, first);
+      assert.include(yield* alert("completed"), {
+        delivered: false,
+        errorCode: "notifications_off",
+      });
+      statuses.push(403, 400, 204);
+      assert.include(yield* alert("failed"), { delivered: false, errorCode: "relay_denied" });
+      assert.include(yield* alert("failed"), { delivered: false, errorCode: "relay_error" });
+      assert.deepEqual(yield* alert("failed"), { delivered: true });
+      revoked.add(sessionId);
+      assert.include(yield* alert("failed"), { delivered: false, errorCode: "device_expired" });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it.effect("retries transient responses with identical IDs and retires a rotated token", () =>
     Effect.gen(function* () {
       const { create, sent, statuses } = yield* fixture;

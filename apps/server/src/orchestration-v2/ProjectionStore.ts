@@ -8,6 +8,7 @@ import {
   pendingGuestMessageCount,
   ProviderRequestKind,
 } from "@t3tools/contracts";
+import { readBotAttribution } from "../bots/BotTelemetry.ts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
@@ -9424,6 +9425,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
     );
 
+    const withBotAttribution = Effect.fnUntraced(function* (
+      projection: OrchestrationV2ThreadProjection,
+    ) {
+      const bot = yield* readBotAttribution(sql, { threadId: projection.thread.id });
+      return bot === undefined
+        ? projection
+        : { ...projection, thread: { ...projection.thread, ...bot } };
+    });
+
     const getThreadSnapshot: ProjectionStoreV2Shape["getThreadSnapshot"] = (threadId) =>
       sql
         .withTransaction(
@@ -9442,7 +9452,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             return {
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
               snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
-              projection,
+              projection: yield* withBotAttribution(projection),
             };
           }),
         )
@@ -11644,7 +11654,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             return {
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
               snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
-              projection: windowProjection,
+              projection: yield* withBotAttribution(windowProjection),
               ...(detachedPrompt === undefined ? {} : { detachedPrompt }),
             };
           }),

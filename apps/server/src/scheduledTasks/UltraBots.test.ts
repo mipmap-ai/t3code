@@ -520,7 +520,7 @@ it.effect(
   "auto-settles completed new_thread Bot runs by default while keeping failed or opt-out runs active",
   () => {
     const settledThreads: ThreadId[] = [];
-    const runStatusByThread = new Map<ThreadId, string>();
+    const watched = new Set<ThreadId>();
     const runIdByThread = new Map<ThreadId, RunId>();
     let seq = 0;
 
@@ -553,6 +553,7 @@ it.effect(
           settledOverride: settledThreads.includes(threadId) ? "settled" : null,
           activeRunId: null,
           latestRunId: runIdByThread.get(threadId) ?? null,
+          pullRequests: [{}, ...(watched.has(threadId) ? [{ watch: {} }] : [])],
         } as never),
       dispatch: (command: { readonly type: string; readonly threadId: ThreadId }) =>
         Effect.sync(() => {
@@ -587,7 +588,7 @@ it.effect(
       );
       const cleanThreadId = clean.threadId!;
       const cleanRunId = runIdByThread.get(cleanThreadId)!;
-      runStatusByThread.set(cleanThreadId, "completed");
+      watched.add(cleanThreadId);
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
         VALUES(${cleanRunId}, ${cleanThreadId}, 1, 'codex', 'completed', '2026-06-02T00:00:00.000Z', '{}')`;
 
@@ -612,8 +613,33 @@ it.effect(
         VALUES(${optOutRunId}, ${optOutThreadId}, 1, 'codex', 'completed', '2026-06-02T00:00:00.000Z', '{}')`;
 
       yield* bots.expire();
-
+      expect(settledThreads).toEqual([]);
+      watched.delete(cleanThreadId);
+      yield* bots.expire();
+      yield* bots.expire();
       expect(settledThreads).toEqual([cleanThreadId]);
+
+      for (const ending of ["completed", "failed", "unrelated"]) {
+        const { threadId } = yield* bots.command(
+          { type: "run", id: defaultBot.id, assignment: "Watch" },
+          noopResume,
+        );
+        const runId = runIdByThread.get(threadId!)!;
+        const wake = RunId.make("wake-" + ending);
+        const messageId = "message-" + ending;
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+          VALUES(${runId},${threadId!},1,'codex','completed','2026-06-02','{}'),
+                (${wake},${threadId!},2,'codex','running','2026-06-02',${JSON.stringify({ userMessageId: messageId })})`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+          VALUES(${messageId},${threadId!},${wake},'user',0,'2026-06-02','2026-06-02',
+          ${ending === "unrelated" ? "{}" : '{"notification":{"source":{"kind":"monitor","pullRequest":{}}}}'})`;
+        runIdByThread.set(threadId!, wake);
+        yield* bots.expire();
+        expect(settledThreads).not.toContain(threadId);
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status=${ending === "failed" ? "failed" : "completed"} WHERE run_id=${wake}`;
+        yield* bots.expire();
+        expect(settledThreads.includes(threadId!)).toBe(ending === "completed");
+      }
     }).pipe(Effect.provide(layer));
   },
 );
@@ -660,6 +686,7 @@ it.effect("titles one-off Bot threads from the request, never from private conte
 it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps pinned ones", () => {
   const settledThreads: ThreadId[] = [];
   const pinned = new Set<ThreadId>();
+  const watched = new Set<ThreadId>();
   let seq = 0;
 
   const launchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
@@ -687,6 +714,7 @@ it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps p
         projectId: PROJECT_ID,
         deletedAt: null,
         archivedAt: null,
+        pullRequests: watched.has(threadId) ? [{ watch: {} }] : [],
         pinnedAt: pinned.has(threadId) ? "2026-06-02T00:00:00.000Z" : null,
         settledOverride: settledThreads.includes(threadId) ? "settled" : null,
         activeRunId: null,
@@ -734,6 +762,10 @@ it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps p
     expect(settledThreads).toEqual([first]);
 
     const third = yield* fire(bot.id);
+    watched.add(third);
+    pinned.add(yield* fire(bot.id));
+    expect(settledThreads).toEqual([first]);
+    watched.delete(third);
     yield* fire(bot.id);
     expect(settledThreads).toEqual([first, third]);
     expect(settledThreads).not.toContain(otherThread);

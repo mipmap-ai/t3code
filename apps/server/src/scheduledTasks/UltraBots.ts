@@ -18,6 +18,7 @@ import {
   UltraBot,
   botAutoSettle,
   botMcpToolCatalog,
+  type OrchestrationV2ThreadShell,
   type ProjectId,
   type BotCommand,
   type BotResult,
@@ -272,6 +273,11 @@ const MAX_PENDING_BOT_MCP_RUNS = 3;
 /** A row whose message never reached the Bot thread is given up after this long. */
 const ORPHANED_MCP_RUN_GRACE_MS = 60_000;
 const MAX_MCP_RESULT_CHARS = 8_000;
+const hasActivePullRequestWatch = (shell: OrchestrationV2ThreadShell) =>
+  shell.pullRequests?.some(
+    (link) => link.source !== "stack-dismissed" && link.watch !== undefined,
+  ) === true;
+
 const TERMINAL_RUN_STATUSES = ["completed", "failed", "cancelled", "interrupted", "rolled_back"];
 
 export interface ScheduledTaskUpsertOptions {
@@ -532,6 +538,7 @@ export const makeBots = Effect.gen(function* () {
         shell.archivedAt !== null ||
         shell.pinnedAt !== null ||
         shell.settledOverride === "settled" ||
+        hasActivePullRequestWatch(shell) ||
         shell.activeRunId !== null
       )
         continue;
@@ -615,7 +622,7 @@ export const makeBots = Effect.gen(function* () {
               triggerId: task?.id,
               occurrenceId: occurrence?.occurrenceId,
               executionId: messageId,
-              payload: { reason, origin, triggerType: occurrence?.triggerType ?? null },
+              payload: { reason, origin, triggerType: task?.schedule.type ?? null },
             }),
           );
     const refuse = (reason: BotRefusalReason, message: string) =>
@@ -661,7 +668,7 @@ export const makeBots = Effect.gen(function* () {
       runId,
       payload: {
         origin,
-        triggerType: occurrence?.triggerType ?? null,
+        triggerType: task?.schedule.type ?? null,
         dispatch: occurrence?.dispatch ?? "local",
         threadMode: bot.threadMode,
         limitMinutes: bot.limitMinutes,
@@ -1035,6 +1042,28 @@ export const makeBots = Effect.gen(function* () {
     }
   });
 
+  // A watch may end by queuing a final monitor message. Only its own clean follow-ups
+  // can extend the original run's permission to settle the thread.
+  const settlementAfterWakes = Effect.fn("UltraBots.settlementAfterWakes")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    latestRunId: RunId | null,
+  ) {
+    const later = yield* sql<{ run_id: string; status: string; pr_wake: number }>`
+      SELECT r.run_id, r.status,
+        (json_extract(m.payload_json, '$.notification.source.kind') = 'monitor'
+          AND json_type(m.payload_json, '$.notification.source.pullRequest') = 'object') IS TRUE AS pr_wake
+      FROM orchestration_v2_projection_runs r
+      LEFT JOIN orchestration_v2_projection_messages m
+        ON m.message_id = json_extract(r.payload_json, '$.userMessageId') AND m.thread_id = r.thread_id
+      WHERE r.thread_id = ${threadId} AND r.ordinal > (
+        SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id = ${runId})
+      ORDER BY r.ordinal`;
+    if (later.at(-1)?.run_id !== latestRunId || later.some((r) => !r.pr_wake)) return "skip";
+    if (later.some((r) => !TERMINAL_RUN_STATUSES.includes(r.status))) return "defer";
+    return later.every((r) => r.status === "completed") ? "settle" : "skip";
+  });
+
   const expire = Effect.fn("UltraBots.expire")(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const rows = yield* sql<{
@@ -1059,17 +1088,23 @@ export const makeBots = Effect.gen(function* () {
             shell.deletedAt === null &&
             shell.archivedAt === null &&
             shell.pinnedAt === null &&
-            shell.settledOverride !== "settled" &&
-            shell.activeRunId === null &&
-            shell.latestRunId === row.run_id
+            shell.settledOverride !== "settled"
           ) {
-            yield* threads
-              .dispatch({
-                type: "thread.settle",
-                commandId: CommandId.make("bot-auto-settle:" + row.run_id),
-                threadId: row.thread_id,
-              })
-              .pipe(Effect.orElseSucceed(() => null));
+            // Leave auto_settle armed for the next sweep. Settling stops all PR watches.
+            if (hasActivePullRequestWatch(shell)) continue;
+            const action =
+              shell.latestRunId === row.run_id
+                ? "settle"
+                : yield* settlementAfterWakes(row.thread_id, row.run_id, shell.latestRunId);
+            if (action === "defer") continue;
+            if (action === "settle" && shell.activeRunId === null)
+              yield* threads
+                .dispatch({
+                  type: "thread.settle",
+                  commandId: CommandId.make("bot-auto-settle:" + row.run_id),
+                  threadId: row.thread_id,
+                })
+                .pipe(Effect.orElseSucceed(() => null));
           }
         }
         yield* sql`UPDATE ultra_bot_runs SET limit_minutes=NULL, auto_settle=0 WHERE message_id=${row.message_id}`;
