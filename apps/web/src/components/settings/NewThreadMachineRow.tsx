@@ -1,4 +1,8 @@
-import { neverAutoSaveTarget } from "@t3tools/client-runtime/never-auto";
+import {
+  neverAutoSaveTarget,
+  pendingNeverAuto,
+  type SentNeverAuto,
+} from "@t3tools/client-runtime/never-auto";
 import {
   AuthSettingsWriteScope,
   resolveEnvironmentMachineKind,
@@ -51,7 +55,8 @@ export function NewThreadMachineRow({
   const settingsHydrated = useClientSettingsHydrated();
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const updateMachineSettings = useUpdateEnvironmentSettings(environmentId);
-  const [saving, setSaving] = useState<RuleChoice | null>(null);
+  const [sent, setSent] = useState<SentNeverAuto<RuleChoice> | null>(null);
+  const saving = pendingNeverAuto(sent, serverConfig);
   const rules = RULES.map((entry) => ({ ...entry, label: m(entry.label) }));
   const saved = newThreadEnvironmentRule(settings, environmentId, serverConfig) ?? "default";
   const target = neverAutoSaveTarget({
@@ -87,16 +92,17 @@ export function NewThreadMachineRow({
       saveHere(value);
       return;
     }
-    setSaving(value);
+    const over = serverConfig?.settings;
+    setSent({ choice: value, over, saved: false });
     // A failure shows its own toast.
     updateMachineSettings(
       { neverAuto },
       {
         onSaved: () => {
           if (!neverAuto) saveHere(value);
-          setSaving(null);
+          setSent({ choice: value, over, saved: true });
         },
-        onFailed: () => setSaving(null),
+        onFailed: () => setSent(null),
       },
     );
   };

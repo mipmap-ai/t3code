@@ -56,6 +56,24 @@ export function neverAutoSaveTarget(input: {
   return config.settings.neverAuto === null && input.excludedHere ? "client" : "forbidden";
 }
 
+/** A choice sent to a machine, with the settings it was made over. */
+export interface SentNeverAuto<Choice> {
+  readonly choice: Choice;
+  readonly over: ServerConfig["settings"] | undefined;
+  readonly saved: boolean;
+}
+
+/**
+ * The sent choice for as long as it stands in for the machine's setting: until the save is
+ * answered and the config that carries it has arrived, in whichever order.
+ */
+export function pendingNeverAuto<Choice>(
+  sent: SentNeverAuto<Choice> | null,
+  config: MachineSettings | null,
+): Choice | null {
+  return sent !== null && (!sent.saved || sent.over === config?.settings) ? sent.choice : null;
+}
+
 /**
  * Hands the exclusions a client kept to itself to the machines, where nobody has chosen yet.
  * Each connection gets one attempt, so a write that fails waits for the next one.

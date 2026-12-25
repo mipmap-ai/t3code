@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isNeverAuto, neverAutoSaveTarget } from "@t3tools/client-runtime/never-auto";
+import {
+  isNeverAuto,
+  neverAutoSaveTarget,
+  pendingNeverAuto,
+  type SentNeverAuto,
+} from "@t3tools/client-runtime/never-auto";
 import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
@@ -24,7 +29,8 @@ export function useNeverAuto(environmentId: EnvironmentId, connected: boolean) {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "never auto update");
-  const [saving, setSaving] = useState<boolean | null>(null);
+  const [sent, setSent] = useState<SentNeverAuto<boolean> | null>(null);
+  const saving = pendingNeverAuto(sent, config);
 
   const excludedHere =
     AsyncResult.isSuccess(preferences) &&
@@ -44,12 +50,16 @@ export function useNeverAuto(environmentId: EnvironmentId, connected: boolean) {
       saveHere(value);
       return;
     }
-    setSaving(value);
+    const over = config?.settings;
+    setSent({ choice: value, over, saved: false });
     const result = await updateSettings({ environmentId, input: { patch: { neverAuto: value } } });
-    setSaving(null);
     if (AsyncResult.isSuccess(result)) {
       if (!value && excludedHere) saveHere(false);
-    } else if (!isAtomCommandInterrupted(result)) {
+      setSent({ choice: value, over, saved: true });
+      return;
+    }
+    setSent(null);
+    if (!isAtomCommandInterrupted(result)) {
       Dialog.alert(gt`Could not save settings`, atomCommandFailureMessage(result, m));
     }
   };
