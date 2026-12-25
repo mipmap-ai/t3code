@@ -922,7 +922,7 @@ export function NewTaskFlowProvider(
         ? draftModelSelection
         : resolveBalancedModelSelection({
             selection: draftModelSelection,
-            sourceProviders: serverConfigs.get(selectedProject.environmentId)?.providers ?? [],
+            source: serverConfigs.get(selectedProject.environmentId),
             targetProviders: destinationConfig?.providers ?? [],
             targetSettings: destinationConfig?.settings,
             targetProjectId: destination.id,

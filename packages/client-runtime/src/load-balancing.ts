@@ -13,7 +13,7 @@ import {
   type ServerSettings,
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
-import { modelQuotas, type ModelRun } from "@t3tools/shared/usageLimits";
+import { hubRoutes, instanceHubs, modelQuotas, type ModelRun } from "@t3tools/shared/usageLimits";
 import { readHostLoads } from "./hostLoads.ts";
 import { isScratchProject } from "./state/projects.ts";
 import type { EnvironmentProject } from "./state/models.ts";
@@ -113,6 +113,55 @@ function compareRanks(left: ReadonlyArray<number>, right: ReadonlyArray<number>)
   return index === -1 ? 0 : left[index]! - right[index]!;
 }
 
+type Billing = "subscription" | "pay-per-use";
+
+// The sign-in types providers report. Claude also reports the name of its plan.
+const SIGN_IN_BILLING: ReadonlyMap<string | undefined, Billing> = new Map([
+  ["chatgpt", "subscription"],
+  ["oauth-personal", "subscription"],
+  ["oauth-business", "subscription"],
+  ["browser", "subscription"],
+  ["apiKey", "pay-per-use"],
+  ["amazonBedrock", "pay-per-use"],
+  ["bedrock", "pay-per-use"],
+  ["gcp", "pay-per-use"],
+  ["gemini-api-key", "pay-per-use"],
+  ["agent-platform", "pay-per-use"],
+]);
+
+/** How a run on an instance is paid for, or null when what it reports does not tell. */
+function billingOf(
+  provider: ServerProvider,
+  sources: UsageLimitSourceSnapshots,
+  model: string | null | undefined,
+): Billing | null {
+  const { type, endpoint } = provider.auth;
+  if (endpoint !== undefined || type === "customEndpoint") {
+    // Every account a hub lists is a sign-in with a plan. An unread one may be anything.
+    const hubs = instanceHubs(provider, sources);
+    const readable = hubs.every((hub) => !hub.error && !hub.unreadProviders?.length);
+    const accounts = hubs.flatMap((hub) => hub.accounts);
+    return readable && accounts.some(hubRoutes(hubs, provider.driver, model ?? null))
+      ? "subscription"
+      : null;
+  }
+  const namesPlan = provider.driver === "claudeAgent" && type !== undefined;
+  return SIGN_IN_BILLING.get(type) ?? (namesPlan ? "subscription" : null);
+}
+
+/**
+ * Which runs a subscription with nothing left would refuse. One whose billing is unknown does not
+ * count, so that no run moves to an account like it for that reason.
+ */
+function areUsedUp(runs: ReadonlyArray<ModelRun>, now: number): ReadonlyArray<boolean> {
+  const quotas = modelQuotas(runs, now);
+  return runs.map(
+    ({ provider, sources, model }, index) =>
+      quotas[index]?.remainingPercent === 0 &&
+      billingOf(provider, sources, model) === "subscription",
+  );
+}
+
 interface BalancedRun extends ModelRun {
   readonly environmentId: string;
 }
@@ -125,11 +174,9 @@ export function findUsedUpEnvironments(
   runs: ReadonlyArray<BalancedRun>,
   now: number,
 ): ReadonlySet<string> {
-  const quotas = modelQuotas(runs, now);
+  const used = areUsedUp(runs, now);
   const usedUp = new Set(
-    runs
-      .filter((_, index) => quotas[index]?.remainingPercent === 0)
-      .map(({ environmentId }) => environmentId),
+    runs.filter((_, index) => used[index]).map(({ environmentId }) => environmentId),
   );
   return runs.every(({ environmentId }) => usedUp.has(environmentId)) ? new Set() : usedUp;
 }
@@ -189,10 +236,14 @@ function providerSupportsModel(provider: ServerProvider, model: string): boolean
   return provider.models.some((m) => m.slug === model || m.aliases?.includes(model));
 }
 
+/** The machine an instance was picked on, which tells how that one is billed. */
+type BalancedSource = Pick<ServerConfig, "providers" | "usageLimitSources"> | null | undefined;
+
 /** What a host knows about its accounts: its `usageLimitSources`, next to its providers. */
 interface BalancedUsage {
   readonly sources: UsageLimitSourceSnapshots;
-  readonly now: number;
+  /** Left out, accounts that are used up by then count like any other. */
+  readonly now?: number | undefined;
 }
 
 /** Whether its first check still runs, which reads as not installed and without a model list. */
@@ -203,9 +254,10 @@ const isFirstCheckPending = ({ installed, status, auth }: ServerProvider) =>
  * Finds an eligible provider on a candidate host: the exact instance id, else another enabled one
  * of the same driver. One known to offer the model wins. Without `requireModelMatch`, one whose
  * list cannot rule the model out yet also matches: still being checked, empty, or incomplete.
- * With `usage`, an instance known to have nothing left for the model gives way to another match.
+ * With `usage.now`, an instance known to have nothing left for the model gives way to another match.
  */
 export function findMatchingBalancedProvider(input: {
+  readonly source: BalancedSource;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly settings?: ServerSettings | null | undefined;
   readonly projectId: ProjectId | null;
@@ -213,10 +265,15 @@ export function findMatchingBalancedProvider(input: {
   readonly driver: ProviderDriverKind | null;
   readonly model?: string | null | undefined;
   readonly requireModelMatch?: boolean | undefined;
-  readonly usage?: BalancedUsage | undefined;
+  readonly usage: BalancedUsage;
 }): ServerProvider | null {
+  const { source, model, usage } = input;
+  const preferred = source?.providers.find(
+    ({ instanceId }) => instanceId === input.preferredInstanceId,
+  );
+  const billing = preferred && billingOf(preferred, source?.usageLimitSources ?? [], model);
   const offersModel = (provider: ServerProvider) =>
-    !input.model || providerSupportsModel(provider, input.model);
+    !model || providerSupportsModel(provider, model);
   const eligible = input.providers.filter((provider) => {
     const enabled = input.settings
       ? resolveReportedProviderEnabled(input.settings, input.projectId, provider)
@@ -232,6 +289,9 @@ export function findMatchingBalancedProvider(input: {
       return false;
     }
     if (input.driver !== null && provider.driver !== input.driver) return false;
+    // Auto never starts spending money by itself. Unknown billing may turn out to charge per use.
+    const billed = billingOf(provider, usage.sources, model);
+    if (billing ? billed !== billing : billed === "pay-per-use") return false;
     if (offersModel(provider)) return true;
     const listsEveryModel = provider.models.length > 0 && provider.modelsIncomplete !== true;
     return !input.requireModelMatch && (checking || !listsEveryModel);
@@ -241,15 +301,14 @@ export function findMatchingBalancedProvider(input: {
   const exact = matches.filter(({ instanceId }) => instanceId === input.preferredInstanceId);
   const sameDriver = input.driver !== null || input.preferredInstanceId === null ? matches : [];
   const choices = [...exact, ...sameDriver];
-  const { model, usage } = input;
-  const quotas =
-    model && usage
-      ? modelQuotas(
+  const usedUp =
+    model && usage.now !== undefined
+      ? areUsedUp(
           choices.map((provider) => ({ provider, sources: usage.sources, model })),
           usage.now,
         )
       : [];
-  return choices.find((_, index) => quotas[index]?.remainingPercent !== 0) ?? choices[0] ?? null;
+  return choices.find((_, index) => !usedUp[index]) ?? choices[0] ?? null;
 }
 
 /**
@@ -258,16 +317,17 @@ export function findMatchingBalancedProvider(input: {
  */
 export function resolveBalancedModelSelection(input: {
   readonly selection: ModelSelection;
-  readonly sourceProviders: ReadonlyArray<ServerProvider>;
+  readonly source: BalancedSource;
   readonly targetProviders: ReadonlyArray<ServerProvider>;
   readonly targetSettings?: ServerSettings | null | undefined;
   readonly targetProjectId: ProjectId | null;
   readonly targetUsage: BalancedUsage;
 }): ModelSelection {
   const sourceDriver =
-    input.sourceProviders.find((provider) => provider.instanceId === input.selection.instanceId)
+    input.source?.providers.find((provider) => provider.instanceId === input.selection.instanceId)
       ?.driver ?? null;
   const matched = findMatchingBalancedProvider({
+    source: input.source,
     providers: input.targetProviders,
     settings: input.targetSettings,
     projectId: input.targetProjectId,
@@ -312,10 +372,9 @@ export async function pickBalancedProject(input: {
   read: (id: EnvironmentId, signal: AbortSignal) => Promise<HostResourcesSnapshot | null>;
 }) {
   const identity = input.project.repositoryIdentity;
+  const source = input.config(input.project.environmentId);
   const sourceDriver =
-    input
-      .config(input.project.environmentId)
-      ?.providers.find((p) => p.instanceId === input.selection.instanceId)?.driver ?? null;
+    source?.providers.find((p) => p.instanceId === input.selection.instanceId)?.driver ?? null;
   const eligible = new Map<EnvironmentId, EnvironmentProject | null>();
   const runs: Array<BalancedRun> = [];
   const consider = (id: EnvironmentId, project: EnvironmentProject | null) => {
@@ -325,6 +384,7 @@ export async function pickBalancedProject(input: {
     const { model } = input.selection;
     const sources = config.usageLimitSources ?? [];
     const provider = findMatchingBalancedProvider({
+      source,
       providers: config.providers,
       settings: config.settings,
       projectId: project?.id ?? null,
