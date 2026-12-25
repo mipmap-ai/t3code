@@ -6,6 +6,7 @@
   "51415343a90d21d6": "S’exécute sur la machine la moins occupée à l’envoi",
   "5681ca2c56f1ce6d": "Choisir l’environnement, Auto",
   "59d417619d8c80f0": "Impossible de vérifier la branche de base",
+  "86b5a6a00543a19c": "Auto ne choisit jamais cet environnement, sur aucun de vos appareils. Vous pouvez toujours le choisir vous-même.",
   "9ba3ae2fc727da60": [
     "Le fil ne peut démarrer sur ",
     ["machine"],

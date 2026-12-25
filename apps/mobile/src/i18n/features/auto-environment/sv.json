@@ -6,6 +6,7 @@
   "51415343a90d21d6": "Körs på den minst belastade datorn när du skickar",
   "5681ca2c56f1ce6d": "Välj miljö, Auto",
   "59d417619d8c80f0": "Kunde inte kontrollera basgrenen",
+  "86b5a6a00543a19c": "Auto väljer aldrig den här miljön på någon av dina enheter. Du kan fortfarande välja den själv.",
   "9ba3ae2fc727da60": [
     "Tråden kan bara starta på ",
     ["machine"],

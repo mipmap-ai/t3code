@@ -1,4 +1,5 @@
 {
+  "009ebac69530e544": "Connectez-vous à cet environnement pour modifier « Jamais automatique ».",
   "295650e65c5773dc": "Les nouveaux fils démarrent sur",
   "3e1a3a62ec89be47": "Jamais automatique",
   "57d8044d716d2202": "Dernière utilisée",
@@ -15,7 +16,9 @@
     " » y existe."
   ],
   "a2f64d906fbbdbb7": [["environment"], " équilibrage automatique"],
+  "b460b7ab11af75a7": "Jamais automatique empêche Équilibrage automatique de choisir une machine, sur tous vos appareils.",
   "cbb7ff4a503c6de0": "Équilibrage automatique démarre les nouveaux fils des projets partagés sur la machine qui a le plus de processeur et de mémoire libres, d’après sa mesure actuelle et sa charge de la dernière heure. Dernière utilisée les démarre sur la machine que vous avez choisie en dernier. Le choix propre à une machine s’applique quand elle était votre dernier choix.",
+  "d7e4ad7fa0701897": "Jamais automatique s’applique uniquement sur cet appareil.",
   "db6a81ac6d091489": [["environment"], " dernière utilisée"],
   "eb4e9d6290a7faaf": [
     "Auto a choisi ",

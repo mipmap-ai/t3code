@@ -6,6 +6,7 @@
   "51415343a90d21d6": "Executa na máquina menos ocupada ao enviar",
   "5681ca2c56f1ce6d": "Escolher ambiente, Automático",
   "59d417619d8c80f0": "Não foi possível verificar o branch base",
+  "86b5a6a00543a19c": "O modo automático nunca escolhe este ambiente em nenhum dos seus dispositivos. Você ainda pode escolhê-lo por conta própria.",
   "9ba3ae2fc727da60": [
     "A thread só pode ser iniciada em ",
     ["machine"],

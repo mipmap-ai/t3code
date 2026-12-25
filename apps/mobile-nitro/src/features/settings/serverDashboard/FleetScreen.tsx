@@ -1,6 +1,7 @@
 import { pressureLabel } from "./pressureLabel.ts";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
+import { isNeverAuto } from "@t3tools/client-runtime/never-auto";
 import {
   ULTRA_LIVE_MS,
   ultraFleetRow,
@@ -68,7 +69,7 @@ function FleetRow(props: {
   const { entry, connection } = props.presentation;
   const environmentId = entry.target.environmentId;
   const connected = entry.enabled && connection.phase === "connected";
-  const excluded = useAtomValue(preferencesAtom, (p) =>
+  const excludedHere = useAtomValue(preferencesAtom, (p) =>
     p.newThreadAutoExcludedEnvironments.includes(environmentId),
   );
   const data = useServerDashboardData(environmentId, props.focused && connected);
@@ -81,7 +82,7 @@ function FleetRow(props: {
     environmentId,
     label: entry.target.label,
     connected,
-    excluded,
+    excluded: isNeverAuto(props.presentation.serverConfig, excludedHere),
     snapshot: snapshot?.value ?? null,
     resources: fallback?.value ?? null,
     receivedAt,

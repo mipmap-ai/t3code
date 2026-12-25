@@ -57,6 +57,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as AutoPlacement from "./AutoPlacement.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import { remoteQuestionNotice } from "./remoteQuestion.ts";
@@ -318,6 +319,7 @@ const make = Effect.gen(function* () {
   const placeAuto = yield* AutoPlacement.make({
     host: yield* HostResources.HostResources,
     environment,
+    settings: yield* ServerSettings.ServerSettingsService,
     forwarding,
     accept: Effect.fn("RemoteDelegation.acceptAuto")(function* (scope, environmentId, task) {
       const { providerInstanceId, model, runtimeMode } = task;

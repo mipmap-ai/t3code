@@ -16,7 +16,6 @@ import { useTheme } from "../../../ui/theme.ts";
 import { ActionRow, Note, SettingsPage } from "../controls.tsx";
 import { useSettingsEnvironmentMenu } from "../EnvironmentPicker.tsx";
 import { reconnectEnvironment } from "../EnvironmentRows.tsx";
-import { BotSettingsTargetCoordinator } from "../ScheduledTasksScreen.tsx";
 import {
   parseBotSettingsTarget,
   type BotSettingsTargetSettlement,
@@ -31,6 +30,7 @@ import {
   FleetWindowPicker,
   botStateColor,
 } from "./BotFleetParts.tsx";
+import { BotSettingsTargetCoordinator } from "./BotSettingsTargetCoordinator.tsx";
 import {
   BOT_ROW_STATES,
   botChartAxisLabels,

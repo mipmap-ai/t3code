@@ -280,7 +280,7 @@ const Preferences = Schema.Struct({
   useLastProjectForNewThreads: Schema.Boolean,
   /** New threads start on Auto, which picks the least-loaded machine at send time. */
   newThreadAutoEnvironment: Schema.Boolean,
-  /** Machines Auto never picks, chosen on this device. */
+  /** This device's own Never auto choices; a machine that stores the setting overrides them. */
   newThreadAutoExcludedEnvironments: Schema.Array(EnvironmentId),
   lastThreadProject: Schema.NullOr(ThreadProjectRef),
   navigationTabOrder: Schema.Array(NavigationTabSchema),

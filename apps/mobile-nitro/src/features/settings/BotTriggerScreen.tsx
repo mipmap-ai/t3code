@@ -31,18 +31,10 @@ import {
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
 import {
-  isAtomCommandInterrupted,
-  runAtomCommand,
-  squashAtomCommandFailure,
-  type AtomCommandResult,
-} from "@t3tools/client-runtime/state/runtime";
-import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
-import {
   AuthOrchestrationOperateScope,
   DEFAULT_EVENT_COOLDOWN_SECONDS,
   MAX_WEBHOOK_FILTERS,
   ULTRA_BOT_EVENT_TYPES,
-  type EnvironmentId,
   type ScheduledTask,
   type UltraBotEventType,
 } from "@t3tools/contracts";
@@ -57,15 +49,13 @@ import { type MessageResolver, useLocale, useMessages } from "../../i18n/message
 import { useViewControllerSize } from "../../navigation/createSheetStackNavigator.tsx";
 import { randomUUID } from "../../platform/native.ts";
 import type { SettingsRoutes } from "../../routes.ts";
-import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentSession, serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
-import { Button } from "../../ui/Button.tsx";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { copyText, pickDate, showAlert } from "../../ui/uikit.ts";
+import { pickDate, showAlert } from "../../ui/uikit.ts";
 import {
   botTriggerConflictMessage,
   botTriggerDraftSignature,
@@ -84,6 +74,7 @@ import {
   type ScheduledTaskEditorSession,
 } from "./scheduledTaskDraft.ts";
 import { DAYS, formatRunAtDate, formatRunAtTime, toggleWeekday } from "./scheduledTaskForm.ts";
+import { WebhookScheduleDetails } from "./ScheduledTasksScreen.tsx";
 
 function parseOnceDate(runAt: string, nowMs: number): Date {
   const parsed = runAt ? new Date(runAt) : new Date(nowMs);
@@ -1310,98 +1301,6 @@ export function BotTriggerForm(props: {
         ) : null}
       </GroupedSection>
     </>
-  );
-}
-
-function alertCommandFailure(title: string, result: AtomCommandResult<unknown, unknown>): void {
-  if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-    void showAlert(title, String(squashAtomCommandFailure(result)));
-  }
-}
-
-export function WebhookScheduleDetails(props: {
-  readonly environmentId: EnvironmentId;
-  readonly task: ScheduledTask | null;
-  readonly signatureConfigured: boolean;
-  readonly disabled: boolean;
-}) {
-  const { environmentId, task } = props;
-  const m = useMessages();
-  const theme = useTheme();
-  const [rotating, setRotating] = useState(false);
-  const connection = useAtomValue(environmentSession.preparedConnectionValueAtom(environmentId));
-  const httpBaseUrl = connection._tag === "Some" ? connection.value.httpBaseUrl : null;
-  const webhook = task?.schedule.type === "webhook" ? task.webhook : undefined;
-  const resolved = webhook ? webhookAddress(webhook, httpBaseUrl, m) : null;
-  const rotate = async (id: ScheduledTask["id"]) => {
-    const choice = await showAlert(
-      m(msg("Rotate URL?")),
-      m(msg("The current URL stops working immediately.")),
-      [
-        { title: m(msg("Cancel")), style: "cancel" },
-        {
-          title: m(msg({ context: "verb, replace the webhook URL" })`Rotate`),
-          style: "destructive",
-        },
-      ],
-    );
-    if (choice !== 1) return;
-    setRotating(true);
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.rotateScheduledTaskWebhookToken,
-      { environmentId, input: { id } },
-      { reportFailure: false },
-    );
-    setRotating(false);
-    alertCommandFailure(m(msg("Could not rotate URL")), result);
-  };
-  return (
-    <View layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}>
-      <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-        {m(
-          msg`The prompt can use ${{ body: "{{body.a.b}}" }}, ${{ headers: "{{headers.name}}" }}, ${{ query: "{{query.name}}" }}, ${{ wholeBody: "{{body}}" }} and ${{ request: "{{request}}" }}. The filled-in prompt is all the agent sees.`,
-        )}
-      </Text>
-      {task === null || resolved === null ? (
-        <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-          {m(msg("Save the task to get its webhook URL."))}
-        </Text>
-      ) : (
-        <>
-          <Pressable
-            onPress={() => {
-              if (resolved.copyable) copyText(resolved.address);
-            }}
-            layout={{ gap: 4 }}
-          >
-            <Text fontSize={17} color={theme.foreground}>
-              {resolved.copyable ? m(msg("Webhook URL")) : m(msg("Webhook path"))}
-            </Text>
-            <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-              {resolved.address}
-            </Text>
-          </Pressable>
-          {resolved.note !== null ? (
-            <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-              {resolved.note}
-            </Text>
-          ) : null}
-          <Button
-            label={rotating ? m(msg("Rotating…")) : m(msg("Rotate URL"))}
-            tone="danger"
-            compact
-            disabled={props.disabled || rotating}
-            onPress={() => void rotate(task.id)}
-          />
-        </>
-      )}
-      {props.signatureConfigured ? (
-        <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-          {m(msg("Signature check configured on desktop/web."))}
-        </Text>
-      ) : null}
-    </View>
   );
 }
 

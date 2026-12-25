@@ -3,6 +3,7 @@ import {
   normalizeBotSkills,
   readBotCloudMode,
   readBotSkills,
+  type BotEditorFields,
   type UltraBotWithFeatures,
 } from "@t3tools/client-runtime/bot-editor";
 import {
@@ -463,4 +464,34 @@ export function countInvalidBotTriggers(
     }
   }
   return invalid;
+}
+
+export type BotDraftFields = BotEditorFields & {
+  readonly botDraftId?: string | undefined;
+  readonly botBaseline?: UltraBot | null | undefined;
+  readonly botTriggers?: ReadonlyArray<BotTriggerDraft> | undefined;
+  readonly botTriggerBaselines?: Readonly<Record<string, BotTriggerDraft>> | undefined;
+  /** Host revisions of the triggers as the editor opened them, for revision-checked saves. */
+  readonly botTriggerRevisions?: Readonly<Record<string, number>> | undefined;
+  readonly removedBotTriggerIds?: ReadonlyArray<RemovedBotTrigger> | undefined;
+  readonly botSaveFailure?: string | null | undefined;
+  readonly botTriggerErrors?: Readonly<Record<string, string>> | undefined;
+};
+
+export function botDraftSignature(draft: BotDraftFields): readonly unknown[] {
+  return [
+    draft.bot?.id,
+    draft.bot === null,
+    draft.triggerBotId,
+    draft.scheduling,
+    draft.limit,
+    draft.skills ?? [],
+    draft.cloudMode ?? null,
+    draft.mcpToolEnabled ?? null,
+    draft.mcpToolName?.trim() ?? "",
+    draft.mcpToolDescription?.trim() ?? "",
+    draft.avatarDescription?.trim() ?? "",
+    (draft.botTriggers ?? []).map(botTriggerDraftSignature),
+    (draft.removedBotTriggerIds ?? []).map((entry) => entry.id),
+  ];
 }
