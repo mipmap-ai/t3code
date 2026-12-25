@@ -11,7 +11,6 @@ import {
   NodeId,
   type OrchestrationV2Run,
   type OrchestratorMcpThreadWaitResult,
-  ORCHESTRATOR_MCP_THREAD_WAIT_NEXT,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -84,6 +83,10 @@ const timedOutOn = (threadId: ThreadId): OrchestratorMcpThreadWaitResult => ({
   timedOut: true,
 });
 const timedOut = timedOutOn(target);
+const timedOutWithWake = {
+  ...timedOut,
+  next: "This thread is woken once when the run ends or needs an answer. Do not wait on it again or poll it. Continue other work, and end your turn when none is left.",
+};
 
 const endedText = (threadId: ThreadId, status: string) =>
   `Thread "Title of ${threadId}" ${threadId}, which you waited for, ended: run ${runOf(threadId)} is ${status}. Read it with t3_thread_read, threadId ${threadId}.`;
@@ -292,8 +295,8 @@ it.effect.each(["completed", "failed", "interrupted"] as const)(
   (status) =>
     withServer((server) =>
       Effect.gen(function* () {
-        expect((yield* wait(server)).next).toBe(ORCHESTRATOR_MCP_THREAD_WAIT_NEXT);
-        expect((yield* wait(server)).next).toBe(ORCHESTRATOR_MCP_THREAD_WAIT_NEXT);
+        expect(yield* wait(server)).toEqual(timedOutWithWake);
+        expect(yield* wait(server)).toEqual(timedOutWithWake);
         expect(yield* server.store.list).toHaveLength(1);
 
         yield* server.runUpdated(caller, "completed");
@@ -310,8 +313,14 @@ it.effect("a run that ended before its wake was recorded wakes the caller at onc
   withServer((server) =>
     Effect.gen(function* () {
       yield* server.runUpdated(target, "completed");
-      expect((yield* wait(server)).next).toBe(ORCHESTRATOR_MCP_THREAD_WAIT_NEXT);
-      expect((yield* server.wakeMessage()).text).toBe(endedText(target, "completed"));
+      expect(yield* wait(server)).toEqual(timedOutWithWake);
+      const message = yield* server.wakeMessage();
+      expect(message.text).toBe(endedText(target, "completed"));
+      // It waits behind the turn that asked, and starts the next one once that ends.
+      expect(yield* server.newTurns).toEqual([{ status: "queued", userMessageId: message.id }]);
+      yield* server.runUpdated(caller, "completed");
+      yield* server.orchestrator.resumeQueuedRuns;
+      expect(yield* server.newTurns).toEqual([{ status: "starting", userMessageId: message.id }]);
     }),
   ),
 );

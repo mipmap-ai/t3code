@@ -11,8 +11,6 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
-  ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
-  ORCHESTRATOR_MCP_THREAD_WAIT_NEXT,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
@@ -2892,7 +2890,13 @@ it.effect(
     withThreadThere(({ thread, a, b, retries, waitStarted, timedOutWait, endTurn, wokenBy }) =>
       Effect.gen(function* () {
         const waited = yield* timedOutWait(boxThreadId);
-        expect(waited).toMatchObject({ timedOut: true, next: ORCHESTRATOR_MCP_THREAD_WAIT_NEXT });
+        expect(waited).toEqual({
+          threadId: boxThreadId,
+          runId: "run:box",
+          status: "running",
+          timedOut: true,
+          next: "This thread is woken once when the run ends or needs an answer. Do not wait on it again or poll it. Continue other work, and end your turn when none is left.",
+        });
         yield* endTurn;
 
         yield* waitStarted(FOLLOWER_WAIT_MS);
@@ -2934,7 +2938,13 @@ it.effect("a timed-out wait on the caller's own task there leaves the wake to th
     Effect.gen(function* () {
       const task = yield* delegateToBox(a);
       const waited = yield* timedOutWait(task.remoteChild.threadId);
-      expect(waited).toMatchObject({ timedOut: true, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT });
+      expect(waited).toEqual({
+        threadId: task.remoteChild.threadId,
+        runId: "run:box",
+        status: "running",
+        timedOut: true,
+        next: "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.",
+      });
 
       const sql = Context.get(database, SqlClient.SqlClient);
       expect(yield* sql`SELECT id FROM thread_wait_wakes`).toEqual([]);
