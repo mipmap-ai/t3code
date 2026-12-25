@@ -68,15 +68,18 @@ const Machine = Schema.Struct({
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,
   description:
-    "Read this server's identity, preferences and current machine load. To pick the least loaded machine, read each linked environment and compare `machine`. Providers and models: `orchestrator_capabilities`.",
+    "Read this server's identity, preferences and current machine load. `delegate_task` picks the least loaded machine with environmentId `auto`. Providers and models: `orchestrator_capabilities`.",
   parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
   success: Schema.Struct({
     environmentId: ExecutionEnvironmentDescriptor.fields.environmentId,
     label: Schema.String,
     serverVersion: Schema.String,
     platform: ExecutionEnvironmentDescriptor.fields.platform,
+    alwaysOn: ExecutionEnvironmentDescriptor.fields.alwaysOn,
     patches: ExecutionEnvironmentDescriptor.fields.patches,
     preferences: Schema.Struct(PreferenceFields),
+    /** Absent from older servers, which may refuse the worktree such a task starts in. */
+    takesAutoTasks: Schema.optionalKey(Schema.Literal(true)),
     /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
   }),
