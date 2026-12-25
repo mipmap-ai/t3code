@@ -233,6 +233,9 @@ const handler = Effect.gen(function* () {
   upstreamSearch.delete("wsTicket");
   upstreamSearch.delete("hostId");
   const search = upstreamSearch.size > 0 ? `?${upstreamSearch.toString()}` : "";
+  const usedDevice =
+    /^\/vendor\/serve-sim\/helper\/([^/]+)\/./.exec(hubPath)?.[1] ?? upstreamSearch.get("device");
+  if (usedDevice) yield* devices.useDevice({ hostId: ready.hostId, deviceId: usedDevice });
   const screenshotDevice = upstreamSearch.get("device");
   if (
     screenshotDevice &&
