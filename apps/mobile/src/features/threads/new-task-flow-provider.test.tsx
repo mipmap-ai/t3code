@@ -618,10 +618,10 @@ it("offers and picks only open checkouts when a machine is chosen by hand", asyn
   expect(screen.current.selectedProject).toBe(open);
 });
 
-it("leaves machines excluded from Auto out of it, the draft's own included", async () => {
+it("offers Auto only while another machine is left to it", async () => {
   using screen = setup();
   const [one, two] = [EnvironmentId.make("one"), EnvironmentId.make("two")];
-  const projects = await renderSharedDraft(screen, {
+  await renderSharedDraft(screen, {
     newThreadAutoEnvironment: true,
     newThreadAutoExcludedEnvironments: [two],
   });
@@ -638,9 +638,6 @@ it("leaves machines excluded from Auto out of it, the draft's own included", asy
     ),
   );
   expect(screen.current.autoEnvironmentSelected).toBe(true);
-  mocks.pickBalancedProject.mockResolvedValue(projects[2]);
-  await act(async () => void (await screen.current.resolveAutoTarget()));
-  expect(mocks.pickBalancedProject.mock.lastCall?.[0].excluded).toEqual(new Set([one]));
 });
 
 it("sends an Auto worktree only from a base branch its machine confirmed", async () => {

@@ -238,14 +238,14 @@ export function resolveBalancedModelSelection(input: {
 export function hasSharedRepository(
   project: EnvironmentProject | null,
   projects: readonly EnvironmentProject[],
-  excluded?: ReadonlySet<EnvironmentId>,
+  excluded: ReadonlySet<EnvironmentId>,
 ) {
   if (!project?.repositoryIdentity) return false;
   const key = repositoryGroupingKeyOf(project.repositoryIdentity);
   return projects.some(
     (other) =>
       other.environmentId !== project.environmentId &&
-      !excluded?.has(other.environmentId) &&
+      !excluded.has(other.environmentId) &&
       other.archivedAt == null &&
       other.repositoryIdentity != null &&
       repositoryGroupingKeyOf(other.repositoryIdentity) === key,
@@ -261,7 +261,7 @@ export async function pickBalancedProject(input: {
   selection: ModelSelection;
   connected: ReadonlySet<EnvironmentId>;
   /** Machines the user keeps Auto off. The project's own machine gets no exception. */
-  excluded?: ReadonlySet<EnvironmentId>;
+  excluded: ReadonlySet<EnvironmentId>;
   config: (id: EnvironmentId) => ServerConfig | null | undefined;
   read: (id: EnvironmentId, signal: AbortSignal) => Promise<HostResourcesSnapshot | null>;
 }) {
@@ -272,7 +272,7 @@ export async function pickBalancedProject(input: {
       ?.providers.find((p) => p.instanceId === input.selection.instanceId)?.driver ?? null;
   const eligible = new Map<EnvironmentId, EnvironmentProject | null>();
   const consider = (id: EnvironmentId, project: EnvironmentProject | null) => {
-    if (input.excluded?.has(id)) return;
+    if (input.excluded.has(id)) return;
     const config = input.config(id);
     if (!config) return;
     const provider = findMatchingBalancedProvider({
