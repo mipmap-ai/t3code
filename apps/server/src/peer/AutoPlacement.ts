@@ -15,6 +15,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
+import type * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as HostResources from "../resourceTelemetry/HostResources.ts";
 import type * as PeerForwarding from "./PeerForwarding.ts";
 
@@ -37,6 +38,8 @@ export type RemoteTarget = Target & { readonly environmentId: EnvironmentId };
 export interface TaskHere {
   readonly providerInstanceId: ProviderInstanceId;
   readonly model: string;
+  /** Set when the model asked for named one of its options, such as `-high`. */
+  readonly options?: Target["options"];
   readonly runtimeMode: RuntimeMode;
 }
 
@@ -99,6 +102,7 @@ export function rankMachines(
  */
 export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
   readonly host: HostResources.HostResources["Service"];
+  readonly environment: ServerEnvironment.ServerEnvironment["Service"];
   readonly forwarding: PeerForwarding.PeerForwarding["Service"];
   /** The target as that machine would run it, or a failure when it cannot take the task. */
   readonly accept: (
@@ -114,15 +118,19 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
   const oneAtATime = yield* KeyedLock.make<string>();
 
   const readHere = Effect.fn("AutoPlacement.readHere")(function* (environmentId: EnvironmentId) {
-    const [resources, pressure] = yield* Effect.all([deps.host.read, deps.host.readPressure], {
-      concurrency: "unbounded",
-    });
+    const [resources, pressure, { alwaysOn }] = yield* Effect.all(
+      [deps.host.read, deps.host.readPressure, deps.environment.getDescriptor],
+      { concurrency: "unbounded" },
+    );
+    // Rounded as t3_environment_read reports them, so equal machines tie.
     return {
       environmentId,
       pressure,
       cpuCount: resources.cpuCount,
-      cpuUsedPercent: resources.cpuUtilization === null ? null : resources.cpuUtilization * 100,
-      memoryAvailableGb: resources.availableMemoryBytes / 1e9,
+      cpuUsedPercent:
+        resources.cpuUtilization === null ? null : Math.round(resources.cpuUtilization * 100),
+      memoryAvailableGb: Math.round(resources.availableMemoryBytes / 1e8) / 10,
+      alwaysOn,
     } satisfies MachineLoad;
   });
 
@@ -190,7 +198,14 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
         Effect.orElseSucceed(() => undefined),
       );
       if (accepted !== undefined) {
-        return { target: { ...local, ...accepted }, runtimeMode: task.runtimeMode };
+        return {
+          target: {
+            ...local,
+            ...accepted,
+            ...(task.options === undefined ? {} : { options: task.options }),
+          },
+          runtimeMode: task.runtimeMode,
+        };
       }
       const held = settling.indexOf(hold);
       if (held !== -1) settling.splice(held, 1);

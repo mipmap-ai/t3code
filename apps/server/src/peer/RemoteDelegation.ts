@@ -203,9 +203,8 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
-  const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
-    Effect.flatMap((environment) => environment.getEnvironmentId),
-  );
+  const environment = yield* ServerEnvironment.ServerEnvironment;
+  const hereId = yield* environment.getEnvironmentId;
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
 
@@ -318,6 +317,7 @@ const make = Effect.gen(function* () {
 
   const placeAuto = yield* AutoPlacement.make({
     host: yield* HostResources.HostResources,
+    environment,
     forwarding,
     accept: Effect.fn("RemoteDelegation.acceptAuto")(function* (scope, environmentId, task) {
       const { providerInstanceId, model, runtimeMode } = task;

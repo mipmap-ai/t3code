@@ -3551,6 +3551,9 @@ const make = Effect.gen(function* () {
           return {
             providerInstanceId: resolved.modelSelection.instanceId,
             model: resolved.modelSelection.model,
+            ...(target.model === undefined || target.model === resolved.modelSelection.model
+              ? {}
+              : { options: resolved.modelSelection.options }),
             runtimeMode: yield* resolveRuntimeMode(
               parent.thread.runtimeMode,
               asked.runtimeMode,
