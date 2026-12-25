@@ -5,8 +5,9 @@ import * as Option from "effect/Option";
 import { ModelRoutingService } from "../modelRouting/service.ts";
 
 /**
- * Refuses a model the user banned. Every MCP path that picks a model or puts one to work calls this;
- * a person using the app never does. A server without model routing refuses nothing.
+ * Refuses a model the user banned. Every MCP path that picks a model for new work calls this. A person
+ * using the app never does, nor does a message to a thread that exists: a person may have picked its model.
+ * A server without model routing refuses nothing.
  */
 export const bannedModelRefusal = Effect.map(
   Effect.serviceOption(ModelRoutingService),

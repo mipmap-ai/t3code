@@ -150,7 +150,7 @@ export const HostPlacementHistory = Schema.Struct({
   memoryAvailableShare: Schema.NullOr(Share),
   /** Share of recent time Autopilot spent constrained. */
   constrainedShare: Share,
-  /** How much history the averages hold, in ms, capped at a few half-lives. */
+  /** How much history the averages hold, in ms, capped at one half-life. Time nobody measured shrinks it. */
   coveredMs: NonNegativeInt,
 });
 export type HostPlacementHistory = typeof HostPlacementHistory.Type;

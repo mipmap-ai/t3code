@@ -494,7 +494,7 @@ const make = Effect.gen(function* () {
     return { snapshot, catalog, routes, healthOf };
   });
 
-  /** What an agent reported about the route wins while it holds; the server knows only the account. */
+  /** What an agent reported about the route comes first; the server knows only the account. */
   const healthOfRoute = (
     route: ModelRoutingRouteId & { readonly canonicalModel: string },
     quota: ModelQuota | undefined,
@@ -502,7 +502,12 @@ const make = Effect.gen(function* () {
     now: number,
   ): ModelRoutingEffectiveHealth => {
     const reported = health.effective(route, now);
-    return reported.tier === "unknown" && quota ? quotaHealth(quota, now, catalog) : reported;
+    if (reported.tier !== "unknown" || quota === undefined) return reported;
+    const last = health.get(route);
+    // A report that has gone stale is still newer than a reading taken before it.
+    return last?.state === "measured" && last.measuredAt > Date.parse(quota.checkedAt)
+      ? reported
+      : quotaHealth(quota, now, catalog);
   };
 
   const loadPricing = Effect.gen(function* () {
@@ -564,7 +569,8 @@ const make = Effect.gen(function* () {
     const providers = yield* source.providers;
     const provider = providers.find((candidate) => candidate.instanceId === instanceId);
     const catalog = catalogFor(snapshot, yield* source.modelManifest);
-    const ban = canonicalModelsNamed(catalog, provider, model)
+    // A ban keeps the name it was given, which need not be a canonical one.
+    const ban = [model, ...canonicalModelsNamed(catalog, provider, model)]
       .map((canonicalModel) => findBan(snapshot, provider?.driver, canonicalModel))
       .find((found) => found !== undefined);
     return ban === undefined ? null : describeBan(ban);

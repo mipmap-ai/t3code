@@ -21,7 +21,7 @@ old = root / "none.app"
 PORT = {port}
 SERVER = {server!r}
 def _get():
-    with urllib.request.build_opener(urllib.request.ProxyHandler({{}})).open(f"http://127.0.0.1:{{PORT}}/", timeout=0.5) as r:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({{}})).open(f"http://127.0.0.1:{{PORT}}/.well-known/t3/environment", timeout=0.5) as r:
         return json.load(r)
 def ready(p, r):
     try:

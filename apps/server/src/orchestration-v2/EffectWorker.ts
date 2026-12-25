@@ -1,4 +1,10 @@
-import { CommandId, type RunId } from "@t3tools/contracts";
+import {
+  CommandId,
+  isDelegatedAppThread,
+  type OrchestrationV2AppThread,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import { predictWork } from "../resourceTelemetry/Autopilot.ts";
@@ -150,20 +156,38 @@ export const layerExecutor: Layer.Layer<
       const message = yield* projectionStore.getRunMessage(threadId, id);
       const run = yield* projectionStore.getRun(threadId, id);
       if (!run || run.status !== "starting") return;
-      const thread = (yield* projectionStore.getThreadRecords(threadId, [])).thread;
-      const child =
-        run.delegatedTaskId !== undefined ||
-        thread.lineage.relationshipToParent === "subagent" ||
-        thread.delegatedFrom != null;
+      const ancestors: Array<ThreadId> = [];
+      let thread: OrchestrationV2AppThread | null = (yield* projectionStore.getThreadRecords(
+        threadId,
+        [],
+      )).thread;
+      // A parent on another machine is not found here, which ends the walk.
+      while (thread && isDelegatedAppThread(thread)) {
+        const parentId: ThreadId | undefined =
+          thread.lineage.parentThreadId ?? thread.delegatedFrom?.threadId;
+        if (!parentId || ancestors.includes(parentId)) break;
+        ancestors.push(parentId);
+        thread = yield* projectionStore.findThread(parentId);
+      }
+      // Notices, reports and briefs from agents mention commands without asking this turn to run
+      // them, so only what a person typed can name a job.
+      const typed =
+        message?.createdBy === "user" &&
+        message.creationSource !== "server" &&
+        message.scheduledTaskId === undefined;
+      // A delegate, or the notice that one finished, matters as much as the thread it works for.
+      const forUser =
+        message?.createdBy === "user" ||
+        (yield* projectionStore.getThreadShell(ancestors.at(-1) ?? threadId))
+          ?.latestUserAuthoredMessageAt != null;
       pilot.enqueue({
         id,
         threadId,
-        kind: predictWork(message?.text ?? ""),
-        parentThreadId: child
-          ? (thread.lineage.parentThreadId ?? thread.delegatedFrom?.threadId ?? null)
-          : null,
-        background: child || message?.createdBy !== "user" || message.scheduledTaskId !== undefined,
+        kind: typed ? predictWork(message.text) : "general",
+        ancestors,
+        background: !forUser || message?.scheduledTaskId !== undefined,
         since: DateTime.toEpochMillis(run.requestedAt),
+        queuedAt: yield* Clock.currentTimeMillis,
       });
       let notified = run.waitingForCapacity === true;
       while (true) {

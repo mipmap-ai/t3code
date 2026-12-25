@@ -1,9 +1,11 @@
 import {
+  ForwardCompatibleArray,
   MODEL_ROUTING_DEGRADED_BELOW_PERCENT,
   MODEL_ROUTING_EXHAUSTED_BELOW_PERCENT,
   MODEL_ROUTING_HEALTH_TTL_MS,
   ModelRoutingHealthErrorClass,
   ModelRoutingQuotaWindow,
+  StrictIsoDateTime,
   type ModelRoutingEffectiveHealth,
   type ModelRoutingHealthReport,
   type ModelRoutingRouteId,
@@ -187,15 +189,18 @@ export function headroomRank(health: ModelRoutingEffectiveHealth): number {
   }
 }
 
-/** What a restart must not forget. A trip's `reason` is an agent's own words, so it is never written down. */
-const SavedHolds = Schema.Array(
+/**
+ * What a restart must not forget; an entry that cannot be read is dropped alone. A trip's `reason`
+ * is an agent's own words, so it is never written down.
+ */
+const SavedHolds = ForwardCompatibleArray(
   Schema.Struct({
     key: Schema.String,
     health: Schema.Union([
       Schema.Struct({
         state: Schema.Literal("tripped"),
         errorClass: ModelRoutingHealthErrorClass,
-        until: Schema.NullOr(Schema.String),
+        until: Schema.NullOr(StrictIsoDateTime),
         uncatalogedRawModelId: Schema.optionalKey(Schema.String),
         reportedAt: Schema.Finite,
       }),

@@ -4,8 +4,11 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   SourceControlProviderKind,
+  UsageLimitSourceId,
   type ServerConfig,
   type ServerProvider,
+  type ServerProviderAuth,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { mSource, type M } from "gt-i18n";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -260,11 +263,16 @@ describe("load balancing shared project machines", () => {
     }
   });
 
-  const codex = (email: string, usedPercent?: number, id = "codex", minute = 0) =>
+  const signedIn = (
+    auth: Omit<ServerProviderAuth, "status">,
+    usedPercent?: number,
+    id = "codex",
+    minute = 0,
+  ) =>
     ({
       ...config.providers[0],
       instanceId: ProviderInstanceId.make(id),
-      auth: { status: "authenticated", email },
+      auth: { status: "authenticated", ...auth },
       ...(usedPercent !== undefined && {
         usageLimits: {
           checkedAt: `1970-01-01T00:0${minute}:00.000Z`,
@@ -272,6 +280,31 @@ describe("load balancing shared project machines", () => {
         },
       }),
     }) as ServerProvider;
+  const codex = (email: string, usedPercent?: number, id?: string, minute?: number) =>
+    signedIn({ type: "chatgpt", email }, usedPercent, id, minute);
+  const apiKey = (id?: string) => signedIn({ type: "apiKey" }, undefined, id);
+  const claude = (plan: string, usedPercent: number) => ({
+    ...signedIn({ type: plan }, usedPercent),
+    driver: ProviderDriverKind.make("claudeAgent"),
+  });
+  const hub: UsageLimitSourceSnapshots[number] = {
+    id: UsageLimitSourceId.make("hub"),
+    kind: "cliproxy",
+    label: "Hub",
+    origin: "http://hub:8317",
+    checkedAt: "1970-01-01T00:00:00.000Z",
+    accounts: [
+      {
+        id: "account",
+        driver: ProviderDriverKind.make("codex"),
+        usageLimits: { checkedAt: "1970-01-01T00:00:00.000Z", windows: [] },
+      },
+    ],
+  };
+  const usageLimitSources = [
+    hub,
+    { ...hub, origin: "http://mixed-hub:8317", unreadProviders: ["vertex"] },
+  ];
 
   it.each([
     {
@@ -311,7 +344,55 @@ describe("load balancing shared project machines", () => {
       small: [codex("b@x.test", 40)],
       picks: ["big", "codex_2"],
     },
-  ])("$name", async ({ big, small, smallCpu = 0.2, picks }) => {
+    {
+      name: "keeps a used-up subscription rather than an API key or an address of unknown billing",
+      big: [codex("a@x.test", 100), apiKey("codex_2")],
+      small: [
+        signedIn({ type: "chatgpt", endpoint: "http://elsewhere:8317" }),
+        signedIn({ type: "chatgpt", endpoint: "http://mixed-hub:8317" }, undefined, "codex_2"),
+      ],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "keeps a subscription on a busy machine when the idle one has an API key",
+      big: [codex("a@x.test")],
+      bigCpu: 0.97,
+      small: [apiKey("codex_2")],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "keeps an API key on a busy machine when the idle one has a subscription",
+      big: [apiKey()],
+      bigCpu: 0.97,
+      small: [codex("b@x.test", 40)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "keeps unknown billing on a busy machine when the idle one has an API key",
+      big: [signedIn({})],
+      bigCpu: 0.97,
+      small: [apiKey()],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "does not leave a used-up account for unknown billing",
+      big: [signedIn({}, 100)],
+      small: [signedIn({}, 40)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "leaves a used-up Claude plan for another one",
+      big: [claude("max", 100)],
+      small: [claude("team", 40)],
+      picks: ["small", "codex"],
+    },
+    {
+      name: "leaves a used-up subscription for the accounts behind a hub",
+      big: [codex("a@x.test", 100)],
+      small: [signedIn({ type: "apiKey", endpoint: "http://hub:8317" })],
+      picks: ["small", "codex"],
+    },
+  ])("$name", async ({ big, bigCpu = 0.2, small, smallCpu = 0.2, picks }) => {
     const providers = new Map([
       [EnvironmentId.make("big"), big],
       [EnvironmentId.make("small"), small],
@@ -325,16 +406,18 @@ describe("load balancing shared project machines", () => {
       selection,
       connected: new Set(providers.keys()),
       excluded: new Set(),
-      config: (id) => ({ ...config, providers: providers.get(id)! }),
+      config: (id) => ({ ...config, providers: providers.get(id)!, usageLimitSources }),
       read: async (id) =>
-        id === "big" ? { ...resources, cpuCount: 16 } : { ...resources, cpuUtilization: smallCpu },
+        id === "big"
+          ? { ...resources, cpuCount: 16, cpuUtilization: bigCpu }
+          : { ...resources, cpuUtilization: smallCpu },
     });
     const { instanceId: runsOn } = resolveBalancedModelSelection({
       selection,
-      sourceProviders: big,
+      source: { providers: big, usageLimitSources },
       targetProviders: providers.get(picked!.environmentId)!,
       targetProjectId: null,
-      targetUsage: { sources: [], now },
+      targetUsage: { sources: usageLimitSources, now },
     });
     expect([picked?.environmentId, runsOn]).toEqual(picks);
   });
@@ -394,11 +477,13 @@ describe("load balancing shared project machines", () => {
       makeProvider("antigravity_easyproxy", "antigravity"),
     ];
     const matchedOnAir = findMatchingBalancedProvider({
+      source: { providers: miniProviders },
       providers: airProviders,
       projectId: null,
       preferredInstanceId: ProviderInstanceId.make("antigravity"),
       driver: ProviderDriverKind.make("antigravity"),
       model: "gemini-4-neon",
+      usage: { sources: [] },
     });
     expect(matchedOnAir?.instanceId).toBe("antigravity_easyproxy");
 
@@ -408,7 +493,7 @@ describe("load balancing shared project machines", () => {
         model: "gemini-4-neon",
         options: [{ id: "thought_level", value: "medium" }],
       },
-      sourceProviders: miniProviders,
+      source: { providers: miniProviders },
       targetProviders: airProviders,
       targetProjectId: null,
       targetUsage: { sources: [], now },
@@ -431,12 +516,14 @@ describe("load balancing shared project machines", () => {
     });
     const match = (providers: ServerProvider[], keepPreferred = false) =>
       findMatchingBalancedProvider({
+        source: { providers: miniProviders },
         providers,
         projectId: null,
         preferredInstanceId: ProviderInstanceId.make("antigravity"),
         driver: ProviderDriverKind.make("antigravity"),
         model: "gemini-4-neon",
         keepPreferred,
+        usage: { sources: [] },
       })?.instanceId ?? null;
     expect(match([checking])).toBe("antigravity");
     expect(match([checking, airProviders[1]!])).toBe("antigravity_easyproxy");

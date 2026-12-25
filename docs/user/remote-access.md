@@ -66,6 +66,8 @@ Each machine can override this when it was your last pick, or be set to **Never 
 
 In the mobile app, pick **Auto** as a new thread's environment to start it on the least busy machine. To keep Auto off a machine, open the machine under **Settings → Environments** and turn on **Never auto**. This applies to that phone or tablet only, so repeat it there for a machine you set to Never auto on web or desktop.
 
+On every device, Auto never moves a thread from a subscription to an API key, other pay-per-use billing, or an account whose billing T3 Code can't tell, even when the subscription has no usage left. A thread on an API key stays on pay-per-use billing.
+
 ### Machines that are often offline
 
 T3 Code learns which machines stay online. A machine that is online less than 22 hours on most days, such as a laptop, counts as often offline after two days of use. While another machine is connected or connecting, mobile loads without waiting for it and does not report it as failing to connect. Auto balance prefers machines that stay online. It picks one that is often offline only while that machine has far more free CPU and memory, or when no other machine can take the thread. There is no setting.

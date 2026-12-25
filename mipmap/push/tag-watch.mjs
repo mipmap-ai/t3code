@@ -18,7 +18,7 @@ export function validWatch(event, validId) {
     return false;
   if (
     platform === "ios"
-      ? !["start", "update"].includes(mode) || !/^[a-fA-F0-9]{64,512}$/.test(token)
+      ? !["start", "update", "report"].includes(mode) || !/^[a-fA-F0-9]{64,512}$/.test(token)
       : platform !== "android" || mode !== "update" || !/^[!-~]{16,4096}$/.test(token)
   )
     return false;

@@ -127,7 +127,7 @@ export async function resolveAutoEnvironmentTarget(
   const targetConfig = configOf(target.environmentId);
   const modelSelection = resolveBalancedModelSelection({
     selection,
-    sourceProviders: configOf(environmentId)?.providers ?? [],
+    source: configOf(environmentId),
     targetProviders: targetConfig?.providers ?? [],
     targetSettings: targetConfig?.settings,
     targetProjectId: target.id,

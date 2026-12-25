@@ -3953,6 +3953,16 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
+        if (
+          input.threads.some(
+            ({ target }) => PeerForwarding.remoteTarget(scope, target?.environmentId) !== undefined,
+          )
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "create_threads only creates threads on this machine, and this call created none. To start one on another machine, call t3_thread_launch with that environmentId and a projectId there (t3_project_list with that environmentId lists them).",
+          );
+        }
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||
@@ -4473,14 +4483,14 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
-      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
-      if (!(yield* threadManagement.hasReceipt(commandId))) {
-        yield* refuseBanned(target.thread.modelSelection);
-      }
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId,
+          commandId: stableCommandId({
+            scope,
+            requestKey: key,
+            operation: "thread-send",
+          }),
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.

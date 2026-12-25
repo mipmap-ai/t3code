@@ -240,10 +240,14 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         model,
       }))
     : [shownRun];
-  const usageOn = (environmentId: EnvironmentId, now: number) => ({
+  const usageOn = (environmentId: EnvironmentId, now?: number) => ({
     sources: environmentById.get(environmentId)?.serverConfig?.usageLimitSources ?? [],
     now,
   });
+  const source = {
+    providers: modelSources.providers,
+    usageLimitSources: draftThread ? usageOn(draftThread.environmentId).sources : [],
+  };
   /** With `now`, an instance that is used up by then gives way to another one. */
   const findProviderForCandidate = (
     environmentId: EnvironmentId,
@@ -256,13 +260,14 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     // A multiple-model send that stays on its machine keeps the instances picked for it.
     const keepsInstances = !!fanoutSelections?.length && staysOnMachine;
     return findMatchingBalancedProvider({
+      source,
       providers: providersByEnvironment.get(environmentId) ?? [],
       settings: environmentById.get(environmentId)?.serverConfig?.settings,
       projectId,
       ...run,
       requireModelMatch,
       keepPreferred: staysOnMachine,
-      usage: now === undefined || keepsInstances ? undefined : usageOn(environmentId, now),
+      usage: usageOn(environmentId, keepsInstances ? undefined : now),
     });
   };
   const remapBalancedModelSelection = (
@@ -278,7 +283,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           selections?.map((selection) =>
             resolveBalancedModelSelection({
               selection,
-              sourceProviders: modelSources.providers,
+              source,
               targetProviders: providersByEnvironment.get(environmentId) ?? [],
               targetSettings: environmentById.get(environmentId)?.serverConfig?.settings,
               targetProjectId: projectId,

@@ -782,14 +782,65 @@ NodeTest.test("a Live Activity outlives eviction and ends once every host is idl
   );
 });
 
+NodeTest.test("a host without the card's token updates and ends the card silently", async (t) => {
+  let provider;
+  const { send, calls, evict } = fixture(t, apple, () => new Response(null, { status: provider }));
+  const event = watchFixture(t, "ios");
+  const idle = JSON.stringify({ active: 0, attention: 0, done: 0, rows: [] });
+  const steps = [
+    ["mini", "update", 1, "working", 200, "204 update 1"],
+    ["mini", "start", 0, "working", 200, "204 start 0"],
+    ["mini", "update", 2, "working", 200, "204 update 2"],
+    ["other", "start", 0, "working", 200, "204 update 2"],
+    ["mini", "update", 2, "idle", 200, "204 update 2"],
+    ["other", "report", 0, "working", 200, "204 update 2"],
+    ["other", "report", 0, "idle", 200, "204 end 2"],
+    ["mini", "update", 2, "working", 200, "204 update 2"],
+    ["other", "report", 0, "working", 200, "204"],
+    ["other", "start", 0, "working", 200, "204 start 0"],
+    ["mini", "update", 3, "working", 200, "204 update 3"],
+    ["other", "report", 0, "working", 410, "410 update 3"],
+    ["other", "report", 0, "working", 200, "204"],
+  ];
+  const seen = [];
+  for (const [i, [environmentId, mode, token, state, answer]] of steps.entries()) {
+    provider = answer;
+    calls.length = 0;
+    evict();
+    const { status } = await send({
+      ...event,
+      environmentId,
+      mode,
+      token: String(token).repeat(64),
+      eventId: i.toString(16).repeat(64),
+      body: state === "idle" ? idle : event.body,
+    });
+    const pushes = calls.map((call) => [JSON.parse(call.body).aps.event, call.url.at(-1)]);
+    seen.push([status, ...pushes.flat()].join(" "));
+  }
+  NodeAssert.deepEqual(
+    seen,
+    steps.map((step) => step.at(-1)),
+  );
+});
+
 NodeTest.test("watched titles leave storage five minutes after a host's last post", async (t) => {
-  const { send, evict, storage, db } = fixture(t, apple, () => new Response(null, { status: 410 }));
+  let provider;
+  const { send, evict, storage, db } = fixture(
+    t,
+    apple,
+    () => new Response(null, { status: provider }),
+  );
   const event = watchFixture(t, "ios");
   const start = Number(event.time);
-  for (const [i, time] of [start, start + 120000].entries()) {
+  for (const [i, [time, answer, status]] of [
+    [start, 410, 410],
+    [start + 120000, 200, 204],
+  ].entries()) {
+    provider = answer;
     Date.now.mock.mockImplementation(() => time);
     const post = { ...event, time: String(time), eventId: String(i).repeat(64) };
-    NodeAssert.equal((await send(post)).status, 410);
+    NodeAssert.equal((await send(post)).status, status);
   }
   for (const [deadline, remaining] of [
     [start + 300000, 1],
@@ -798,6 +849,7 @@ NodeTest.test("watched titles leave storage five minutes after a host's last pos
     NodeAssert.equal(await storage.getAlarm(), deadline);
     Date.now.mock.mockImplementation(() => deadline);
     await evict().alarm();
-    NodeAssert.equal(db.prepare("SELECT count(*) AS total FROM watches").get().total, remaining);
+    for (const table of ["watches", "activities"])
+      NodeAssert.equal(db.prepare("SELECT count(*) AS total FROM " + table).get().total, remaining);
   }
 });
