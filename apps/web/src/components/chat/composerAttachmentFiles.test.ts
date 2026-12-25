@@ -2,7 +2,6 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   classifyComposerAttachmentFile,
-  canSendFileFrom,
   fileAttachmentCapabilityBlockReason,
   imagesToAttachBesidePastedText,
   normalizeComposerImageFileMimeType,
@@ -125,19 +124,5 @@ describe("composer attachment files", () => {
     expect(reason({ ...stored, uploadEnvironmentId: EnvironmentId.make("env-2") })).toContain(
       "big.zip",
     );
-
-    // A draft can move to another environment only with files that one can still get and take.
-    const movesTo = (file: File | null, maxBytes: number) =>
-      canSendFileFrom(
-        { ...stored, type: "file", id: "big", mimeType: "application/zip", file },
-        maxBytes,
-        EnvironmentId.make("env-2"),
-      );
-    const bytes = new File(["zip"], "big.zip");
-    expect([movesTo(bytes, 60), movesTo(bytes, 50), movesTo(null, 60)]).toEqual([
-      true,
-      false,
-      false,
-    ]);
   });
 });

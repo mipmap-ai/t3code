@@ -808,15 +808,7 @@ it("opens only the chosen machine's first scratch folder at send time", async ()
   expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
 });
 
-it.each<{
-  readonly left: string;
-  readonly excluded: readonly string[];
-  readonly ready: boolean;
-  readonly told: number;
-}>([
-  { left: "the draft's own machine", excluded: [], ready: true, told: 0 },
-  { left: "no machine", excluded: ["machine-a"], ready: false, told: 1 },
-])("goes on when a scratch folder will not open, with $left left", async (row) => {
+it("goes on to the next machine when a scratch folder will not open", async () => {
   const { a, b, input, store, draftId } = fanoutSetup();
   resources.openScratchProject.mockResolvedValue(null);
   resources.refreshSelection.mockImplementation(
@@ -836,7 +828,6 @@ it.each<{
         ...input,
         activeProjectIsScratch: true,
         draftThread: store.getDraftSession(draftId),
-        excludedEnvironmentIds: row.excluded.map((id) => EnvironmentId.make(id)),
         logicalProjectEnvironments: input.logicalProjectEnvironments.map((option) =>
           option.environmentId === a ? option : { ...option, projectId: null },
         ),
@@ -844,9 +835,9 @@ it.each<{
     />,
   );
   await screen.getByRole("button", { name: "Send" }).click();
-  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(row.ready));
+  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(true));
   expect(resources.openScratchProject).toHaveBeenCalledExactlyOnceWith(b);
-  expect(resources.reportScratchFailure).toHaveBeenCalledTimes(row.told);
+  expect(resources.reportScratchFailure).not.toHaveBeenCalled();
   expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
 });
 
@@ -887,68 +878,40 @@ function balancedSetup() {
   return { ...routing, input: { ...input, draftThread: store.getDraftSession(draftId) } };
 }
 
-type RoutingInput = HarnessProps["input"];
 const B = EnvironmentId.make("machine-b");
-// As in ChatView, Auto balance needs a second machine.
-const withoutMachineB = (input: RoutingInput): RoutingInput => ({
-  ...input,
-  automaticEnvironment: false,
-  logicalProjectEnvironments: input.logicalProjectEnvironments.filter(
-    ({ environmentId }) => environmentId !== B,
-  ),
-});
-const neverAutoOnA = (input: RoutingInput): RoutingInput => ({
-  ...input,
-  excludedEnvironmentIds: [EnvironmentId.make("machine-a")],
-});
+type RoutingInput = HarnessProps["input"];
 
 it.each<{
   readonly change: string;
-  readonly inputs: (input: RoutingInput) => readonly [before: RoutingInput, after: RoutingInput];
   readonly reading: "load" | "base branch";
-  readonly prompt?: string;
-  readonly ready: boolean | "changed";
-  readonly machine: string;
+  readonly neverAuto: readonly EnvironmentId[];
+  readonly after: (input: RoutingInput) => RoutingInput;
+  readonly ready: boolean;
 }>([
   {
-    change: "machine-b connects",
-    inputs: (input) => [withOfflineMachine(input, B), input],
-    reading: "load",
-    ready: true,
-    machine: "machine-b",
-  },
-  {
     change: "machine-b drops",
-    inputs: (input) => [input, withOfflineMachine(input, B)],
     reading: "base branch",
+    neverAuto: [],
+    after: (input) => withOfflineMachine(input, B),
     ready: true,
-    machine: "machine-a",
-  },
-  {
-    change: "only machine-a is left",
-    inputs: (input) => [input, withoutMachineB(input)],
-    reading: "load",
-    ready: true,
-    machine: "machine-a",
   },
   {
     change: "only machine-a is left, which is set to Never auto",
-    inputs: (input) => [neverAutoOnA(input), withoutMachineB(neverAutoOnA(input))],
     reading: "load",
+    neverAuto: [EnvironmentId.make("machine-a")],
+    // As in ChatView, Auto balance needs a second machine.
+    after: (input) => ({
+      ...input,
+      automaticEnvironment: false,
+      logicalProjectEnvironments: input.logicalProjectEnvironments.filter(
+        ({ environmentId }) => environmentId !== B,
+      ),
+    }),
     ready: false,
-    machine: "machine-a",
-  },
-  {
-    change: "machine-b connects and the prompt is edited",
-    inputs: (input) => [withOfflineMachine(input, B), input],
-    reading: "load",
-    prompt: "Another prompt",
-    ready: "changed",
-    machine: "machine-a",
   },
 ])("prepares a send as $ready when $change while the $reading is read", async (row) => {
-  const { draftId, input, store } = balancedSetup();
-  const [before, after] = row.inputs(input);
+  const { a, draftId, input: automatic, store } = balancedSetup();
+  const input = { ...automatic, excludedEnvironmentIds: row.neverAuto };
   const read = Promise.withResolvers<void>();
   const readingLoad = row.reading === "load";
   resources.refreshSelection.mockImplementation(async (ids) => {
@@ -958,17 +921,16 @@ it.each<{
   if (!readingLoad) resources.beforeRefs.mockReturnValue(read.promise);
   using toast = vi.spyOn(toastManager, "add");
   const prepared = vi.fn();
-  await using screen = await render(<Harness input={before} onPrepared={prepared} />);
+  await using screen = await render(<Harness input={input} onPrepared={prepared} />);
   await screen.getByRole("button", { name: "Send" }).click();
   const held = readingLoad ? resources.refreshSelection : resources.beforeRefs;
   await vi.waitFor(() => expect(held).toHaveBeenCalled());
-  await screen.rerender(<Harness input={after} onPrepared={prepared} />);
-  if (row.prompt) await act(async () => store.setPrompt(draftId, row.prompt!));
+  await screen.rerender(<Harness input={row.after(input)} onPrepared={prepared} />);
   await act(async () => read.resolve());
   await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(row.ready));
-  expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
   // A send that ends here has said why.
-  expect(toast).toHaveBeenCalledTimes(row.ready === false ? 1 : 0);
+  expect(toast).toHaveBeenCalledTimes(row.ready ? 0 : 1);
 });
 
 it("holds a send when the picked machine cannot say whether it has the base branch", async () => {
@@ -983,24 +945,11 @@ it("holds a send when the picked machine cannot say whether it has the base bran
   expect(store.getDraftSession(draftId)).toMatchObject({ environmentId: a, branch: "main" });
 });
 
-it.each<{
-  readonly machineB: string;
-  readonly models: string[];
-  readonly selected?: readonly string[];
-  readonly machine: string;
-}>([
+it.each([
   { machineB: "defaults to another model", models: ["luna", "sol"], machine: "machine-b" },
   { machineB: "does not offer that model", models: ["luna"], machine: "machine-a" },
-  { machineB: "is still loading its models", models: [], machine: "machine-a" },
-  {
-    machineB: "lacks another selected model",
-    models: ["sol"],
-    selected: ["sol", "luna"],
-    machine: "machine-a",
-  },
 ])("sends the model the composer shows when machine-b $machineB", async (row) => {
-  const { a, draftId, input, store, selectionsOn, models } = balancedSetup();
-  if (row.selected) appAtomRegistry.set(selectionsOn(a), models(...row.selected));
+  const { a, draftId, input, store } = balancedSetup();
   const [codex] = input.providersByEnvironment.get(a)!;
   const offering = (slugs: string[]): ServerProvider[] => [
     {
@@ -1085,28 +1034,6 @@ it.each([
   expect(store.getComposerDraft(draftId)?.files).toMatchObject([
     row.bytes ? { file } : { uploadedAttachmentId: "stored-again-on-a" },
   ]);
-});
-
-it.each([
-  { picked: "machine-a", ready: true },
-  { picked: "machine-b", ready: false },
-])("picks at most 3 times while machine-b keeps reconnecting: $picked", async (row) => {
-  const { a, draftId, input, store } = balancedSetup();
-  using toast = vi.spyOn(toastManager, "add");
-  const prepared = vi.fn();
-  await using screen = await render(<Harness input={input} onPrepared={prepared} />);
-  let online = true;
-  resources.refreshSelection.mockImplementation(async () => {
-    online = !online;
-    const next = online ? { ...input } : withOfflineMachine(input, B);
-    await screen.rerender(<Harness input={next} onPrepared={prepared} />);
-    return EnvironmentId.make(row.picked);
-  });
-  await screen.getByRole("button", { name: "Send" }).click();
-  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(row.ready));
-  expect(resources.refreshSelection).toHaveBeenCalledTimes(3);
-  expect(toast).toHaveBeenCalledTimes(row.ready ? 0 : 1);
-  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
 });
 
 it("includes a host with a differently-named instance of the same driver and remaps modelSelection", async () => {

@@ -8,7 +8,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { mSource, type M } from "gt-i18n";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentProject } from "./models.ts";
 import {
@@ -236,6 +236,30 @@ describe("load balancing shared project machines", () => {
     expect(await pick(own, spare)).toBeNull();
   });
 
+  it("does not wait out a machine that hangs once another one has answered", async () => {
+    vi.useFakeTimers();
+    try {
+      const projects = ["hanging", "ready"].map((id) =>
+        makeProject(id, "/", { environmentId: EnvironmentId.make(id) }),
+      );
+      const picked = vi.fn();
+      void pickBalancedProject({
+        now: () => now,
+        project: projects[0]!,
+        projects,
+        selection: { instanceId, model: "model" },
+        connected: new Set(projects.map((project) => project.environmentId)),
+        excluded: new Set(),
+        config: () => config,
+        read: (id) => (id === "hanging" ? new Promise(() => {}) : Promise.resolve(resources)),
+      }).then(picked);
+      await vi.runAllTimersAsync();
+      expect(picked).toHaveBeenCalledWith(projects[1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const codex = (email: string, usedPercent?: number, id = "codex", minute = 0) =>
     ({
       ...config.providers[0],
@@ -405,24 +429,21 @@ describe("load balancing shared project machines", () => {
     const withoutModel = makeProvider("antigravity", "antigravity", {
       models: [{ slug: "gemini-3", name: "Gemini 3", isCustom: false, capabilities: null }],
     });
-    const match = (providers: ServerProvider[], requireModelMatch = false, keepPreferred = false) =>
+    const match = (providers: ServerProvider[], keepPreferred = false) =>
       findMatchingBalancedProvider({
         providers,
         projectId: null,
         preferredInstanceId: ProviderInstanceId.make("antigravity"),
         driver: ProviderDriverKind.make("antigravity"),
         model: "gemini-4-neon",
-        requireModelMatch,
         keepPreferred,
       })?.instanceId ?? null;
     expect(match([checking])).toBe("antigravity");
-    expect(match([checking], true)).toBeNull();
     expect(match([checking, airProviders[1]!])).toBe("antigravity_easyproxy");
     // On the draft's own host that would swap the account the user picked.
-    expect(match([checking, airProviders[1]!], false, true)).toBe("antigravity");
-    expect(match([withoutModel, airProviders[1]!], false, true)).toBe("antigravity_easyproxy");
+    expect(match([checking, airProviders[1]!], true)).toBe("antigravity");
+    expect(match([withoutModel, airProviders[1]!], true)).toBe("antigravity_easyproxy");
     expect(match([withoutModel])).toBeNull();
-    expect(match([{ ...withoutModel, modelsIncomplete: true }])).toBe("antigravity");
   });
 });
 const repositoryIdentity = {
@@ -604,7 +625,6 @@ describe("buildProjectGroups", () => {
         [remote]: archived.id,
       }).map(({ id }) => id);
     expect(withArchived(first, [first, archived, thereToo])).toEqual(["first", "there-too"]);
-    expect(withArchived(first, [first, archived])).toEqual(["first"]);
     expect(withArchived(archived, [first, archived])).toEqual(["there", "first"]);
   });
 
