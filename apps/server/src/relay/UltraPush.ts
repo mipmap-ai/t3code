@@ -1,7 +1,7 @@
 import { readQuestionContext } from "./UltraQuestions.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { watchedActivity, watchPreview } from "./UltraTagWatch.ts";
+import { watchedActivity, watchMode, watchPreview } from "./UltraTagWatch.ts";
 import * as NodeOS from "node:os";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -1098,12 +1098,13 @@ export const layer = Layer.effect(
               ? device.token
               : (device.activityToken ?? device.startToken);
           const start = device.platform === "ios" && !device.activityToken;
-          if (!token || (!state.active && (!last || start))) continue;
+          if (!token || (!state.active && !last)) continue;
           const body = yield* encodeWatch(
             watchPreview(state, device.preferences.previews === true),
           );
           const signature = yield* hash(yield* encodeIdentity([token, environmentId, body]));
-          if (last?.signature === signature && (start || now - last.time < 120_000)) continue;
+          const mode = watchMode(state, start, last, { signature, time: now });
+          if (!mode) continue;
           if (!(yield* registry.active(device.sessionId, true))) continue;
           const latest = (yield* registry.read).find((d) => d.sessionId === device.sessionId);
           if (
@@ -1126,13 +1127,15 @@ export const layer = Layer.effect(
             eventId,
             body,
             time: String(now),
-            mode: start ? "start" : "update",
+            mode,
           }).pipe(
             Effect.timeout("12 seconds"),
             Effect.orElseSucceed(() => 503),
           );
-          if (status === 204) {
-            if (state.active) delivered.set(device.sessionId, { signature, time: now });
+          // A relay deployed before reports answers 400, and retrying sooner cannot change that.
+          if (status === 204 || (mode === "report" && status === 400)) {
+            // Idle is remembered without a card token: one registered later must still end the card.
+            if (state.active || start) delivered.set(device.sessionId, { signature, time: now });
             else delivered.delete(device.sessionId);
           }
         }

@@ -39,7 +39,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import { watchedActivity, watchPreview } from "./UltraTagWatch.ts";
+import { watchedActivity, watchMode, watchPreview } from "./UltraTagWatch.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
@@ -157,6 +157,19 @@ describe("Ultra tag watch", () => {
     });
     assert.equal(watchPreview(state, true).rows[0]?.title, "Private title");
     assert.equal(watchedActivity(env, rows, { release: false }, 0).active, 0);
+  });
+
+  // regression: without the card's token a host fell silent, so the card ended early or never ended
+  it("without the card's token, keeps a working host known and reports idle once", () => {
+    let last: Parameters<typeof watchMode>[2];
+    const minutes = ["a", "a", "a", "a", "a", "b", "b", "b", "", "", "", ""];
+    const modes = minutes.map((signature, minute) => {
+      const next = { signature, time: minute * 60_000 };
+      const mode = watchMode({ active: signature.length }, true, last, next);
+      if (mode) last = next;
+      return mode ?? "-";
+    });
+    assert.equal(modes.join(" "), "start - report - report start - report report - - -");
   });
 });
 describe("startup agent activity", () => {
