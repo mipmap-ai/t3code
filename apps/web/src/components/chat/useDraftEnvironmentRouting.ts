@@ -67,7 +67,7 @@ import { readInitialBranchRefs } from "../../state/queries";
 import { resolveDefaultWorktreeBaseBranch } from "../BranchToolbar.logic";
 import { seedDraftModelSelection } from "../../lib/seedDraftModelSelection";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
-import { changeDraftDuringSend, watchComposerSendEdits } from "./preparingComposerImages";
+import { changeDraftDuringSend, type watchComposerSendEdits } from "./preparingComposerImages";
 import { canSendFileFrom, environmentFileAttachmentBytes } from "./composerAttachmentFiles";
 import { preparedConnectionsAtom } from "../../state/session";
 import { environmentIdsKey } from "../../state/environmentAtomList";
@@ -408,8 +408,14 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     };
   }, [draftId, activeProjectKey]);
   const readRouting = useStableCallback(() => ({ input, loadBalancingCandidates }));
-  /** True sends, "changed" leaves telling the user to the caller, and false has told them why. */
-  const refreshBeforeSend = (isGitRepo = true) => {
+  /**
+   * True sends, "changed" leaves telling the user to the caller, and false has told them why.
+   * `readEdits` is the caller's watch on the draft's content, which the caller also ends.
+   */
+  const refreshBeforeSend = (
+    isGitRepo: boolean,
+    readEdits: ReturnType<typeof watchComposerSendEdits>,
+  ) => {
     if (!draftId || !draftThread || draftThread.promotedTo) return null;
     const originalDraft = getDraftSession(draftId);
     const scope = mountedRoutingScope.current;
@@ -424,8 +430,6 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     )
       return null;
     const composerDraft = useComposerDraftStore.getState().getComposerDraft(draftId);
-    // Uploads and finished images rewrite the draft too, so only this can tell an edit.
-    const readEdits = automaticEnvironment ? watchComposerSendEdits(draftId) : null;
     const readCurrentRouting = () => {
       const current = readRouting();
       const latestDraft = getDraftSession(draftId);
@@ -450,12 +454,12 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         current.input.selectedProvider === selectedProvider &&
         current.input.activeProviderInstanceId === activeProviderInstanceId &&
         draftMatches &&
-        (readEdits === null || readEdits({ keepWatching: true }) === "ready")
+        readEdits({ keepWatching: true }) === "ready"
         ? current
         : null;
     };
     // A first send can beat the branch picker even when the machine is already chosen.
-    if (readEdits === null) {
+    if (!automaticEnvironment) {
       const { environmentId, projectId } = originalDraft;
       const cwd = readProject(scopeProjectRef(environmentId, projectId))?.workspaceRoot;
       if (!cwd) return null;
@@ -629,7 +633,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       });
       return true;
     };
-    return pickMachine(MACHINE_PICK_ATTEMPTS).finally(() => readEdits());
+    return pickMachine(MACHINE_PICK_ATTEMPTS);
   };
   const environmentChangeScope = `${draftId ?? ""}:${activeProjectKey ?? ""}`;
   // The busy state belongs to the request that set it, so an older request settling late

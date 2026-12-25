@@ -2089,20 +2089,22 @@ export function useComposerSend(input: ComposerSendInput) {
       );
     },
   );
-  const waitBeforeSend = async <T>(pending: Promise<T>) => {
-    const finishWatching = watchComposerSendEdits(composerDraftTarget);
+  const waitBeforeSend = async <T>(
+    pending: Promise<T>,
+    readEdits: ReturnType<typeof watchComposerSendEdits>,
+  ) => {
     const fanoutSelectionsAtom = draftFanoutSelectionsAtom(routeThreadKey);
     const fanoutSelections = appAtomRegistry.get(fanoutSelectionsAtom);
     sendInFlightRef.current = true;
     const result = await pending
       .catch((error: unknown) => {
-        finishWatching();
+        readEdits();
         return Promise.reject(error);
       })
       .finally(() => {
         sendInFlightRef.current = false;
       });
-    const watchedStatus = finishWatching();
+    const watchedStatus = readEdits();
     const draftStatus =
       watchedStatus === "ready" &&
       !Equal.equals(fanoutSelections, appAtomRegistry.get(fanoutSelectionsAtom))
@@ -2111,12 +2113,20 @@ export function useComposerSend(input: ComposerSendInput) {
     return { result, draftStatus };
   };
   const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
-    const refresh =
-      args[3] || sendInFlightRef.current || readPendingEnvironmentChange() !== null
-        ? null
-        : refreshBeforeSend(isGitRepo);
-    if (refresh === null || draftId === null) return onSend(...args);
-    const { result, draftStatus } = await waitBeforeSend(refresh);
+    if (
+      draftId === null ||
+      args[3] ||
+      sendInFlightRef.current ||
+      readPendingEnvironmentChange() !== null
+    )
+      return onSend(...args);
+    const readEdits = watchComposerSendEdits(composerDraftTarget);
+    const refresh = refreshBeforeSend(isGitRepo, readEdits);
+    if (refresh === null) {
+      readEdits();
+      return onSend(...args);
+    }
+    const { result, draftStatus } = await waitBeforeSend(refresh, readEdits);
     if (result === false) return;
     if (result === "changed" || draftStatus !== "ready")
       return reportUnsentDraft(draftId, draftStatus);
@@ -2128,7 +2138,10 @@ export function useComposerSend(input: ComposerSendInput) {
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null || draftId === null) return sendWithEnvironmentRefresh(...args);
-    const { result, draftStatus } = await waitBeforeSend(workspaceDefault);
+    const { result, draftStatus } = await waitBeforeSend(
+      workspaceDefault,
+      watchComposerSendEdits(composerDraftTarget),
+    );
     // The checkout it waited for failed or was dismissed, which that checkout's toast shows.
     if (result === false) return;
     if (

@@ -327,7 +327,9 @@ function RoutingProbe({ input, onPrepared }: HarnessProps) {
       <button
         disabled={routing.isEnvironmentChanging}
         onClick={async () => {
-          const ready = await routing.refreshBeforeSend();
+          const readEdits = watchComposerSendEdits(input.draftId!);
+          const ready = await routing.refreshBeforeSend(true, readEdits);
+          readEdits();
           onPrepared?.(ready);
         }}
       >
