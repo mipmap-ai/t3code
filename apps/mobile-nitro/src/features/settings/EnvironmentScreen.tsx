@@ -11,13 +11,13 @@ import { View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
-import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { environmentSession } from "../../state/server.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { Note, SettingsPage, ToggleRow } from "./controls.tsx";
 import { ProvidersSection, RoutesSection, ServerUpdateSection } from "./EnvironmentSections.tsx";
 import { ConnectionEnvironmentRow, setEnvironmentPinned } from "./EnvironmentRows.tsx";
+import { useNeverAuto } from "./useNeverAuto.ts";
 
 /** apps/mobile's environment detail page: connection, routes, T3 Code updates and providers. */
 export function EnvironmentScreen() {
@@ -32,7 +32,9 @@ export function EnvironmentScreen() {
     environmentPresentations.presentationsAtom,
     (presentations) => presentations.size > 1,
   );
-  const autoExcluded = useAtomValue(preferencesAtom, (p) => p.newThreadAutoExcludedEnvironments);
+  const connected =
+    presentation?.entry.enabled === true && presentation.connection.phase === "connected";
+  const neverAuto = useNeverAuto(environmentId, connected);
 
   if (presentation === null) {
     return (
@@ -44,7 +46,7 @@ export function EnvironmentScreen() {
     );
   }
   const entry = presentation.entry;
-  const connected = entry.enabled && presentation.connection.phase === "connected";
+  const neverAutoBlocked = severalSaved ? neverAuto.blockedReason : undefined;
   const outdated = entry.serverUpdateRequired === true;
   const failed = AsyncResult.isFailure(sessionResult);
   const session = AsyncResult.getOrElse(sessionResult, () => null);
@@ -72,7 +74,10 @@ export function EnvironmentScreen() {
 
   return (
     <SettingsPage>
-      <GroupedSection title={m(msg("Connection"))}>
+      <GroupedSection
+        title={m(msg("Connection"))}
+        {...(neverAutoBlocked === undefined ? {} : { footer: neverAutoBlocked })}
+      >
         <ConnectionEnvironmentRow
           presentation={presentation}
           expanded={expanded}
@@ -88,18 +93,10 @@ export function EnvironmentScreen() {
         {severalSaved ? (
           <ToggleRow
             title={m(msg("Never auto"))}
-            description={m(
-              msg(
-                "Auto never picks this environment for threads you start on this device. You can still choose it yourself.",
-              ),
-            )}
-            value={autoExcluded.includes(environmentId)}
-            onChange={(neverAuto) => {
-              const others = autoExcluded.filter((id) => id !== environmentId);
-              void savePreferences({
-                newThreadAutoExcludedEnvironments: neverAuto ? [...others, environmentId] : others,
-              });
-            }}
+            description={neverAuto.description}
+            value={neverAuto.value}
+            disabled={neverAuto.disabled}
+            onChange={(value) => void neverAuto.change(value)}
           />
         ) : null}
       </GroupedSection>
