@@ -80,6 +80,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as AutoLaunch from "./AutoLaunch.ts";
 import * as AutoPlacement from "./AutoPlacement.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
@@ -132,6 +133,8 @@ interface BoxThread {
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
   readonly workspace: Ref.Ref<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>;
+  /** A launch there is refused before it starts, as one whose branch exists is. */
+  readonly branchTaken: Ref.Ref<boolean>;
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
@@ -197,6 +200,7 @@ const makeBoxThread = Effect.gen(function* () {
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
     workspace: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>(null),
+    branchTaken: yield* Ref.make(false),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
@@ -726,7 +730,16 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Effect.map(ThreadLaunch.ThreadLaunchService, (real) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
-        checkWorktreeBase: () => Effect.void,
+        checkWorktreeBase: ({ projectId }) =>
+          Effect.flatMap(Ref.get(thread.branchTaken), (taken) =>
+            taken
+              ? new ThreadLaunch.ThreadLaunchBranchExistsError({
+                  projectId,
+                  projectTitle: "app",
+                  branch: "fix-login",
+                })
+              : Effect.void,
+          ),
         launch: (input) =>
           Effect.all([Ref.get(thread.runless), Ref.get(thread.launched)]).pipe(
             Effect.flatMap(([runless, launched]) =>
@@ -1003,10 +1016,95 @@ const makeLaptop = (
         remoteUrl: "git@github.com:acme/app.git",
       },
     };
-    const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
+    // Not on disk. `origin/main` is all of it that other machines have too.
+    const layerCheckout = Layer.mergeAll(
+      Layer.effect(
+        ProjectService.ProjectService,
+        Effect.map(ProjectService.ProjectService, (real) =>
+          ProjectService.ProjectService.of({
+            ...real,
+            getById: () => Effect.succeedSome(laptopProject),
+          }),
+        ),
+      ),
+      Layer.effect(
+        RepositoryIdentityResolver.RepositoryIdentityResolver,
+        Effect.map(RepositoryIdentityResolver.RepositoryIdentityResolver, (real) =>
+          RepositoryIdentityResolver.RepositoryIdentityResolver.of({
+            ...real,
+            resolve: (cwd) => Effect.succeed(cwd === "/home/me/app" ? laptopRepoIdentity : null),
+          }),
+        ),
+      ),
+      Layer.effect(
+        GitVcsDriver.GitVcsDriver,
+        Effect.map(GitVcsDriver.GitVcsDriver, (real) =>
+          GitVcsDriver.GitVcsDriver.of({
+            ...real,
+            resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+            resolveDefaultBranchName: () => Effect.succeed("main"),
+            resolveWorktreeBaseRemote: ({ refName }) =>
+              Effect.succeed(
+                refName === "origin/main" ? { remoteName: "origin", branchName: "main" } : null,
+              ),
+            fetchWorktreeBaseCommit: () =>
+              Effect.succeed({ commitSha: "a".repeat(40), remoteRefName: "origin/main" }),
+          }),
+        ),
+      ),
+    );
+    const launchedHere = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
+    // The thread is real, so a later laptop on this database finds it. Its worktree is not made.
+    const layerLaunches = Layer.effect(
+      ThreadLaunch.ThreadLaunchService,
+      Effect.gen(function* () {
+        const real = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        return ThreadLaunch.ThreadLaunchService.of({
+          ...real,
+          checkWorktreeBase: () => Effect.void,
+          launch: ({ commandId, projectId, title, runtimeMode, interactionMode, ...input }) => {
+            const threadId = input.threadId!;
+            return threads
+              .dispatch({
+                type: "thread.create",
+                createdBy: input.createdBy,
+                creationSource: input.creationSource,
+                commandId,
+                threadId,
+                projectId,
+                title,
+                modelSelection: input.modelSelection,
+                runtimeMode,
+                interactionMode,
+                branch: null,
+                worktreePath: null,
+              })
+              .pipe(
+                Effect.andThen(threads.getThreadShell(threadId)),
+                Effect.map((shell) => ({
+                  threadId,
+                  projection: idleThreadProjection(shell!),
+                  resumed: false,
+                })),
+                Effect.tap(() => Ref.update(launchedHere, (seen) => [...seen, threadId])),
+                Effect.orDie,
+              );
+          },
+        });
+      }),
+    );
+    const layerHere = Layer.merge(
+      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerProjectRegistration.pipe(
+        Layer.provide(DocumentText.layer),
+        Layer.provide(layerLaunches),
+        Layer.provide(layerCheckout),
+      ),
+    ).pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
-        RemoteDelegation.layer.pipe(
+        Layer.merge(RemoteDelegation.layer, AutoLaunch.layer).pipe(
           Layer.provideMerge(AutoPlacement.layer),
           Layer.provide(McpToolkitSupport.layerHostResources(laptopLoad)),
           Layer.provide(
@@ -1023,29 +1121,7 @@ const makeLaptop = (
             ),
           ),
           Layer.provideMerge(PeerForwarding.layer),
-          Layer.provide(
-            Layer.effect(
-              ProjectService.ProjectService,
-              Effect.map(ProjectService.ProjectService, (real) =>
-                ProjectService.ProjectService.of({
-                  ...real,
-                  getById: () => Effect.succeedSome(laptopProject),
-                }),
-              ),
-            ),
-          ),
-          Layer.provide(
-            Layer.effect(
-              RepositoryIdentityResolver.RepositoryIdentityResolver,
-              Effect.map(RepositoryIdentityResolver.RepositoryIdentityResolver, (real) =>
-                RepositoryIdentityResolver.RepositoryIdentityResolver.of({
-                  ...real,
-                  resolve: (cwd) =>
-                    Effect.succeed(cwd === "/home/me/app" ? laptopRepoIdentity : null),
-                }),
-              ),
-            ),
-          ),
+          Layer.provide(layerCheckout),
         ),
       ),
       Layer.provide(layerProviders(codex)),
@@ -1068,6 +1144,7 @@ const makeLaptop = (
     const server = Context.get(here, McpServer.McpServer);
     return {
       codex,
+      launchedHere,
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
@@ -1076,7 +1153,11 @@ const makeLaptop = (
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sink: Context.get(here, EventSink.EventSinkV2),
-      call: (name: string, args: Record<string, unknown>, scope = parentScope) =>
+      call: (
+        name: string,
+        args: Record<string, unknown>,
+        scope: McpInvocationContext.McpInvocationScope = parentScope,
+      ) =>
         server
           .callTool({ name, arguments: args })
           .pipe(
@@ -1711,6 +1792,161 @@ it.effect("auto only moves a task to an account that is paid for the same way", 
       expect(yield* placed(unknown, apiKey)).toBe(laptop.environmentId);
       expect(yield* placed(apiKey, plan)).toBe(laptop.environmentId);
       expect(yield* placed(apiKey, apiKey)).toBe(box.environmentId);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const callAutoLaunch = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  clientRequestId: string,
+  args: Record<string, unknown> = {},
+  scope: McpInvocationContext.McpInvocationScope = parentScope,
+) =>
+  laptopEnv.call(
+    "t3_thread_launch",
+    {
+      environmentId: "auto",
+      title: "Fix the login",
+      message: "The login page is blank. Fix it.",
+      workspaceStrategy: { type: "worktree" },
+      clientRequestId,
+      ...args,
+    },
+    scope,
+  );
+
+const launchAuto = (...args: Parameters<typeof callAutoLaunch>) =>
+  callAutoLaunch(...args).pipe(
+    Effect.map((result) => {
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      return result.structuredContent as { threadId: ThreadId; environment: unknown };
+    }),
+  );
+
+it.effect("an auto launch goes to the machine with room once, however often it is sent", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0.85, memory: "none" });
+      const [launched, repeated] = yield* Effect.all(
+        [launchAuto(a, "fix-login"), launchAuto(a, "fix-login")],
+        { concurrency: "unbounded" },
+      );
+      expect(launched).toMatchObject({
+        environment: { environmentId: box.environmentId, label: "Box" },
+        projectId: boxProject,
+        link: `[Fix the login](t3-thread://v2/${box.environmentId}/${launched.threadId})`,
+      });
+      expect(repeated.threadId).toBe(launched.threadId);
+      expect(yield* Ref.get(thread.launchedWith)).toEqual({
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      expect(yield* Ref.get(thread.workspace)).toEqual({
+        type: "worktree",
+        baseRef: "origin/main",
+        startFromOrigin: true,
+      });
+
+      // The box fills up, which moves only new work.
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
+      expect((yield* launchAuto(a, "fix-login")).threadId).toBe(launched.threadId);
+      expect(yield* Ref.get(thread.launched)).toBe(launched.threadId);
+      expect(yield* Ref.get(a.launchedHere)).toEqual([]);
+      const next = yield* launchAuto(a, "fix-logout");
+      expect(next.environment).toEqual({ environmentId: laptop.environmentId, label: "Laptop" });
+      expect(yield* Ref.get(a.launchedHere)).toEqual([next.threadId]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("an auto launch whose answer is lost never starts a second thread", () =>
+  Effect.gen(function* () {
+    const nativeFetch = yield* FetchHttpClient.Fetch;
+    let lost = 0;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const response = await nativeFetch(input, init);
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      if (lost > 0 || !body.includes('"t3_thread_launch"')) return response;
+      lost += 1;
+      await response.text();
+      return new Response(null, { status: 503 });
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        const unconfirmed = yield* callAutoLaunch(a, "fix-login");
+        expect(unconfirmed.isError).toBe(true);
+        expect(JSON.stringify(unconfirmed.content)).toContain("may have started the thread");
+        const started = yield* Ref.get(thread.launched);
+        expect(started).not.toBeNull();
+        expect((yield* launchAuto(a, "fix-login")).threadId).toBe(started);
+        expect(yield* Ref.get(thread.launched)).toBe(started);
+        expect(yield* Ref.get(a.launchedHere)).toEqual([]);
+      }),
+    ).pipe(
+      Effect.provide(NodeHttpServer.layerTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+  }),
+);
+
+it.effect("an auto launch that no other machine can do right starts here", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const refused = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* makeLaptop(database, offers);
+          yield* seedParent(before);
+          yield* linkTo(before.links, b, "auto-accept-edits");
+          const narrowerLink = yield* launchAuto(before, "narrower-link");
+          yield* linkTo(before.links, b, "full-access");
+          const unpublishedBase = yield* launchAuto(before, "unpublished-base", {
+            workspaceStrategy: { type: "worktree", baseRef: "feature", startFromOrigin: true },
+          });
+          const fromLink = yield* launchAuto(
+            before,
+            "from-link",
+            { projectId: "project:laptop", modelSelection },
+            {
+              ...parentScope,
+              requestNamespace: "client:studio",
+              thread: undefined,
+              client: { sessionId: "studio", label: "Studio", access: "full-access", linked: true },
+            },
+          );
+          const inCheckout = yield* callAutoLaunch(before, "in-checkout", {
+            workspaceStrategy: { type: "root" },
+          });
+          expect(inCheckout.isError).toBe(true);
+          expect(JSON.stringify(inCheckout.content)).toContain("invalid_request");
+
+          yield* Ref.set(thread.branchTaken, true);
+          const refusedThere = yield* launchAuto(before, "refused-there");
+          expect(refusedThere.environment).toEqual({
+            environmentId: laptop.environmentId,
+            label: "Laptop",
+          });
+          expect(yield* Ref.get(before.launchedHere)).toEqual(
+            [narrowerLink, unpublishedBase, fromLink, refusedThere].map(({ threadId }) => threadId),
+          );
+          return refusedThere;
+        }),
+      );
+
+      // The box would take it now, and the restart forgot that it had not.
+      yield* Ref.set(thread.branchTaken, false);
+      const after = yield* makeLaptop(database, offers);
+      yield* linkTo(after.links, b, "full-access");
+      expect((yield* launchAuto(after, "refused-there")).threadId).toBe(refused.threadId);
+      expect(yield* Ref.get(thread.launched)).toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

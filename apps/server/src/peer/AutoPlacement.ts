@@ -81,8 +81,9 @@ export interface Destination {
 }
 
 /**
- * Chooses the machine for work nobody placed. It only chooses: once a machine is chosen, the
- * work succeeds or fails there, since a launch that failed late may still have started.
+ * Chooses the machine for work nobody placed. It only chooses. Once work was sent to a machine it
+ * must not start anywhere else unless that machine refused it: a launch that failed late may
+ * still have started.
  */
 export class AutoPlacement extends Context.Service<
   AutoPlacement,
@@ -120,6 +121,12 @@ export const listRemoteProjects = Effect.fn("AutoPlacement.listRemoteProjects")(
   return projects;
 });
 
+/** What was chosen for one request. Nothing else may read or write it meanwhile. */
+export interface RequestRecord<Chosen, E = never> {
+  readonly read: Effect.Effect<Chosen | undefined, E>;
+  readonly write: (chosen: Chosen) => Effect.Effect<void, E>;
+}
+
 /**
  * Remembers what was chosen for each request, so a retry reaches the machine its first attempt
  * went to instead of running the work twice. Requests without an id are not remembered.
@@ -127,28 +134,28 @@ export const listRemoteProjects = Effect.fn("AutoPlacement.listRemoteProjects")(
 export const makeRequestMemory = Effect.fn("AutoPlacement.makeRequestMemory")(function* <Chosen>() {
   const remembered = new Map<string, Chosen>();
   const oneAtATime = yield* KeyedLock.make<string>();
-  return <E, R>(
+  return <A, E, R>(
     scope: Scope,
     clientRequestId: string | undefined,
-    choose: Effect.Effect<Chosen, E, R>,
-  ): Effect.Effect<Chosen, E, R> => {
-    if (clientRequestId === undefined) return choose;
+    use: (record: RequestRecord<Chosen>) => Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> => {
+    if (clientRequestId === undefined) {
+      return use({ read: Effect.undefined, write: () => Effect.void });
+    }
     const key = `${scope.requestNamespace}\n${clientRequestId}`;
     // One at a time per request, so one sent twice at once is placed once.
     return oneAtATime.withLock(
       key,
-      Effect.suspend(() =>
-        remembered.has(key)
-          ? Effect.succeed(remembered.get(key)!)
-          : Effect.tap(choose, (chosen) =>
-              Effect.sync(() => {
-                remembered.set(key, chosen);
-                if (remembered.size > MAX_REMEMBERED_REQUESTS) {
-                  remembered.delete(remembered.keys().next().value!);
-                }
-              }),
-            ),
-      ),
+      use({
+        read: Effect.sync(() => remembered.get(key)),
+        write: (chosen) =>
+          Effect.sync(() => {
+            remembered.set(key, chosen);
+            if (remembered.size > MAX_REMEMBERED_REQUESTS) {
+              remembered.delete(remembered.keys().next().value!);
+            }
+          }),
+      }),
     );
   };
 });
@@ -356,6 +363,9 @@ const make = Effect.gen(function* () {
     const root = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
     const repository = { identity, path: pathInRepository(root, identity) };
     if (baseRef === undefined) return repository;
+    if (project.trackedFolders !== undefined && project.trackedFolders.length > 0) {
+      return yield* cannotTake("Its worktree also holds repositories that may differ elsewhere.");
+    }
     const remote = yield* git.resolveWorktreeBaseRemote({ cwd, refName: baseRef });
     const isShared =
       remote !== null &&

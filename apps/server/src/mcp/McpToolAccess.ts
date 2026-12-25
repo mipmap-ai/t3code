@@ -3,6 +3,7 @@ import {
   type OrchestrationV2LinkOrigin,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  OrchestratorMcpLaunchEnvironmentTarget,
   type ProviderInteractionMode,
   type RunId,
   type RuntimeMode,
@@ -463,19 +464,25 @@ export class HandlersLayer<Tools extends Record<string, Tool.Any>, EX = never, R
 const checkedHandlers = <Handlers>(declarations: Declarations<Handlers>): Handlers =>
   Struct.map(declarations, checkedHandler);
 
+const environmentParameter = (tool: Tool.Any): unknown => {
+  const parameters: unknown = tool.parametersSchema;
+  return Predicate.hasProperty(parameters, "fields") &&
+    Predicate.hasProperty(parameters.fields, "environmentId")
+    ? parameters.fields.environmentId
+    : undefined;
+};
+
+/** Such a tool also takes `auto` as `environmentId`, and picks the machine itself. */
+const takesAutoEnvironment = (tool: Tool.Any) =>
+  environmentParameter(tool) === OrchestratorMcpLaunchEnvironmentTarget;
+
 /**
  * A tool runs in a linked environment when its parameters take this target
  * as `environmentId`. Other tools may name an environment for their own
  * reasons, such as the one to link or to move a thread to.
  */
-const takesLinkedEnvironment = (tool: Tool.Any) => {
-  const parameters: unknown = tool.parametersSchema;
-  return (
-    Predicate.hasProperty(parameters, "fields") &&
-    Predicate.hasProperty(parameters.fields, "environmentId") &&
-    parameters.fields.environmentId === OrchestratorMcpEnvironmentTarget
-  );
-};
+const takesLinkedEnvironment = (tool: Tool.Any) =>
+  takesAutoEnvironment(tool) || environmentParameter(tool) === OrchestratorMcpEnvironmentTarget;
 
 const linksUnavailable = new OrchestratorMcpFailure({
   code: "orchestration_error",
@@ -490,7 +497,7 @@ const THREAD_ONLY = new Set<unknown>([
 /**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
- * environment, which checks the rest. The handler here never sees
+ * environment, which checks the rest. The handler here never sees a named
  * `environmentId`, so it cannot leak into what it writes.
  */
 const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record<string, Tool.Any>>(
@@ -525,6 +532,9 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
     handlers[name] = ({ environmentId, ...params }: { readonly environmentId?: EnvironmentId }) =>
       Effect.gen(function* () {
+        if (environmentId === PeerForwarding.AUTO_ENVIRONMENT && takesAutoEnvironment(tool)) {
+          return yield* here({ ...params, environmentId });
+        }
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
         if (target === undefined) {

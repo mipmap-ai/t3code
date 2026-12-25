@@ -399,6 +399,12 @@ export const OrchestratorMcpEnvironmentTarget = Schema.optional(
   }),
 );
 
+/**
+ * `OrchestratorMcpEnvironmentTarget`, for a tool that also takes `auto`. The tool's own description
+ * has to explain it: one on a branded id does not reach the model.
+ */
+export const OrchestratorMcpLaunchEnvironmentTarget = Schema.optional(EnvironmentId);
+
 // Codex hides `minimum` and `maximum` from the model, so a value above the maximum clamps on
 // decode instead of failing the call; pagination returns the rest. Values below 1 still fail:
 // 0 asks for nothing, and answering it with one item would be a different request.

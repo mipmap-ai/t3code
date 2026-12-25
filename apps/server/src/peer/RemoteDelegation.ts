@@ -29,6 +29,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -320,7 +321,7 @@ const make = Effect.gen(function* () {
     return subagents[0];
   });
 
-  const placeOnce =
+  const withPlacement =
     yield* AutoPlacement.makeRequestMemory<
       Pick<OrchestratorMcpDelegateTaskInput, "target" | "runtimeMode" | "isolation">
     >();
@@ -335,47 +336,46 @@ const make = Effect.gen(function* () {
             'environmentId "auto" finds this project\'s repository on each machine. Omit target.projectId, or name the environment.',
         });
       }
-      const placed = yield* placeOnce(
-        scope,
-        input.clientRequestId,
-        Effect.gen(function* () {
-          const recorded =
-            input.clientRequestId === undefined
-              ? undefined
-              : yield* recordedTask(scope, input.clientRequestId, [
-                  "delegate-task",
-                  "remote-delegate",
-                ]);
-          if (recorded !== undefined) {
-            return recorded.remoteChild === undefined
-              ? { target }
-              : { target: { environmentId: recorded.remoteChild.environmentId } };
-          }
-          const { thread, runs } = yield* readParent(scope);
-          // Work kept alive past its turn can still delegate, but only here.
-          if (delegatingRun(scope, runs) === undefined) return { target };
-          const task = yield* here;
-          const destination = yield* autoPlacement.choose(scope, {
-            ...task,
-            projectId: thread.projectId,
-            toolOverrides: thread.toolOverrides,
-          });
-          if (destination === undefined) return { target };
-          const { instanceId, model, options = [] } = destination.modelSelection;
-          return {
-            target: {
-              environmentId: destination.environmentId,
-              projectId: destination.projectId,
-              providerInstanceId: instanceId,
-              model,
-              options,
-            },
-            // Named, so a narrower default there cannot leave the task waiting for approvals.
-            runtimeMode: task.runtimeMode,
-            // Nobody picked that machine's own checkout, which may be on any branch and in use.
-            isolation: "worktree" as const,
-          };
-        }),
+      const choose = Effect.gen(function* () {
+        const recorded =
+          input.clientRequestId === undefined
+            ? undefined
+            : yield* recordedTask(scope, input.clientRequestId, [
+                "delegate-task",
+                "remote-delegate",
+              ]);
+        if (recorded !== undefined) {
+          return recorded.remoteChild === undefined
+            ? { target }
+            : { target: { environmentId: recorded.remoteChild.environmentId } };
+        }
+        const { thread, runs } = yield* readParent(scope);
+        // Work kept alive past its turn can still delegate, but only here.
+        if (delegatingRun(scope, runs) === undefined) return { target };
+        const task = yield* here;
+        const destination = yield* autoPlacement.choose(scope, {
+          ...task,
+          projectId: thread.projectId,
+          toolOverrides: thread.toolOverrides,
+        });
+        if (destination === undefined) return { target };
+        const { instanceId, model, options = [] } = destination.modelSelection;
+        return {
+          target: {
+            environmentId: destination.environmentId,
+            projectId: destination.projectId,
+            providerInstanceId: instanceId,
+            model,
+            options,
+          },
+          // Named, so a narrower default there cannot leave the task waiting for approvals.
+          runtimeMode: task.runtimeMode,
+          // Nobody picked that machine's own checkout, which may be on any branch and in use.
+          isolation: "worktree" as const,
+        };
+      });
+      const placed = yield* withPlacement(scope, input.clientRequestId, ({ read, write }) =>
+        read.pipe(Effect.filterOrElse(Predicate.isNotUndefined, () => Effect.tap(choose, write))),
       );
       return { ...input, ...placed };
     },
