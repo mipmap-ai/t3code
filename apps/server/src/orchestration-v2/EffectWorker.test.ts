@@ -1,8 +1,10 @@
 import { assert, it } from "@effect/vitest";
 import {
+  CALM_HOST_PRESSURE,
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  type HostPressure,
   ProviderInstanceId,
   ProviderThreadId,
   RunAttemptId,
@@ -12,6 +14,7 @@ import {
   VcsProcessExitError,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -21,18 +24,22 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { Autopilot } from "../resourceTelemetry/Autopilot.ts";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
@@ -50,9 +57,16 @@ const { layerAll: layerPersistence } = makePersistenceLayers();
 function makeExecutorLayer(input: {
   readonly continueAfterRestart?: boolean;
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
-  readonly decorateThreads: (
+  readonly decorateThreads?: (
     threads: ThreadManagementService.ThreadManagementService["Service"],
   ) => ThreadManagementService.ThreadManagementService["Service"];
+  readonly overrides?: Layer.Layer<
+    | HostResources
+    | ProjectionStore.ProjectionStoreV2
+    | ProviderTurnStartService.ProviderTurnStartServiceV2,
+    never,
+    ProjectionStore.ProjectionStoreV2
+  >;
 }) {
   const layerDatabase = SqlitePersistence.layerMemory;
   const baseRuntime = ProviderReplayHarness.layerWithRegistry(
@@ -69,7 +83,9 @@ function makeExecutorLayer(input: {
     ThreadManagementService.ThreadManagementService,
     Effect.gen(function* () {
       const threads = yield* ThreadManagementService.ThreadManagementService;
-      return ThreadManagementService.ThreadManagementService.of(input.decorateThreads(threads));
+      return ThreadManagementService.ThreadManagementService.of(
+        input.decorateThreads?.(threads) ?? threads,
+      );
     }),
   ).pipe(Layer.provide(baseRuntime));
   const overrides = Layer.mergeAll(
@@ -104,7 +120,13 @@ function makeExecutorLayer(input: {
     ),
   );
   return Layer.fresh(EffectWorker.layerExecutor).pipe(
-    Layer.provide(Layer.merge(baseRuntime, overrides)),
+    Layer.provide(
+      Layer.mergeAll(
+        baseRuntime,
+        overrides,
+        (input.overrides ?? Layer.empty).pipe(Layer.provide(baseRuntime)),
+      ),
+    ),
   );
 }
 
@@ -293,6 +315,132 @@ it.effect("settles a delegated child once its restart continuation fails for goo
         Exit.isFailure(yield* Effect.exit(executor.execute(effect, { willRetry: false }))),
       );
       assert.deepEqual(yield* Ref.get(recovered), [threadId]);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a finished-delegate notice starts beside the delegates its thread still runs", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const timestamp = DateTime.formatIso(now);
+    const parents: Record<string, string> = {
+      setup: "parent",
+      helper: "reviewer",
+      reviewer: "parent",
+    };
+    const messages: Record<string, object> = {
+      setup: {
+        createdBy: "agent",
+        creationSource: "mcp",
+        text: "Run `vp i` first, then fix the login redirect.",
+      },
+      helper: { createdBy: "agent", creationSource: "mcp", text: "Check the migration." },
+      parent: {
+        createdBy: "agent",
+        creationSource: "server",
+        text: "Delegated task reviewer (Review) in child thread reviewer [completed]:\nnpm install\nvp i",
+      },
+      other: { createdBy: "user", creationSource: "web", text: "npm install" },
+      next: { createdBy: "user", creationSource: "web", text: "npm install" },
+    };
+    const pilot = new Autopilot();
+    let memory: HostPressure["memory"] = "elevated";
+    const running = new Set<RunId>();
+    const log: Array<string> = [];
+    const thread = (id: ThreadId) => ({
+      lineage: {
+        parentThreadId: parents[id] ?? null,
+        relationshipToParent: parents[id] ? "subagent" : null,
+      },
+    });
+    const layer = makeExecutorLayer({
+      overrides: Layer.mergeAll(
+        Layer.succeed(
+          HostResources,
+          HostResources.of({
+            autopilot: pilot,
+            pressure: Stream.never,
+            readPressure: Effect.succeed(CALM_HOST_PRESSURE),
+            read: Effect.gen(function* () {
+              const sampledAt = yield* Clock.currentTimeMillis;
+              const host = {
+                sampledAt,
+                cpuCount: 8,
+                cpuUtilization: 0.3,
+                totalMemoryBytes: 16 * 2 ** 30,
+                availableMemoryBytes: 8 * 2 ** 30,
+              };
+              pilot.sample(host, { ...CALM_HOST_PRESSURE, memory }, "balanced", sampledAt);
+              return host;
+            }),
+          }),
+        ),
+        Layer.effect(
+          ProjectionStore.ProjectionStoreV2,
+          Effect.map(ProjectionStore.ProjectionStoreV2, (store) =>
+            ProjectionStore.ProjectionStoreV2.of({
+              ...store,
+              getRun: (_thread, id) =>
+                Effect.succeed({
+                  status: running.has(id) ? "running" : "starting",
+                  requestedAt: now,
+                } as never),
+              getRunMessage: (id) => Effect.succeed(messages[id] as never),
+              getThreadRecords: (id) => Effect.succeed({ thread: thread(id) } as never),
+              findThread: (id) => Effect.succeed(thread(id) as never),
+            }),
+          ),
+        ),
+        Layer.succeed(
+          ProviderTurnStartService.ProviderTurnStartServiceV2,
+          ProviderTurnStartService.ProviderTurnStartServiceV2.of({
+            failStartingRun: () => Effect.void,
+            setCapacityWait: (id, _run, waiting) =>
+              Effect.sync(() => log.push(`${id} ${waiting ? "waits" : "goes on"}`)),
+            start: (input) =>
+              Effect.sync(() => {
+                running.add(input.runId);
+                log.push(`${input.threadId} starts`);
+              }),
+          }),
+        ),
+      ),
+    });
+    yield* Effect.gen(function* () {
+      const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+      const start = (name: string) =>
+        executor
+          .execute({
+            id: `effect:${name}`,
+            commandId: CommandId.make(`command:${name}`),
+            threadId: ThreadId.make(name),
+            request: { type: "provider-turn.start", runId: RunId.make(name) },
+            status: "running",
+            attemptCount: 1,
+            availableAt: timestamp,
+            leaseOwner: "test-worker",
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            completedAt: null,
+            lastError: null,
+          })
+          .pipe(Effect.forkChild, Effect.tap(TestClock.adjust(0)));
+      // The two delegates take every slot that elevated pressure leaves on this host.
+      yield* start("setup");
+      yield* start("helper");
+      yield* start("parent");
+      assert.deepEqual(log, ["setup starts", "helper starts", "parent starts"]);
+      // Neither the brief nor the notice asked this turn for an install, so its slot is free.
+      memory = "none";
+      yield* TestClock.adjust("1 minute");
+      yield* start("other");
+      assert.equal(log.at(-1), "other starts");
+      // The next install waits for that slot, but not for the whole turn that took it.
+      pilot.release(RunId.make("helper"));
+      yield* start("next");
+      assert.equal(log.at(-1), "next waits");
+      yield* TestClock.adjust("10 minutes");
+      assert.equal(log.at(-1), "next starts");
     }).pipe(Effect.provide(layer));
   }),
 );

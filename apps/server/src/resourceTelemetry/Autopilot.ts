@@ -43,13 +43,20 @@ const jobs: ReadonlyArray<{
   },
 ];
 
+/** Quotes and pasted blocks before the writer's own words. */
+const quoted = /^(?:(?:>.*|```[\s\S]*?(?:```|$))\s*)+/;
+/** One quoted or fenced line and nothing else, so that line is the request. */
+const onlyQuote = /^(?:>|```(?:\w*\n)?)(.*?)(?:\n?```)?$/;
+
 /**
  * The job a message opens by asking for, or is nothing but the command for. A wrong guess holds a
- * chat behind someone else's build for that whole turn. A missed job only starts early, and
- * measured pressure still catches it. So a job named anywhere else in the message does not count.
+ * chat behind someone else's build. A missed job only starts early, and measured pressure still
+ * catches it. So a job named anywhere else in the message does not count.
  */
 export function predictWork(text: string): WorkKind {
-  const ask = text.replace(
+  const message = text.trim();
+  const own = onlyQuote.exec(message)?.[1] ?? message.replace(quoted, "");
+  const ask = own.replace(
     /^\W*(?:(?:please|now|just|then|ok(?:ay)?|yes|(?:can|could|would) you|go ahead and|let['’]?s)\W+)*/i,
     "",
   );
@@ -67,10 +74,23 @@ export interface Work {
   id: RunId;
   threadId: ThreadId;
   kind: WorkKind;
-  parentThreadId: ThreadId | null;
+  /** The threads this delegate works for, nearest first. */
+  ancestors: ReadonlyArray<ThreadId>;
   background: boolean;
   since: number;
 }
+
+const isChild = (work: Work) => work.ancestors.length > 0;
+
+/** One of the two waits for the other's result, so it must never wait for its slot as well. */
+const related = (a: Work, b: Work) =>
+  a.ancestors.includes(b.threadId) || b.ancestors.includes(a.threadId);
+
+/**
+ * A turn goes on long after its install or build ended, and nothing reports that end. After this
+ * long the run counts as ordinary work. Measured pressure still covers a build that takes longer.
+ */
+const JOB_MS = 10 * 60_000;
 
 /**
  * Severe pressure may come from outside T3 and never end, so it spaces starts out instead of
@@ -79,13 +99,10 @@ export interface Work {
  * parent waits for it, goes soon.
  */
 const severePauseMs = (work: Work, peers: number) =>
-  peers === 0 && (!work.background || work.parentThreadId !== null)
-    ? 15_000
-    : 60_000 * Math.max(1, peers);
+  peers === 0 && (!work.background || isChild(work)) ? 15_000 : 60_000 * Math.max(1, peers);
 
 /** A user's chat, or a child whose parent waits for it. */
-const isAwaited = (work: Work) =>
-  work.parentThreadId !== null || (work.kind === "general" && !work.background);
+const isAwaited = (work: Work) => isChild(work) || (work.kind === "general" && !work.background);
 
 interface Entry extends Work {
   /** Orders arrivals and starts, to tell whether a run started while another was waiting. */
@@ -94,9 +111,13 @@ interface Entry extends Work {
   readonly extra: boolean;
 }
 
+interface RunningEntry extends Entry {
+  readonly startedAt: number;
+}
+
 export class Autopilot {
   private readonly pending = new Map<RunId, Entry>();
-  private readonly running = new Map<RunId, Entry>();
+  private readonly running = new Map<RunId, RunningEntry>();
   private readonly waiting = new Set<RunId>();
   private turn = 0;
   private baseline: HostResourcesSnapshot | undefined;
@@ -252,30 +273,22 @@ export class Autopilot {
       if (now < this.probeUntil && this.probeRun && !this.waiting.has(this.probeRun)) return false;
       const estimate = (job: Work) => this.memoryGiB.get(job.kind) ?? initialMemoryGiB[job.kind];
       const available = (this.baseline?.availableMemoryBytes ?? Infinity) / GiB;
-      const running = Array.from(this.running.values()).filter((r) => !this.waiting.has(r.id));
+      const running = Array.from(this.running.values())
+        .filter((r) => !this.waiting.has(r.id))
+        .map((r): Entry => (now - r.startedAt < JOB_MS ? r : { ...r, kind: "general" }));
       const cost = (item: Work) => Math.round(this.history.get(item.kind) ?? 1);
-      let byThread: Map<ThreadId, Entry> | undefined;
-      let pendingParents: Set<ThreadId | null> | undefined;
+      let pendingParents: Set<ThreadId | undefined> | undefined;
       while (this.childStarts.length && this.childStarts[0]! <= now - 5000)
         this.childStarts.shift();
-      const peersFor = (parentId: ThreadId | null) => {
-        if (!parentId) return running;
-        byThread ??= new Map(Array.from(this.running.values(), (item) => [item.threadId, item]));
-        pendingParents ??= new Set(
-          Array.from(this.pending.values(), (item) => item.parentThreadId),
-        );
-        // Waiting ancestors and other parents awaiting children must not exhaust every slot.
-        const ancestors = new Set<ThreadId>();
-        let parent: ThreadId | null = parentId;
-        while (parent && !ancestors.has(parent)) {
-          ancestors.add(parent);
-          parent = byThread.get(parent)?.parentThreadId ?? null;
-        }
+      const peersFor = (item: Work) => {
+        const parent = item.ancestors[0];
+        pendingParents ??= new Set(Array.from(this.pending.values(), (job) => job.ancestors[0]));
         const parents = pendingParents;
+        // For a child, other parents awaiting children must not exhaust every slot either.
         return running.filter(
           (peer) =>
-            !ancestors.has(peer.threadId) &&
-            (peer.parentThreadId === parentId || !parents.has(peer.threadId)),
+            !related(item, peer) &&
+            (!parent || peer.ancestors[0] === parent || !parents.has(peer.threadId)),
         );
       };
       // Under severe pressure a user's run always goes before background work.
@@ -283,7 +296,7 @@ export class Autopilot {
         item.since + (item.background ? (severe ? 86_400_000 : 30_000) : 0);
       const elevated = this.constrained && !this.critical;
       const eligibility = (item: Entry, severe: boolean) => {
-        if (item.parentThreadId && this.childStarts.length >= 2) return false;
+        if (isChild(item) && this.childStarts.length >= 2) return false;
         // Under elevated pressure a run can start ahead of one that waits: past the limits, or
         // within them because it needs less. It takes no slot from the run it passed and adds
         // nothing to its pause. Only the checks between two heavy jobs still count it.
@@ -292,7 +305,7 @@ export class Autopilot {
           (severe || peer.extra) &&
           peer.turn > item.turn &&
           priority(peer, severe) > priority(item, severe);
-        const peers = peersFor(item.parentThreadId).filter(
+        const peers = peersFor(item).filter(
           (peer) => (item.kind !== "general" && peer.kind !== "general") || !passed(peer),
         );
         if (this.diskLow && writesHeavily(item.kind) && now - this.lastDiskStart < 5000)
@@ -304,7 +317,7 @@ export class Autopilot {
           (this.baseline?.cpuUtilization ?? 0) >= 0.92
         ) {
           // Leave headroom for interactive work without delaying a lone job or its dependencies.
-          if (!item.parentThreadId && now - item.since < 30_000) return false;
+          if (!isChild(item) && now - item.since < 30_000) return false;
           if (item.kind !== "general" && peers.some((peer) => peer.kind !== "general"))
             return false;
         }
@@ -347,9 +360,11 @@ export class Autopilot {
       const goesNext = (severe: boolean) => {
         // Most polls are for blocked work. Only a runnable request needs to check its place.
         if (eligibility(work, severe) !== "ready") return false;
+        // An older job may be waiting for this run's own delegate to end, so this run goes around it.
         const canPassDrain =
           !severe &&
-          (work.parentThreadId !== null ||
+          (isChild(work) ||
+            running.some((peer) => related(work, peer)) ||
             (!this.constrained && work.kind === "general" && !work.background));
         const rankOfWork = priority(work, severe);
         let best = Infinity;
@@ -358,6 +373,7 @@ export class Autopilot {
         for (const item of this.pending.values()) {
           // Work that must stay within the limits has no place in the line of those going past them.
           if (severe !== this.critical && !isAwaited(item)) continue;
+          if (related(item, work)) continue;
           const rank = priority(item, severe);
           if (rank >= best || rank > rankOfWork) continue;
           const state = item === work ? "ready" : eligibility(item, severe);
@@ -375,12 +391,12 @@ export class Autopilot {
       if (extra && !(elevated && isAwaited(work) && goesNext(true))) return false;
       if (extra || this.critical) this.lastExtra = now;
       if (now < this.probeUntil) this.probeRun = id;
-      if (work.parentThreadId) this.childStarts.push(now);
+      if (isChild(work)) this.childStarts.push(now);
       if (writesHeavily(work.kind)) this.lastDiskStart = now;
     }
     this.lastStart = now;
     this.pending.delete(id);
-    this.running.set(id, { ...work, turn: this.turn++, extra });
+    this.running.set(id, { ...work, turn: this.turn++, extra, startedAt: now });
     this.reservations.set(id, {
       until: now + 60_000,
       availableBytes: this.baseline?.availableMemoryBytes ?? 0,
