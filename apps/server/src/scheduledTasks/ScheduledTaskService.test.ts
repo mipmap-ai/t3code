@@ -2088,7 +2088,8 @@ it.effect("validates, preserves, revises, and resets runsOn on schedule saves", 
           }),
         )
         .pipe(Effect.flip);
-      assert.include(botError.message, "cloud mode");
+      assert.isTrue(isScheduledTaskError(botError));
+      assert.equal(botError.message, UltraScheduledTaskPlacement.runsOnRefusalMessage("bot"));
 
       // Eligible save succeeds, bumps revision on runsOn change, preserves when omitted,
       // and falls back to "here" when edited to an ineligible shape without specifying runsOn.
@@ -2954,5 +2955,232 @@ it.effect(
           threadId: null,
         });
       }).pipe(Effect.provide(makeLayer()));
+
+      // Case 3: a local ("here") webhook persists "here" so editing Here -> Auto before replay
+      // never duplicates the delivery onto Studio.
+      const hereToAutoId = ScheduledTaskId.make("task:hook-here-to-auto");
+      const remoteAttempts = yield* Ref.make(0);
+      const makeTrackingLayer = () => {
+        const remotePlacementLayer = makeTestPlacementLayer({
+          choose: () =>
+            Effect.succeed({
+              environmentId: STUDIO_ENV_ID,
+              label: "Studio",
+              projectId: ProjectId.make("project:studio"),
+              baseRef: "origin/main",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            }),
+          callLaunch: () =>
+            Ref.update(remoteAttempts, (n) => n + 1).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Connection dropped after sending.",
+                  }),
+                ),
+              ),
+            ),
+        });
+        return makeScheduledTaskServiceLayer({
+          sql,
+          remotePlacementLayer,
+          scheduler: {
+            register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+              name === "webhook-coalescing"
+                ? Effect.context<R>().pipe(
+                    Effect.flatMap((context) =>
+                      Ref.set(
+                        pendingWebhookTick,
+                        work.pipe(Effect.orDie, Effect.provideContext(context)),
+                      ),
+                    ),
+                  )
+                : Effect.void,
+          },
+          decorateLaunch: (real) => ({
+            ...real,
+            isNonGitProject: () => Effect.succeed(false),
+            launch: (input) =>
+              Ref.update(localLaunches, (count) => count + 1).pipe(
+                Effect.as(makeStubLaunchResult(ThreadId.make("thread:local-here-to-auto"), input)),
+              ),
+          }),
+        });
+      };
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const created = yield* service.upsert({
+          id: hereToAutoId,
+          title: "Here then auto",
+          prompt: "Run locally first.",
+          enabled: true,
+          runsOn: "here",
+          schedule: { type: "webhook" },
+          projectId,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: worktreeFromOrigin,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const token = created.task.webhook?.path.split("/").at(-1);
+        assert.isString(token);
+
+        const doneLocal = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(
+              Stream.takeUntil((list) =>
+                list.tasks.some(
+                  (task) => task.id === hereToAutoId && task.lastRunStatus === "succeeded",
+                ),
+              ),
+            ),
+        ).pipe(Effect.forkChild);
+
+        const first = yield* service.triggerWebhook({
+          hookId: hereToAutoId,
+          token: token!,
+          method: "POST",
+          path: `/api/hooks/${hereToAutoId}`,
+          query: "",
+          headers: { "content-type": "application/json" },
+          body: new TextEncoder().encode("{}"),
+          bodyText: "{}",
+        });
+        assert.equal(first._tag, "accepted");
+        yield* Fiber.join(doneLocal);
+        assert.equal(yield* Ref.get(remoteAttempts), 0);
+
+        const deliveryId = first._tag === "accepted" ? first.deliveryId : "";
+        const recorded = yield* sql<{ readonly placement_json: string }>`
+          SELECT placement_json FROM ultra_scheduled_task_placements
+          WHERE fire_key = ${`${hereToAutoId}:webhook:${deliveryId}`}
+        `;
+        assert.deepEqual(
+          recorded.map((row) => row.placement_json),
+          ['"here"'],
+        );
+
+        // Edit the task to runsOn: "auto" and replay the same delivery via pending recovery.
+        const updated = (yield* service.upsert({
+          id: hereToAutoId,
+          title: "Here then auto",
+          prompt: "Run locally first.",
+          enabled: true,
+          runsOn: "auto",
+          schedule: { type: "webhook" },
+          projectId,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: worktreeFromOrigin,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        })).task;
+        // Also seed a persisted 'unconfirmed' pending row ahead of the replay (due_at: -1) so the
+        // per-task recovery worker drains it deterministically before replaying deliveryId: it
+        // must mark the delivery failed and delete the pending row while keeping its replay key.
+        const unconfirmedPendingDelivery = "delivery-unconfirmed-recovery";
+        yield* sql`INSERT INTO scheduled_task_webhook_deliveries ${sql.insert({
+          delivery_id: unconfirmedPendingDelivery,
+          task_id: hereToAutoId,
+          received_at: startedAt,
+          method: "POST",
+          query: "",
+          headers_json: "{}",
+          body: "{}",
+          body_bytes: 2,
+          body_truncated: 0,
+          outcome: "accepted",
+          signature_verified: 0,
+          missing_fields_json: "[]",
+          rendered_prompt: "Run locally first.",
+          error: null,
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_replay_keys ${sql.insert({
+          task_id: hereToAutoId,
+          replay_key: "evt-unconfirmed-recovery",
+          delivery_id: unconfirmedPendingDelivery,
+          expires_at: 9_999_999_999_999,
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_pending ${sql.insert({
+          delivery_id: unconfirmedPendingDelivery,
+          task_id: hereToAutoId,
+          coalesce_key: "",
+          due_at: -1,
+          state: "unconfirmed",
+          task_json: JSON.stringify(updated),
+          request_json: JSON.stringify({
+            method: "POST",
+            path: `/api/hooks/${hereToAutoId}`,
+            query: "",
+            headers: {},
+            bodyText: "{}",
+          }),
+          delivery_ids_json: JSON.stringify([unconfirmedPendingDelivery]),
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_pending ${sql.insert({
+          delivery_id: deliveryId,
+          task_id: hereToAutoId,
+          coalesce_key: "",
+          due_at: 0,
+          state: "running",
+          task_json: JSON.stringify(updated),
+          request_json: JSON.stringify({
+            method: "POST",
+            path: `/api/hooks/${hereToAutoId}`,
+            query: "",
+            headers: {},
+            bodyText: "{}",
+          }),
+          delivery_ids_json: JSON.stringify([deliveryId]),
+        })}`;
+
+        const doneReplay = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(
+              Stream.takeUntil((list) =>
+                list.tasks.some((task) => task.id === hereToAutoId && task.runCount === 2),
+              ),
+            ),
+        ).pipe(Effect.forkChild);
+        const tick = yield* Ref.get(pendingWebhookTick);
+        assert.isNotNull(tick);
+        yield* tick!;
+        yield* Fiber.join(doneReplay);
+        assert.equal(yield* Ref.get(remoteAttempts), 0);
+
+        const pendingAfter = yield* sql<{ readonly delivery_id: string }>`
+          SELECT delivery_id FROM scheduled_task_webhook_pending
+          WHERE delivery_id = ${unconfirmedPendingDelivery}
+        `;
+        assert.deepEqual(pendingAfter, []);
+        const deliveryAfter = yield* sql<{
+          readonly outcome: string;
+          readonly error: string | null;
+        }>`
+          SELECT outcome, error FROM scheduled_task_webhook_deliveries
+          WHERE delivery_id = ${unconfirmedPendingDelivery}
+        `;
+        assert.deepEqual(deliveryAfter, [
+          {
+            outcome: "dispatch_failed",
+            error: "A linked machine may have started the run without confirming it.",
+          },
+        ]);
+        const keptReplay = yield* sql<{ readonly delivery_id: string }>`
+          SELECT delivery_id FROM scheduled_task_webhook_replay_keys
+          WHERE task_id = ${hereToAutoId} AND delivery_id = ${unconfirmedPendingDelivery}
+        `;
+        assert.deepEqual(
+          keptReplay.map((row) => row.delivery_id),
+          [unconfirmedPendingDelivery],
+        );
+      }).pipe(Effect.provide(makeTrackingLayer()));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

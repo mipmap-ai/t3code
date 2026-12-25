@@ -1541,20 +1541,31 @@ export const layer = Layer.effect(
         }
         let active: ScheduledTask = found.task;
         const { pendingMessageId } = found;
-        if (
-          webhook !== undefined &&
-          (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
+        if (webhook !== undefined) {
+          const [settledPending] = yield* sql<{ readonly state: string }>`
+            SELECT state FROM scheduled_task_webhook_pending
+            WHERE delivery_id = ${webhook.deliveryId} AND state IN ('completed', 'unconfirmed')
+          `.pipe(
             NodeSqliteClient.readOnly,
             Effect.mapError((cause) =>
               taskError("Could not inspect pending webhook.", { taskId: active.id, cause }),
             ),
-          )).length > 0
-        )
-          return {
-            task: { ...active, lastRunStatus: "succeeded" as const },
-            threadId: null,
-            dispatchFailed: false,
-          };
+          );
+          if (settledPending !== undefined) {
+            return settledPending.state === "unconfirmed"
+              ? {
+                  task: { ...active, lastRunStatus: "failed" as const },
+                  threadId: null,
+                  dispatchFailed: true,
+                  unconfirmedRemote: true,
+                }
+              : {
+                  task: { ...active, lastRunStatus: "succeeded" as const },
+                  threadId: null,
+                  dispatchFailed: false,
+                };
+          }
+        }
         const parsedNextRunAt =
           active.nextRunAt === null ? Option.none() : DateTime.make(active.nextRunAt);
         if (
@@ -1874,6 +1885,7 @@ export const layer = Layer.effect(
                             commandId,
                             startedAtIso,
                             prompt,
+                            persistLocal: webhook !== undefined,
                           })
                           .pipe(
                             Effect.flatMap((remote) =>
@@ -2006,9 +2018,14 @@ export const layer = Layer.effect(
               yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId}`;
             if (pending.length === 0) written = yield* completion;
             else {
+              const nextPendingState = runSucceeded
+                ? "completed"
+                : unconfirmedRemote
+                  ? "unconfirmed"
+                  : "failed";
               const counted =
-                yield* sql`UPDATE scheduled_task_webhook_pending SET state = ${runSucceeded ? "completed" : "failed"}
-                WHERE delivery_id = ${webhook.deliveryId} AND state NOT IN ('completed', 'failed') RETURNING delivery_id`;
+                yield* sql`UPDATE scheduled_task_webhook_pending SET state = ${nextPendingState}
+                WHERE delivery_id = ${webhook.deliveryId} AND state NOT IN ('completed', 'failed', 'unconfirmed') RETURNING delivery_id`;
               if (counted.length > 0) written = yield* completion;
             }
           }
@@ -3508,7 +3525,7 @@ export const layer = Layer.effect(
       const readVersion = yield* pendingWebhooks.version;
       yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'dispatching' WHERE state = 'pending' AND due_at <= ${now}`;
       const tasks = yield* sql<{ task_id: ScheduledTaskId }>`
-        SELECT DISTINCT task_id FROM scheduled_task_webhook_pending WHERE state IN ('dispatching', 'running', 'completed', 'failed')
+        SELECT DISTINCT task_id FROM scheduled_task_webhook_pending WHERE state IN ('dispatching', 'running', 'completed', 'failed', 'unconfirmed')
       `.pipe(NodeSqliteClient.readOnly);
       // Workers can leave rows behind to retry, so keep polling while any are claimed.
       if (tasks.length === 0) {
@@ -3531,14 +3548,25 @@ export const layer = Layer.effect(
                 state: string;
               }>`
               SELECT delivery_id, task_json, request_json, state FROM scheduled_task_webhook_pending
-              WHERE task_id = ${taskId} AND state IN ('dispatching', 'running', 'completed', 'failed') ORDER BY due_at, rowid LIMIT 1
+              WHERE task_id = ${taskId} AND state IN ('dispatching', 'running', 'completed', 'failed', 'unconfirmed') ORDER BY due_at, rowid LIMIT 1
             `.pipe(NodeSqliteClient.readOnly);
               if (entry === undefined) return;
               const remove = sql`DELETE FROM scheduled_task_webhook_pending WHERE delivery_id = ${entry.delivery_id}`;
-              if (entry.state === "completed" || entry.state === "failed") {
-                if (entry.state === "failed") {
-                  yield* markDeliveryFailed(entry.delivery_id, "The run failed to start.");
-                  yield* releaseFailedDelivery(entry.delivery_id);
+              if (
+                entry.state === "completed" ||
+                entry.state === "failed" ||
+                entry.state === "unconfirmed"
+              ) {
+                if (entry.state === "failed" || entry.state === "unconfirmed") {
+                  yield* markDeliveryFailed(
+                    entry.delivery_id,
+                    entry.state === "unconfirmed"
+                      ? "A linked machine may have started the run without confirming it."
+                      : "The run failed to start.",
+                  );
+                  if (entry.state === "failed") {
+                    yield* releaseFailedDelivery(entry.delivery_id);
+                  }
                 }
                 yield* remove;
                 continue;

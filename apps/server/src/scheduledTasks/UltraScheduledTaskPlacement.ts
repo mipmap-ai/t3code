@@ -195,6 +195,7 @@ export class UltraScheduledTaskPlacement extends Context.Service<
       readonly commandId: CommandId;
       readonly startedAtIso: string;
       readonly prompt: string;
+      readonly persistLocal?: boolean;
     }) => Effect.Effect<RemoteLaunchResult | undefined, ScheduledTaskError>;
     /**
      * Fails with an unconfirmed-launch error if `fireKey` already recorded a remote machine before
@@ -365,7 +366,7 @@ const make = Effect.gen(function* () {
         AND NOT EXISTS (
           SELECT 1 FROM scheduled_task_webhook_pending pending
           WHERE pending.task_id = ultra_scheduled_task_placements.task_id
-            AND pending.state IN ('pending', 'running')
+            AND pending.state IN ('pending', 'dispatching', 'running')
             AND (${taskId} || ':webhook:' || pending.delivery_id) = ultra_scheduled_task_placements.fire_key
         )
         AND rowid NOT IN (
@@ -375,6 +376,35 @@ const make = Effect.gen(function* () {
           LIMIT ${PLACEMENT_HISTORY_LIMIT}
         )
     `.pipe(Effect.asVoid);
+
+  const recordHere = Effect.fn("UltraScheduledTaskPlacement.recordHere")(function* (
+    taskId: ScheduledTaskId,
+    fireKey: string,
+    startedAtIso: string,
+  ) {
+    const encoded = yield* encodeStoredPlacement("here").pipe(
+      Effect.mapError((cause) =>
+        taskError(taskId, "Could not encode scheduled task placement.", cause),
+      ),
+    );
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* sql`
+            INSERT INTO ultra_scheduled_task_placements
+              (fire_key, task_id, started_at, placement_json, environment_id, label, thread_id, created_at)
+            VALUES (${fireKey}, ${taskId}, ${startedAtIso}, ${encoded}, NULL, NULL, NULL, ${startedAtIso})
+            ON CONFLICT (fire_key) DO NOTHING
+          `;
+          yield* trimPlacementsInTx(taskId, fireKey);
+        }),
+      )
+      .pipe(
+        Effect.mapError((cause) =>
+          taskError(taskId, "Could not record scheduled task placement.", cause),
+        ),
+      );
+  });
 
   const failRecordedRemoteEditConflict = (
     taskId: ScheduledTaskId,
@@ -417,11 +447,22 @@ const make = Effect.gen(function* () {
       if (existing !== undefined && existing !== "here") {
         return yield* failRecordedRemoteEditConflict(taskId, fireKey, startedAtIso, existing);
       }
+      if (existing === undefined) {
+        yield* recordHere(taskId, fireKey, startedAtIso);
+      }
     });
 
   const launch: UltraScheduledTaskPlacement["Service"]["launch"] = Effect.fn(
     "UltraScheduledTaskPlacement.launch",
-  )(function* ({ task, workspaceStrategy, fireKey, commandId, startedAtIso, prompt }) {
+  )(function* ({
+    task,
+    workspaceStrategy,
+    fireKey,
+    commandId,
+    startedAtIso,
+    prompt,
+    persistLocal,
+  }) {
     const existing = yield* readStoredPlacement(task.id, fireKey);
     if (existing === "here") return undefined;
 
@@ -441,6 +482,9 @@ const make = Effect.gen(function* () {
     if (!eligible) {
       if (existing !== undefined) {
         return yield* failRecordedRemoteEditConflict(task.id, fireKey, startedAtIso, existing);
+      }
+      if (persistLocal === true) {
+        yield* recordHere(task.id, fireKey, startedAtIso);
       }
       return undefined;
     }
@@ -549,6 +593,7 @@ const make = Effect.gen(function* () {
                     run_id = NULL,
                     pending_outcome = 0
                 `;
+                yield* trimPlacementsInTx(task.id, fireKey);
               }
             }),
           )

@@ -446,11 +446,17 @@ const launchesThread = McpToolAccess.startsThreads(
             );
       // A retry with the same key replays the first launch: the ids derive
       // from the caller and the key, and the launch service replays a
-      // command it already accepted.
+      // command it already accepted. Auto-placed launches use the stable
+      // caller identity so retries survive provider session replacement.
       const commandId =
         input.clientRequestId === undefined
           ? yield* newCommandId()
-          : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+          : yield* launchCommandId(
+              input.environmentId === PeerForwarding.AUTO_ENVIRONMENT
+                ? McpInvocationContext.stableRequestCallerIdentity(scope)
+                : scope.requestNamespace,
+              input.clientRequestId,
+            );
       const threadId = ThreadId.make(commandId);
       const messageId = MessageId.make(commandId);
       const attachments = input.attachments ?? [];

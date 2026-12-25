@@ -1928,12 +1928,26 @@ it.effect("an auto launch remembers its machine across a server restart", () =>
       );
       expect(first.environment).toEqual({ environmentId: box.environmentId, label: "Box" });
 
-      // After restart, even if Box is now overloaded, the same clientRequestId replays on Box.
+      // After restart with a replacement provider session, even if Box is now overloaded,
+      // the same thread + clientRequestId replays on Box without duplicating locally.
       yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
       const afterRestart = yield* Effect.scoped(
         Effect.gen(function* () {
           const restarted = yield* makeLaptop(database, offers, linking);
-          const replayed = yield* launchAuto(restarted, "survive-restart");
+          const replacedSessionScope: McpInvocationContext.McpInvocationScope = {
+            ...parentScope,
+            requestNamespace: "session-after-restart",
+            thread: {
+              ...parentScope.thread,
+              providerSessionId: "session-after-restart",
+            },
+          };
+          const replayed = yield* launchAuto(
+            restarted,
+            "survive-restart",
+            {},
+            replacedSessionScope,
+          );
           expect(yield* Ref.get(restarted.launchedHere)).toEqual([]);
           return replayed;
         }),

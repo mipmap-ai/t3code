@@ -176,7 +176,8 @@ const make = Effect.gen(function* () {
         write: () => Effect.void,
       });
     }
-    const key = `${scope.requestNamespace}\n${clientRequestId}`;
+    const callerIdentity = McpInvocationContext.stableRequestCallerIdentity(scope);
+    const key = `${callerIdentity}\n${clientRequestId}`;
     return sqlLock.withLock(
       key,
       use({
@@ -268,8 +269,17 @@ const make = Effect.gen(function* () {
     input: LaunchInput,
     { environmentId, label, launch: changed }: Exclude<Placement, "here">,
   ) {
+    // Use the stable caller identity so retries after a provider session replacement send the
+    // same forwarded clientRequestId to the chosen machine.
+    const stableScope: Scope = {
+      ...scope,
+      requestNamespace: McpInvocationContext.stableRequestCallerIdentity(scope),
+    };
     const launched = yield* forwarding
-      .call(scope, ProjectToolkit.tools.t3_thread_launch, environmentId, { ...input, ...changed })
+      .call(stableScope, ProjectToolkit.tools.t3_thread_launch, environmentId, {
+        ...input,
+        ...changed,
+      })
       .pipe(
         Effect.timeoutOrElse({
           duration: LAUNCH_TIMEOUT,

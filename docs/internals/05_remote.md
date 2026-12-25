@@ -49,8 +49,9 @@ side lists and revokes it in Sharing & access like any other session, and owns i
   [`AutoLaunch`](../../apps/server/src/peer/AutoLaunch.ts) only move work that can start cleanly
   from origin (or scratch) without attachments, refuse to forward work already started over a peer
   link (`linkOrigin !== undefined`, even on full-access links), skip targets with `neverAuto` set,
-  and require matching provider billing (`subscription` vs. `api-key`; unknown never matches) so
-  automatic placement never shifts subscription work onto a paid API key.
+  and match provider billing (`subscription` matches only `subscription`, `pay-per-use` matches
+  only `pay-per-use`, and unknown local billing still refuses `pay-per-use` peers) so automatic
+  placement never shifts subscription work onto a paid API key.
 - **Durable fire-key placement prevents double schedule launches.**
   [`UltraScheduledTaskPlacement`](../../apps/server/src/scheduledTasks/UltraScheduledTaskPlacement.ts)
   persists the chosen machine per `fireKey` before calling the peer. A pre-start refusal falls back
