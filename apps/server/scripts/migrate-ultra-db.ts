@@ -16,12 +16,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { Command, Flag } from "effect/cli";
 
 import { deriveServerPaths } from "../src/config.ts";
-import {
-  cjkSearchPairs,
-  indexedMessageCondition,
-} from "../src/orchestration-v2/messageSearchIndex.ts";
 import * as DatabaseMaintenance from "../src/persistence/DatabaseMaintenance.ts";
 import {
+  BUILD_MIGRATION_HEAD,
   checkDatabaseFile,
   checkMigrationHistory,
   migrationManifest,
@@ -34,24 +31,14 @@ import {
   copyWithoutOpening,
   syncFile,
 } from "../src/serviceLauncher.ts";
-
-/** Ultra's last migration on upstream 0.1.16 and on 0.1.17. A server runs any later ones itself. */
-const FROM_MIGRATION = 145;
-const TO_MIGRATION = 175;
+import { MIGRATION_RULES, type MigrationRule } from "./migrate-ultra-db-rules.ts";
 
 const MiB = 1024 ** 2;
-const RUN_PREFIX = "145-to-175-";
 const MANIFEST_FILE = "upgrade.json";
 const BACKUP_FILE = "backup.sqlite";
 // The copy a restore is making of the database it is about to replace.
 const REPLACED_PARTIAL = "replaced.sqlite.partial";
 const SIDECARS = ["-wal", "-shm", "-journal"] as const;
-const TURN_ITEMS = "orchestration_v2_projection_turn_items";
-// Derived from other rows by migration 171, so rows in it are not user writes.
-const ORDINAL_BUCKETS = "orchestration_v2_projection_turn_item_ordinal_buckets";
-// The rows migration 159 flags; keep in step with it.
-const WIDGET_OUTPUT_HIDDEN = `(inline_work_output = 0 AND updated_at >= '2026-12-15'
-  AND type = 'dynamic_tool' AND payload_json LIKE '%"toolName":"%t3_widget_set"%')`;
 
 export class UltraUpgradeError extends Schema.TaggedError<UltraUpgradeError>()(
   "UltraUpgradeError",
@@ -94,6 +81,8 @@ type Ledger = typeof Ledger.Type;
 
 const Manifest = Schema.Struct({
   version: Schema.Literal(1),
+  /** The last migration in the backup. The first backups lack it, and all of them were at 145. */
+  from: Schema.optional(Schema.Int),
   database: Schema.String,
   bytes: Schema.Int,
   sha256: Schema.String,
@@ -104,6 +93,12 @@ const Manifest = Schema.Struct({
   ledger: Ledger,
 });
 export type UltraUpgradeManifest = typeof Manifest.Type;
+
+/** The migrations a run started from and ended at, whatever this build's last one is. */
+const runRange = ({ from = 145, ledger }: UltraUpgradeManifest) => ({
+  from,
+  to: ledger.at(-1)?.id ?? 0,
+});
 
 const ManifestJson = Schema.fromJsonString(Manifest);
 const decodeManifest = Schema.decodeUnknownEffect(ManifestJson);
@@ -398,7 +393,7 @@ const sameLedger = (a: Ledger, b: Ledger) =>
 
 const manifestThrough = (id: number) => migrationManifest.filter(([entry]) => entry <= id);
 
-/** Which upgrade state the recorded history is. Anything but these exact histories is refused. */
+/** The last recorded migration. Any history but an exact start of this build's Ultra one is refused. */
 const readHistory = Effect.fn("migrateUltraDb.readHistory")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const recorded = yield* sql<{ readonly id: number; readonly name: string }>`
@@ -412,13 +407,12 @@ const readHistory = Effect.fn("migrateUltraDb.readHistory")(function* () {
       const entry = expected[index]!;
       return entry[0] === id && entry[1] === name;
     });
-  if (exact && head === FROM_MIGRATION) return "ready" as const;
-  if (exact && head >= TO_MIGRATION) return "current" as const;
-  if (exact && head > FROM_MIGRATION && head < TO_MIGRATION) return "partial" as const;
+  // Every migration that only Ultra has is named Ultra….
+  if (exact && recorded.some(({ name }) => name.startsWith("Ultra"))) return head;
   return yield* upgradeError(
     "history",
     checkMigrationHistory(recorded).reason ??
-      `This database's migration history (${recorded.length} steps, last ${head}) is not Ultra's history through ${FROM_MIGRATION}. Nothing was changed.`,
+      `This database's migration history (${recorded.length} steps, last ${head}) is not one that Ultra wrote. Nothing was changed.`,
   );
 });
 
@@ -530,17 +524,24 @@ const digestDatabase = Effect.fn("migrateUltraDb.digestDatabase")(function* () {
   return yield* Effect.forEach(yield* listTables(), (table) => digestTable(table));
 });
 
-/** What the original columns should hold after the upgrade. Migration 159 alone rewrites any. */
+/** The rules of the migrations that an upgrade from `from` applies. */
+const rulesAfter = (from: number): ReadonlyArray<MigrationRule> =>
+  migrationManifest.flatMap(([id, name]) => (id > from ? (MIGRATION_RULES[name] ?? []) : []));
+
+/** What the original columns should hold after the upgrade. Only a rule may rewrite any. */
 const expectAfterUpgrade = Effect.fn("migrateUltraDb.expectAfterUpgrade")(function* (
   before: ReadonlyArray<TableDigest>,
+  rules: ReadonlyArray<MigrationRule>,
 ) {
-  return yield* Effect.forEach(before, (table) =>
-    table.name === TURN_ITEMS
-      ? digestTable(table, {
-          inline_work_output: `CASE WHEN ${WIDGET_OUTPUT_HIDDEN} THEN 1 ELSE inline_work_output END`,
-        })
-      : Effect.succeed(table),
-  );
+  return yield* Effect.forEach(before, (table) => {
+    const rewrites = rules.flatMap((rule) => {
+      const columns = rule.rewrites?.[table.name];
+      return columns === undefined ? [] : [columns];
+    });
+    return rewrites.length === 0
+      ? Effect.succeed(table)
+      : digestTable(table, Object.assign({}, ...rewrites));
+  });
 });
 
 /** The tables whose original columns do not hold what `expected` says. */
@@ -575,12 +576,16 @@ const differingTables = Effect.fn("migrateUltraDb.differingTables")(function* (
   });
 });
 
-/** Tables the upgrade added that already hold rows it did not write. */
+/** Tables the upgrade added that hold rows no rule accounts for. */
 const writtenNewTables = Effect.fn("migrateUltraDb.writtenNewTables")(function* (
   before: ReadonlyArray<TableDigest>,
+  rules: ReadonlyArray<MigrationRule>,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const known = new Set([...before.map((table) => table.name), ORDINAL_BUCKETS]);
+  const known = new Set([
+    ...before.map((table) => table.name),
+    ...rules.flatMap((rule) => rule.fills ?? []),
+  ]);
   const added = (yield* listTables()).filter((table) => !known.has(table.name));
   const written = yield* Effect.filter(added, ({ name }) =>
     sql.unsafe(`SELECT 1 FROM ${quoted(name)} LIMIT 1`).pipe(Effect.map((rows) => rows.length > 0)),
@@ -596,148 +601,60 @@ const databaseBytes = Effect.gen(function* () {
   return size?.bytes ?? 0;
 });
 
-const EXPECTED_STEPS = manifestThrough(TO_MIGRATION).filter(([id]) => id > FROM_MIGRATION);
-
-const count = Effect.fnUntraced(function* (query: string) {
-  const sql = yield* SqlClient.SqlClient;
-  const [row] = yield* sql.unsafe<{ readonly count: number }>(query);
-  return row?.count ?? 0;
-});
-
-/**
- * Migration 173 stores the letter pairs of every settled message, and indexes those that search may
- * show: an archived or hidden thread has pairs and no index entries. The pairs are worked out again
- * here from the text. Without FTS5's newer options there is no index, and search scans instead.
- */
-export const cjkIndexIsComplete = Effect.fn("migrateUltraDb.cjkIndexIsComplete")(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const index = "orchestration_v2_message_cjk_search_docsize";
-  if ((yield* sql`SELECT 1 FROM sqlite_schema WHERE name = ${index}`).length === 0) return true;
-  let after = "-9223372036854775808";
-  for (;;) {
-    const page = yield* sql<{
-      readonly cursor: string;
-      readonly text: string | null;
-      readonly pairs: string | null;
-      readonly searchable: number | null;
-      readonly entries: number;
-    }>`
-      SELECT CAST(messages.rowid AS TEXT) AS cursor, messages.cjk_bigrams AS pairs,
-        CASE WHEN messages.streaming = 0 AND json_valid(messages.payload_json)
-          AND json_type(messages.payload_json, '$.text') = 'text'
-          AND length(CAST(COALESCE(messages.search_text, messages.payload_json) AS BLOB))
-            > length(COALESCE(messages.search_text, messages.payload_json))
-          THEN COALESCE(messages.search_text, json_extract(messages.payload_json, '$.text'))
-        END AS text,
-        (${indexedMessageCondition(sql)}) AS searchable,
-        (SELECT COUNT(*) FROM ${sql.literal(index)} WHERE id = messages.rowid) AS entries
-      FROM orchestration_v2_projection_messages AS messages
-      WHERE messages.rowid > CAST(${after} AS INTEGER)
-      ORDER BY messages.rowid LIMIT ${DIGEST_PAGE_ROWS}
-    `;
-    for (const row of page) {
-      const pairs = row.text === null ? null : cjkSearchPairs(row.text);
-      if (row.pairs !== pairs) return false;
-      if (row.entries !== (pairs !== null && row.searchable === 1 ? 1 : 0)) return false;
-    }
-    const last = page.at(-1);
-    if (last === undefined || page.length < DIGEST_PAGE_ROWS) break;
-    after = last.cursor;
-  }
-  const strays = yield* count(`
-    SELECT COUNT(*) AS count FROM ${index}
-    WHERE id NOT IN (SELECT rowid FROM orchestration_v2_projection_messages)`);
-  return strays === 0;
-});
-
-/** Everything the 30 steps should have done, and nothing else. */
+/** Everything the applied steps should have done, and nothing else. */
 const verifyUpgraded = Effect.fn("migrateUltraDb.verifyUpgraded")(function* (
   expected: ReadonlyArray<TableDigest>,
+  rules: ReadonlyArray<MigrationRule>,
   label: string,
 ) {
   const wrong = (detail: string) => upgradeError("changed", `${detail} in ${label}.`);
-  if ((yield* readHistory()) !== "current") {
-    return yield* wrong(`The history does not end at ${TO_MIGRATION}`);
+  const needsRule = (detail: string, tables: ReadonlyArray<string>) =>
+    upgradeError(
+      "changed",
+      `${detail} in ${label} (${tables.join(", ")}). If a migration is meant to do this, it needs a rule in migrate-ultra-db-rules.ts.`,
+    );
+  if ((yield* readHistory()) !== BUILD_MIGRATION_HEAD) {
+    return yield* wrong(`The history does not end at ${BUILD_MIGRATION_HEAD}`);
   }
   yield* checkIntegrity(label);
   const changed = yield* changedTables(expected);
   if (changed.length > 0) {
-    return yield* wrong(
-      `The upgrade changed existing data it should not have (${changed.join(", ")})`,
-    );
+    return yield* needsRule("The upgrade changed existing data it should not have", changed);
   }
-  const written = yield* writtenNewTables(expected);
-  if (written.length > 0)
-    return yield* wrong(`New tables already hold rows (${written.join(", ")})`);
-  if (
-    (yield* count(`SELECT COUNT(*) AS count FROM ${TURN_ITEMS} WHERE ${WIDGET_OUTPUT_HIDDEN}`)) > 0
-  ) {
-    return yield* wrong("Widget cards are still hidden from thread history");
-  }
-  if (
-    (yield* count(
-      "SELECT COUNT(*) AS count FROM scheduled_tasks WHERE send_mode <> 'queue' OR last_run_queued <> 0",
-    )) > 0
-  ) {
-    return yield* wrong("Scheduled tasks did not keep queued delivery");
-  }
-  if (!(yield* cjkIndexIsComplete())) {
-    return yield* wrong("The two-character search index does not match the messages");
+  const written = yield* writtenNewTables(expected, rules);
+  if (written.length > 0) return yield* needsRule("New tables already hold rows", written);
+  for (const { check } of rules) {
+    const problem = check === undefined ? undefined : yield* check;
+    if (problem !== undefined) return yield* wrong(problem);
   }
 });
 
-class RollBack extends Schema.TaggedError<RollBack>()("RollBack", {}) {}
-
-/** Migration 175: a delivery change is a revision of a standalone task, and never of a Bot's. */
-const verifyRevisions = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const moved = yield* Effect.forEach(["IS NULL", "IS NOT NULL"], (owner) =>
-    Effect.gen(function* () {
-      const [task] = yield* sql.unsafe<{ readonly task_id: string }>(
-        `SELECT task_id FROM scheduled_tasks JOIN scheduled_task_revisions USING (task_id)
-         WHERE bot_id ${owner} ORDER BY task_id LIMIT 1`,
-      );
-      if (task === undefined) return undefined;
-      const revision = sql<{ readonly revision: number }>`
-        SELECT revision FROM scheduled_task_revisions WHERE task_id = ${task.task_id}
-      `.pipe(Effect.map((rows) => rows[0]?.revision ?? 0));
-      const before = yield* revision;
-      yield* sql`UPDATE scheduled_tasks SET send_mode = 'auto' WHERE task_id = ${task.task_id}`;
-      return (yield* revision) - before;
-    }),
-  );
-  if ((moved[0] ?? 1) !== 1 || (moved[1] ?? 0) !== 0) {
-    return yield* upgradeError("changed", "Task revisions do not follow delivery changes.");
-  }
-  return yield* new RollBack();
-}).pipe(
-  (effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect)),
-  Effect.catchTags({ RollBack: () => Effect.void }),
-);
-
 const migrateAndVerify = Effect.fn("migrateUltraDb.migrateAndVerify")(function* (
+  from: number,
   expected: ReadonlyArray<TableDigest>,
+  rules: ReadonlyArray<MigrationRule>,
   label: string,
 ) {
   yield* migrationPragmas;
-  const steps = yield* runMigrations({ toMigrationInclusive: TO_MIGRATION });
+  const steps = yield* runMigrations();
+  const expectedSteps = migrationManifest.filter(([id]) => id > from);
   const exact =
-    steps.length === EXPECTED_STEPS.length &&
+    steps.length === expectedSteps.length &&
     steps.every(([id, name], index) => {
-      const step = EXPECTED_STEPS[index]!;
+      const step = expectedSteps[index]!;
       return step[0] === id && step[1] === name;
     });
   if (!exact) {
     return yield* upgradeError(
       "changed",
-      `Expected steps ${FROM_MIGRATION + 1} to ${TO_MIGRATION} in ${label}, but ${steps.length} ran.`,
+      `Expected steps ${from + 1} to ${BUILD_MIGRATION_HEAD} in ${label}, but ${steps.length} ran.`,
     );
   }
-  if ((yield* runMigrations({ toMigrationInclusive: TO_MIGRATION })).length > 0) {
+  if ((yield* runMigrations()).length > 0) {
     return yield* upgradeError("changed", `A second upgrade of ${label} found more to do.`);
   }
   yield* foldWal;
-  yield* verifyUpgraded(expected, label);
+  yield* verifyUpgraded(expected, rules, label);
 });
 
 interface SpaceNeed {
@@ -782,8 +699,9 @@ const readRun = Effect.fn("migrateUltraDb.readRun")(function* (
   );
   const info = yield* statOf(backup);
   const live = yield* statOf(target.database);
-  if (manifest.ledger.length !== manifestThrough(TO_MIGRATION).length) {
-    return yield* bad(`The record in ${runDir} is incomplete.`);
+  const { from, to } = runRange(manifest);
+  if (from >= to || manifest.ledger.length !== manifestThrough(to).length) {
+    return yield* bad(`The record in ${runDir} is incomplete or from a newer build.`);
   }
   if (manifest.database !== target.database) {
     return yield* bad(`The backup in ${runDir} is of ${manifest.database}.`);
@@ -865,8 +783,9 @@ const verifyOriginal = Effect.fn("migrateUltraDb.verifyOriginal")(function* (
     true,
     Effect.gen(function* () {
       yield* checkIntegrity("the backup");
-      if ((yield* readHistory()) !== "ready" || !sameLedger(yield* readLedger, ledger)) {
-        return yield* wrong(`Its history is not the one recorded at ${FROM_MIGRATION}.`);
+      yield* readHistory();
+      if (!sameLedger(yield* readLedger, ledger)) {
+        return yield* wrong(`Its history is not the one recorded at ${ledger.at(-1)?.id}.`);
       }
       const changed = yield* differingTables(tables);
       if (changed.length > 0) {
@@ -935,7 +854,7 @@ export interface RestoreInput {
   readonly discardLaterWrites?: boolean | undefined;
 }
 
-/** Returns the database to 145 from `runDir`. Refuses to drop work done since the backup. */
+/** Returns the database to what it was before the upgrade in `runDir`. Refuses to drop work done since the backup. */
 export const restoreUltraDatabase = Effect.fn("migrateUltraDb.restore")(function* (
   target: UltraUpgradeTarget,
   input: RestoreInput,
@@ -949,13 +868,15 @@ export const restoreUltraDatabase = Effect.fn("migrateUltraDb.restore")(function
     const partial = path.join(runDir, REPLACED_PARTIAL);
     yield* removeFiles(withSidecars(partial));
     const { manifest } = run;
-    const original = manifest.ledger.filter(({ id }) => id <= FROM_MIGRATION);
+    const { from, to } = runRange(manifest);
+    const original = manifest.ledger.filter(({ id }) => id <= from);
     const swap = Effect.gen(function* () {
       const locked = yield* lockedFile(target);
-      const history = yield* readHistory();
+      const head = yield* readHistory();
       const ledger = yield* readLedger;
       if (
-        history === "partial" ||
+        // The upgrade replaces the file whole, so it never leaves a database between the two.
+        (head !== from && head < to) ||
         !sameLedger(
           ledger.slice(0, manifest.ledger.length),
           manifest.ledger.slice(0, ledger.length),
@@ -966,10 +887,8 @@ export const restoreUltraDatabase = Effect.fn("migrateUltraDb.restore")(function
           `${target.database} is not the database that ${runDir} is a backup of. Nothing was changed.`,
         );
       }
-      const later = yield* differingTables(
-        history === "ready" ? manifest.tables : manifest.upgraded,
-      );
-      if (later.length === 0 && history === "ready") {
+      const later = yield* differingTables(head === from ? manifest.tables : manifest.upgraded);
+      if (later.length === 0 && head === from) {
         yield* checkIntegrity("the database");
         return { replaced: false, kept: undefined };
       }
@@ -1036,14 +955,8 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
   yield* requireDatabase(target);
   const upgrade = Effect.gen(function* () {
     const locked = yield* lockedFile(target);
-    const history = yield* readHistory();
-    if (history === "partial") {
-      return yield* upgradeError(
-        "history",
-        "This database is part way through an upgrade that this script did not run. Put back a backup from before that upgrade, then start again.",
-      );
-    }
-    if (history === "current") {
+    const from = yield* readHistory();
+    if (from === BUILD_MIGRATION_HEAD) {
       yield* checkIntegrity("the database");
       return { outcome: "current" } as const;
     }
@@ -1062,7 +975,8 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
       ]);
       yield* checkIntegrity("the database");
       const tables = yield* digestDatabase();
-      const expected = yield* expectAfterUpgrade(tables);
+      const rules = rulesAfter(from);
+      const expected = yield* expectAfterUpgrade(tables, rules);
       yield* copyLocked(target, partial);
       yield* verifyOriginal(partial, "The backup", tables, yield* readLedger);
       const backupBytes = yield* fileBytes(partial);
@@ -1072,8 +986,7 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
         target.staged,
         false,
         Effect.gen(function* () {
-          yield* migrateAndVerify(expected, "the upgraded copy");
-          yield* verifyRevisions;
+          yield* migrateAndVerify(from, expected, rules, "the upgraded copy");
           const result = {
             upgraded: yield* digestDatabase(),
             ledger: yield* readLedger,
@@ -1086,6 +999,7 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
       yield* files("save the upgraded copy", () => syncFile(target.staged));
       const manifest: UltraUpgradeManifest = {
         version: 1,
+        from,
         database: target.database,
         bytes: backupBytes,
         sha256,
@@ -1124,8 +1038,9 @@ const publishBackup = Effect.fn("migrateUltraDb.publishBackup")(function* (
   const text = yield* encodeManifest(manifest).pipe(
     Effect.mapError((cause) => upgradeError("failed", "Could not record the backup.", cause)),
   );
+  const { from, to } = runRange(manifest);
   const runDir = yield* fs
-    .makeTempDirectory({ directory: target.backupRoot, prefix: RUN_PREFIX })
+    .makeTempDirectory({ directory: target.backupRoot, prefix: `${from}-to-${to}-` })
     .pipe(orFail("create the backup folder"));
   const run = {
     runDir,
@@ -1201,7 +1116,7 @@ const migrateUltraDbCommand = Command.make(
             replaced
               ? `Restored ${target.database} from ${run.runDir}.`
               : `${target.database} already matches the backup in ${run.runDir}. Nothing was changed.`,
-            `  Checked: migration ${FROM_MIGRATION} with the recorded history, SQLite's integrity check, and ${describeRows(run.manifest)} against the backup's record.`,
+            `  Checked: migration ${runRange(run.manifest).from} with the recorded history, SQLite's integrity check, and ${describeRows(run.manifest)} against the backup's record.`,
             ...(kept === undefined ? [] : [`  The database it replaced is ${kept}.`]),
             "  Start only the Ultra build from before this upgrade.",
           ].join("\n"),
@@ -1210,13 +1125,14 @@ const migrateUltraDbCommand = Command.make(
       }
       const result = yield* upgradeUltraDatabase(target, { apply: flags.apply });
       if (result.outcome === "current") {
-        yield* Console.log(`${target.database} is already at migration ${TO_MIGRATION}.`);
+        yield* Console.log(`${target.database} is already at migration ${BUILD_MIGRATION_HEAD}.`);
         return;
       }
+      const { from, to } = runRange(result.manifest);
       yield* Console.log(
         [
           result.outcome === "upgraded"
-            ? `Upgraded ${target.database} from ${FROM_MIGRATION} to ${TO_MIGRATION}.`
+            ? `Upgraded ${target.database} from ${from} to ${to}.`
             : `The upgrade works on a copy of ${target.database}. The database itself is unchanged; pass --apply to upgrade it.`,
           `  ${describeRows(result.manifest)} unchanged, ${DatabaseMaintenance.formatDatabaseBytes(result.growthBytes)} added`,
           ...(result.outcome === "upgraded"
@@ -1227,7 +1143,7 @@ const migrateUltraDbCommand = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    `Upgrade a stopped Ultra database from migration ${FROM_MIGRATION} to ${TO_MIGRATION}, on a verified copy that then replaces it.`,
+    `Upgrade a stopped Ultra database to migration ${BUILD_MIGRATION_HEAD}, on a verified copy that then replaces it.`,
   ),
 );
 
