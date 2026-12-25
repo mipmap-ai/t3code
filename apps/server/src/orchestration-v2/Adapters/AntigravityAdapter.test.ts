@@ -1951,6 +1951,28 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect("still fails an unanswered prompt when only an earlier turn's command is running", () =>
+    Effect.gen(function* () {
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        { agentVersion: "1.5.29", holdsFirstPrompt: true, skipInitialUsage: true },
+      );
+      const first = yield* agy.thread.startTurn("chart");
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "assistant_message",
+      );
+      yield* TestClock.adjust("15 minutes");
+      assert.equal((yield* first.awaitTerminal()).status, "completed");
+
+      const next = yield* agy.thread.startTurn("are you there?");
+      yield* TestClock.adjust("16 minutes");
+      const terminal = yield* next.awaitTerminal();
+      assert.equal(terminal.status, "failed");
+      assert.include(terminal.failure?.message, "sent nothing for 15 minutes");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect(
     "waits for an approval beside a silent command, then detaches the command once it is answered",
     () =>

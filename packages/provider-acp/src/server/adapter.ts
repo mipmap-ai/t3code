@@ -11816,13 +11816,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           });
         });
 
-        const hasDetachableCommand = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
-          return (
-            canDetachOpenPromptCommands &&
-            (context.tools.values().some(isDetachableOpenPromptCommand) ||
-              (yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId)))
-          );
-        });
+        const hasDetachableCommand = (context: ActiveAcpTurn) =>
+          canDetachOpenPromptCommands && context.tools.values().some(isDetachableOpenPromptCommand);
 
         // agy can answer a steer in one reply, with no step boundary that releases it.
         const pendingPromptSteersSent = (context: ActiveAcpTurn) =>
@@ -11895,7 +11890,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (yield* promptInactivityPaused(context, ignoreDetachableCommand)) {
                   return "skipped" as const;
                 }
-                if (yield* hasDetachableCommand(context)) {
+                if (
+                  hasDetachableCommand(context) ||
+                  (canDetachOpenPromptCommands &&
+                    (yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId)))
+                ) {
                   context.unsettledReplyVerifyFiber = undefined;
                   yield* completeTurnDetachingCommands(context);
                   return "detached" as const;
@@ -12080,7 +12079,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 context.lastProgressAt = now;
                 return "rearm" as const;
               }
-              if (yield* hasDetachableCommand(context)) {
+              // Only this turn's commands explain its silence. With just an earlier turn's
+              // command running, the agent never answered, so the prompt still fails.
+              if (hasDetachableCommand(context)) {
                 // A message steered in during the silence gets its own full wait for a reply.
                 const waitingSince = pendingPromptSteersSent(context)
                   ? (context.promptSentAt ?? 0)
