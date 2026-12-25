@@ -349,6 +349,8 @@ export function McpAppFrame(props: {
             own: own === null ? undefined : { connected: own.connection.phase === "connected" },
             linked: label !== undefined,
           });
+          // The thread opens in the page or panel that a full-screen app covers.
+          if (open !== "unavailable") setDisplayMode("inline");
           if (open === "linked" && label !== undefined) {
             openLinkedThreadRead({
               panelRef: { environmentId, threadId: conversationThreadId },
