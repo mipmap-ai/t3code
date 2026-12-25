@@ -151,6 +151,7 @@ import {
 } from "../scheduledTasks/UltraBots.ts";
 import { botChatMcpSendRejection } from "../bots/BotConversation.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { isRunsOnRefusalMessage } from "../scheduledTasks/UltraScheduledTaskPlacement.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   clientModeCeiling,
@@ -335,7 +336,8 @@ function mapScheduledTaskError(
     msg.includes("Bot is paused.") ||
     msg.includes("Cannot change a trigger's Bot.") ||
     msg.includes("Task does not belong to that Bot.") ||
-    msg.toLowerCase().includes("already exists")
+    msg.toLowerCase().includes("already exists") ||
+    isRunsOnRefusalMessage(msg)
   ) {
     return failure("invalid_request", `${prefix}: ${msg}`);
   }
@@ -418,6 +420,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
     // A fresh-session or new-thread task always queues; the stored mode returns with `continue`.
     sendMode: scheduledTaskEffectiveSendMode(task),
+    ...(task.runsOn === undefined ? {} : { runsOn: task.runsOn }),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus:
@@ -425,6 +428,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
         ? "running"
         : task.lastRunStatus,
     ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
+    ...(task.lastRunElsewhere === undefined ? {} : { lastRunElsewhere: task.lastRunElsewhere }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -2909,7 +2913,9 @@ const make = Effect.gen(function* () {
       const project = yield* requireProject(projectId);
       const bindToCurrentThread =
         input.bindToCurrentThread ??
-        (parent !== undefined && parent.thread.projectId === projectId);
+        (input.runsOn === "auto"
+          ? false
+          : parent !== undefined && parent.thread.projectId === projectId);
       if (bindToCurrentThread && (parent === undefined || parent.thread.projectId !== projectId)) {
         return yield* failure(
           "invalid_request",
@@ -2963,6 +2969,7 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+        ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }),
         createdBy: "agent",
         creationSource: "mcp",
         ...(commandId === undefined ? {} : { commandId }),
@@ -3118,6 +3125,7 @@ const make = Effect.gen(function* () {
           workspaceStrategy,
           // Omitted keeps the stored mode, which may be one only Settings offers.
           ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+          ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }),
           modelSelection: existing.modelSelection,
           runtimeMode: existing.runtimeMode,
           interactionMode: existing.interactionMode,

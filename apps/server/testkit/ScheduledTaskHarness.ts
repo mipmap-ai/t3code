@@ -12,6 +12,7 @@ import * as TextGenerationOperations from "@t3tools/provider-core/server/textGen
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as DateTime from "effect/DateTime";
+import type * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -47,6 +48,7 @@ import * as T3ProjectFileLoader from "../src/project/T3ProjectFileLoader.ts";
 import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
 import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../src/scheduledTasks/ScheduledTaskService.ts";
+import type * as UltraScheduledTaskPlacement from "../src/scheduledTasks/UltraScheduledTaskPlacement.ts";
 import * as Scheduler from "../src/scheduling/Scheduler.ts";
 import * as SecretRequests from "../src/secrets/SecretRequests.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
@@ -90,6 +92,11 @@ export interface ScheduledTaskDepsOptions {
   readonly decorateManagedFolders?: (
     real: ManagedProjectFolders.ManagedProjectFolders["Service"],
   ) => ManagedProjectFolders.ManagedProjectFolders["Service"];
+  readonly remotePlacementLayer?: Layer.Layer<
+    UltraScheduledTaskPlacement.UltraScheduledTaskPlacement,
+    never,
+    SqlClient.SqlClient | ManagedPolicy.ManagedPolicy | Digest.Digest
+  >;
 }
 
 /**
@@ -460,5 +467,11 @@ export function makeStubLaunchResult(
 }
 
 export function makeScheduledTaskServiceLayer(options: ScheduledTaskDepsOptions = {}) {
-  return ScheduledTaskService.layer.pipe(Layer.provideMerge(makeScheduledTaskDepsLayer(options)));
+  const deps = makeScheduledTaskDepsLayer(options);
+  return options.remotePlacementLayer === undefined
+    ? ScheduledTaskService.layer.pipe(Layer.provideMerge(deps))
+    : ScheduledTaskService.layer.pipe(
+        Layer.provide(options.remotePlacementLayer),
+        Layer.provideMerge(deps),
+      );
 }

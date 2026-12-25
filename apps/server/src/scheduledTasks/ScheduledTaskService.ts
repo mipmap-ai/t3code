@@ -122,6 +122,7 @@ import * as UltraBotCloudWebhook from "./UltraBotCloudWebhook.ts";
 import * as UltraBotCommands from "./UltraBotCommands.ts";
 import * as UltraBotEventRuns from "./UltraBotEventRuns.ts";
 import * as UltraBotTriggerWrites from "./UltraBotTriggerWrites.ts";
+import * as UltraScheduledTaskPlacement from "./UltraScheduledTaskPlacement.ts";
 import { appendEventDetailsToPrompt, type UltraBotEventDispatch } from "./UltraEventTriggers.ts";
 
 export const WEBHOOK_ROUTE_PREFIX = "/api/hooks";
@@ -281,6 +282,7 @@ interface ScheduledTaskRow {
   readonly thread_id: string | null;
   readonly thread_mode: string;
   readonly send_mode: string;
+  readonly runs_on: string;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
   readonly runtime_mode: string;
@@ -303,6 +305,10 @@ interface ScheduledTaskRow {
   readonly webhook_secret: string | null;
   /** Selected by list and lookup reads only. */
   readonly revision?: number | null;
+  readonly last_run_elsewhere_env_id?: string | null;
+  readonly last_run_elsewhere_label?: string | null;
+  readonly last_run_elsewhere_thread_id?: string | null;
+  readonly remote_pending_outcome?: number | null;
 }
 
 interface WebhookDeliveryRow {
@@ -551,6 +557,7 @@ const decodeRow = Effect.fnUntraced(
       threadId: row.thread_id,
       threadMode: row.thread_mode,
       sendMode: row.send_mode,
+      runsOn: row.runs_on,
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
@@ -564,7 +571,18 @@ const decodeRow = Effect.fnUntraced(
       lastRunStatus: row.last_run_status,
       lastRunError: row.last_run_error,
       ...(row.last_run_queued === 1 ? { lastRunQueued: true } : {}),
-      ...(row.pending_outcome_message_id === null ? {} : { lastRunInProgress: true }),
+      ...(row.pending_outcome_message_id === null && row.remote_pending_outcome !== 1
+        ? {}
+        : { lastRunInProgress: true }),
+      ...(row.last_run_elsewhere_env_id != null && row.last_run_elsewhere_label != null
+        ? {
+            lastRunElsewhere: {
+              environmentId: row.last_run_elsewhere_env_id,
+              label: row.last_run_elsewhere_label,
+              threadId: row.last_run_elsewhere_thread_id ?? null,
+            },
+          }
+        : {}),
       runCount: row.run_count,
       ...(row.gate_script === null ? {} : { gateScript: row.gate_script }),
       ...(webhook === undefined ? {} : { webhook }),
@@ -663,6 +681,9 @@ export const layer = Layer.effect(
     const cloudOrigin = cloud?.origin ?? null;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const remotePlacement = yield* Effect.serviceOption(
+      UltraScheduledTaskPlacement.UltraScheduledTaskPlacement,
+    );
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
@@ -720,15 +741,16 @@ export const layer = Layer.effect(
     const selectAllRows = () =>
       sql<ScheduledTaskRow>`
       SELECT
-        task_id,
+        scheduled_tasks.task_id,
         title,
         prompt,
         enabled,
         schedule_json,
         project_id,
-        thread_id,
+        scheduled_tasks.thread_id,
         thread_mode,
         send_mode,
+        runs_on,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -748,11 +770,17 @@ export const layer = Layer.effect(
         (SELECT revision FROM scheduled_task_revisions r WHERE r.task_id = scheduled_tasks.task_id) AS revision,
         gate_script,
         webhook_token,
-        webhook_secret
+        webhook_secret,
+        lr.environment_id AS last_run_elsewhere_env_id,
+        lr.label AS last_run_elsewhere_label,
+        lr.thread_id AS last_run_elsewhere_thread_id,
+        lr.pending_outcome AS remote_pending_outcome
       FROM scheduled_tasks
+      LEFT JOIN ultra_scheduled_task_last_remote lr
+        ON lr.task_id = scheduled_tasks.task_id AND lr.started_at = scheduled_tasks.last_run_at
       -- Not updated_at: toggles, runs and edits rewrite it, and clients render
       -- this order as-is, so rows would move under the pointer.
-      ORDER BY created_at DESC, task_id ASC
+      ORDER BY scheduled_tasks.created_at DESC, scheduled_tasks.task_id ASC
     `.pipe(NodeSqliteClient.readOnly);
 
     const listRows = Effect.fn("ScheduledTaskService.listRows")(function* () {
@@ -769,15 +797,16 @@ export const layer = Layer.effect(
     const getRows = (id: ScheduledTaskId) =>
       sql<ScheduledTaskRow>`
       SELECT
-        task_id,
+        scheduled_tasks.task_id,
         title,
         prompt,
         enabled,
         schedule_json,
         project_id,
-        thread_id,
+        scheduled_tasks.thread_id,
         thread_mode,
         send_mode,
+        runs_on,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -797,9 +826,15 @@ export const layer = Layer.effect(
         (SELECT revision FROM scheduled_task_revisions r WHERE r.task_id = scheduled_tasks.task_id) AS revision,
         gate_script,
         webhook_token,
-        webhook_secret
+        webhook_secret,
+        lr.environment_id AS last_run_elsewhere_env_id,
+        lr.label AS last_run_elsewhere_label,
+        lr.thread_id AS last_run_elsewhere_thread_id,
+        lr.pending_outcome AS remote_pending_outcome
       FROM scheduled_tasks
-      WHERE task_id = ${id}
+      LEFT JOIN ultra_scheduled_task_last_remote lr
+        ON lr.task_id = scheduled_tasks.task_id AND lr.started_at = scheduled_tasks.last_run_at
+      WHERE scheduled_tasks.task_id = ${id}
     `.pipe(NodeSqliteClient.readOnly);
 
     // `readOnly` stays on the writer inside a write transaction, so this sees uncommitted writes.
@@ -892,6 +927,7 @@ export const layer = Layer.effect(
           thread_id,
           thread_mode,
           send_mode,
+          runs_on,
           workspace_strategy_json,
           model_selection_json,
           runtime_mode,
@@ -920,6 +956,7 @@ export const layer = Layer.effect(
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
           ${task.sendMode},
+          ${task.runsOn ?? "here"},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
@@ -955,6 +992,7 @@ export const layer = Layer.effect(
           END,
           thread_mode = excluded.thread_mode,
           send_mode = COALESCE(${sendMode ?? null}, scheduled_tasks.send_mode),
+          runs_on = excluded.runs_on,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
@@ -1777,42 +1815,79 @@ export const layer = Layer.effect(
               }),
             );
 
+        const launchHere = (workspaceStrategy: ScheduledTask["workspaceStrategy"]) =>
+          threadLaunch
+            .launch({
+              commandId,
+              projectId: active.projectId,
+              title: active.title,
+              titleRenamed: true,
+              modelSelection: active.modelSelection,
+              runtimeMode: active.runtimeMode,
+              interactionMode: active.interactionMode,
+              workspaceStrategy,
+              initialMessage: {
+                messageId,
+                scheduledTaskId: active.id,
+                text: prompt,
+                attachments: [],
+              },
+              createdBy: active.createdBy,
+              creationSource: active.creationSource,
+            })
+            .pipe(
+              Effect.map((launched) => launched.threadId),
+              Effect.tap((threadId) =>
+                threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+              ),
+              Effect.map((threadId) => ({
+                threadId,
+                queued: false,
+                remote: undefined as UltraScheduledTaskPlacement.RemoteLaunchResult | undefined,
+              })),
+            );
+
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
         const result = active.botId
           ? yield* Effect.exit(
               // The outcome watch marks the run queued when the Bot's thread is busy.
-              bots
-                .wake(active.botId, commandId, messageId, prompt, active)
-                .pipe(Effect.map((threadId) => ({ threadId, queued: false }))),
+              bots.wake(active.botId, commandId, messageId, prompt, active).pipe(
+                Effect.map((threadId) => ({
+                  threadId,
+                  queued: false,
+                  remote: undefined as UltraScheduledTaskPlacement.RemoteLaunchResult | undefined,
+                })),
+              ),
             )
           : boundThreadId === null
             ? yield* Effect.exit(
                 resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
                   Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
+                    Option.isSome(remotePlacement) && active.runsOn === "auto"
+                      ? remotePlacement.value
+                          .launch({
+                            task: active,
+                            workspaceStrategy,
+                            fireKey,
+                            commandId,
+                            startedAtIso,
+                            prompt,
+                          })
+                          .pipe(
+                            Effect.flatMap((remote) =>
+                              remote !== undefined
+                                ? Effect.succeed({
+                                    threadId: remote.threadId,
+                                    queued: false,
+                                    remote: remote as
+                                      | UltraScheduledTaskPlacement.RemoteLaunchResult
+                                      | undefined,
+                                  })
+                                : launchHere(workspaceStrategy),
+                            ),
+                          )
+                      : launchHere(workspaceStrategy),
                   ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                  ),
-                  Effect.map((threadId) => ({ threadId, queued: false })),
                 ),
               )
             : yield* Effect.exit(
@@ -1822,6 +1897,7 @@ export const layer = Layer.effect(
                   Effect.map((sent) => ({
                     threadId: boundThreadId,
                     queued: sent.delivery === "queued",
+                    remote: undefined as UltraScheduledTaskPlacement.RemoteLaunchResult | undefined,
                   })),
                 ),
               );
@@ -1832,6 +1908,7 @@ export const layer = Layer.effect(
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value.threadId : null;
+        const remote = runSucceeded ? result.value.remote : undefined;
         const lastRunQueued = runSucceeded && result.value.queued;
         const moved = result._tag === "Failure" && threadMovedAway(result.cause);
         // One transaction, so an edit cannot land between reading the schedule and
@@ -1877,7 +1954,16 @@ export const layer = Layer.effect(
             lastRunStatus,
             lastRunError,
             lastRunQueued,
-            lastRunInProgress: threadId !== null,
+            lastRunInProgress: remote !== undefined ? remote.runId !== null : threadId !== null,
+            ...(remote === undefined
+              ? {}
+              : {
+                  lastRunElsewhere: {
+                    environmentId: remote.environmentId,
+                    label: remote.label,
+                    threadId: remote.threadId,
+                  },
+                }),
             runCount: scheduleSource.runCount + 1,
           };
           if (current === null) return { recorded: completed, written: false };
@@ -1893,7 +1979,8 @@ export const layer = Layer.effect(
             queued: lastRunQueued,
             startedAtIso,
             disable: movedOff,
-            pendingOutcome: threadId === null ? null : { threadId, messageId },
+            pendingOutcome:
+              threadId === null || remote !== undefined ? null : { threadId, messageId },
           });
           let written = false;
           if (webhook === undefined) written = yield* completion;
@@ -1907,6 +1994,14 @@ export const layer = Layer.effect(
                 WHERE delivery_id = ${webhook.deliveryId} AND state NOT IN ('completed', 'failed') RETURNING delivery_id`;
               if (counted.length > 0) written = yield* completion;
             }
+          }
+          if (written && remote !== undefined && Option.isSome(remotePlacement)) {
+            yield* remotePlacement.value.recordConfirmedInTx({
+              taskId: task.id,
+              startedAtIso,
+              fireKey,
+              remote,
+            });
           }
           // A row recreated mid-run is not this run's, so report what is stored.
           return { recorded: written ? completed : current, written };
@@ -1926,7 +2021,26 @@ export const layer = Layer.effect(
             ),
           );
         if (written) yield* notifyChanged;
-        if (written && threadId !== null) {
+        if (
+          written &&
+          remote !== undefined &&
+          remote.runId !== null &&
+          Option.isSome(remotePlacement)
+        ) {
+          yield* remotePlacement.value.watchOutcome(
+            { notifyChanged, outcomeWatches },
+            {
+              taskId: active.id,
+              startedAtIso,
+              environmentId: remote.environmentId,
+              label: remote.label,
+              threadId: remote.threadId,
+              runId: remote.runId,
+              runtimeMode: active.runtimeMode,
+              interactionMode: active.interactionMode,
+            },
+          );
+        } else if (written && threadId !== null && remote === undefined) {
           yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);
         }
         // The stored row can belong to a replacement, so report this dispatch separately.
@@ -2151,14 +2265,29 @@ export const layer = Layer.effect(
                   Effect.map((rows) => rows.map((row) => row.command_id)),
                   Effect.orElseSucceed(() => false as const),
                 ));
-              const retry = Option.isSome(retryAt) && accepted !== false && accepted.length === 0;
+              const interruptedRemote = Option.isSome(startedAt)
+                ? yield* UltraScheduledTaskPlacement.findInterruptedRemoteRun(
+                    task.id,
+                    iso(startedAt.value),
+                  )
+                : undefined;
+              const retry =
+                interruptedRemote === undefined &&
+                Option.isSome(retryAt) &&
+                accepted !== false &&
+                accepted.length === 0;
               // A dispatched scheduled run keeps the cadence of its slot, as when it finishes.
               const keepCadence =
-                accepted !== false && accepted.some((id) => id.endsWith(":scheduled"));
+                (accepted !== false && accepted.some((id) => id.endsWith(":scheduled"))) ||
+                (interruptedRemote?.fire_key.endsWith(":scheduled") ?? false);
+              const interruptedError =
+                interruptedRemote === undefined
+                  ? "Run was interrupted by a server restart."
+                  : `Run was interrupted by a server restart; "${interruptedRemote.label}" may have started the thread.`;
               yield* sql`
                 UPDATE scheduled_tasks
                 SET last_run_status = 'failed',
-                    last_run_error = 'Run was interrupted by a server restart.',
+                    last_run_error = ${interruptedError},
                     next_run_at = ${retry ? iso(retryAt.value) : keepCadence ? nextRunAfterRun(task, now, task.nextRunAt) : next},
                     updated_at = ${iso(now)},
                     run_count = run_count + CASE WHEN ${retry ? 1 : 0} = 1 THEN 0 WHEN EXISTS (
@@ -2224,6 +2353,9 @@ export const layer = Layer.effect(
         Effect.logWarning("Could not resume scheduled run outcome watches", { cause }),
       ),
     );
+    if (Option.isSome(remotePlacement)) {
+      yield* remotePlacement.value.resumeWatches({ notifyChanged, outcomeWatches });
+    }
 
     // One source so the sweep never reads a timed-out run as interrupted before expiry marks it.
     yield* scheduler.register(
@@ -2309,6 +2441,7 @@ export const layer = Layer.effect(
       webhookPolicyBlock,
       requireDestinationThread,
       resolveWorkspaceStrategy,
+      isNonGitProject: threadLaunch.isNonGitProject,
       newWebhookToken,
       findWebhookCredentials,
       saveTask,

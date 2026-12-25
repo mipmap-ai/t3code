@@ -36,6 +36,7 @@ import {
   webhookFilters,
 } from "./ScheduledTaskService.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
+import * as UltraScheduledTaskPlacement from "./UltraScheduledTaskPlacement.ts";
 import {
   botGrantDenial,
   canManageTrigger,
@@ -94,6 +95,7 @@ interface UpsertHost extends TriggerWriteHost {
     projectId: ProjectId,
     strategy: ScheduledTask["workspaceStrategy"],
   ) => Effect.Effect<ScheduledTask["workspaceStrategy"]>;
+  readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
   readonly newWebhookToken: Effect.Effect<string, ScheduledTaskError>;
   readonly findWebhookCredentials: (
     id: ScheduledTaskId,
@@ -132,6 +134,7 @@ export const makeUpsert = Effect.fnUntraced(function* (host: UpsertHost) {
     webhookPolicyBlock,
     requireDestinationThread,
     resolveWorkspaceStrategy,
+    isNonGitProject,
     newWebhookToken,
     findWebhookCredentials,
     readWebhookOrigin,
@@ -271,6 +274,24 @@ export const makeUpsert = Effect.fnUntraced(function* (host: UpsertHost) {
       const resolvedWorkspaceStrategy = preBot
         ? ({ type: "root" } as const)
         : yield* resolveWorkspaceStrategy(preProjectId, input.workspaceStrategy);
+      const preNonGitProject =
+        !preBot && resolvedWorkspaceStrategy.type === "worktree"
+          ? yield* isNonGitProject(preProjectId)
+          : false;
+      const preGateScript = input.gateScript === undefined ? preTask?.gateScript : input.gateScript;
+      const preRunsOn = UltraScheduledTaskPlacement.resolveScheduledTaskRunsOn({
+        requested: input.runsOn,
+        stored: preTask?.runsOn,
+        botId: preBotId,
+        threadId: preThreadId,
+        threadMode: preThreadMode,
+        gateScript: preGateScript,
+        workspaceStrategy: resolvedWorkspaceStrategy,
+        isNonGitProject: preNonGitProject,
+      });
+      if (preRunsOn._tag === "refused") {
+        return yield* taskError(preRunsOn.message, { taskId: id });
+      }
 
       const generatedWebhookToken =
         preScheduleType === "webhook" || input.schedule.type === "webhook"
@@ -550,6 +571,19 @@ export const makeUpsert = Effect.fnUntraced(function* (host: UpsertHost) {
               effectiveInput.gateScript === undefined
                 ? latestTask?.gateScript
                 : effectiveInput.gateScript;
+            const resolvedRunsOn = UltraScheduledTaskPlacement.resolveScheduledTaskRunsOn({
+              requested: effectiveInput.runsOn,
+              stored: latestTask?.runsOn,
+              botId,
+              threadId,
+              threadMode,
+              gateScript,
+              workspaceStrategy: bot ? { type: "root" } : resolvedWorkspaceStrategy,
+              isNonGitProject: bot ? false : preNonGitProject,
+            });
+            if (resolvedRunsOn._tag === "refused") {
+              return yield* taskError(resolvedRunsOn.message, { taskId: id });
+            }
             const creator = latestTask ? latestTask.creatorBotId : creatorBotId;
             const task: ScheduledTask = {
               id,
@@ -564,6 +598,7 @@ export const makeUpsert = Effect.fnUntraced(function* (host: UpsertHost) {
               threadMode,
               // Omitted keeps the stored mode, so clients and tools that predate it keep it on re-save.
               sendMode: effectiveInput.sendMode ?? latestTask?.sendMode ?? "queue",
+              runsOn: resolvedRunsOn.runsOn,
               workspaceStrategy: bot ? { type: "root" } : resolvedWorkspaceStrategy,
               modelSelection: effectiveInput.modelSelection,
               runtimeMode: effectiveInput.runtimeMode,
@@ -580,6 +615,9 @@ export const makeUpsert = Effect.fnUntraced(function* (host: UpsertHost) {
               lastRunError: latestTask?.lastRunError ?? null,
               ...(latestTask?.lastRunQueued === true ? { lastRunQueued: true } : {}),
               ...(latestTask?.lastRunInProgress === true ? { lastRunInProgress: true } : {}),
+              ...(latestTask?.lastRunElsewhere === undefined
+                ? {}
+                : { lastRunElsewhere: latestTask.lastRunElsewhere }),
               runCount: latestTask?.runCount ?? 0,
               ...(gateScript == null ? {} : { gateScript }),
             };
