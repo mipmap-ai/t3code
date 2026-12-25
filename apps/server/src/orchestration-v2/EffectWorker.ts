@@ -187,6 +187,7 @@ export const layerExecutor: Layer.Layer<
         ancestors,
         background: !forUser || message?.scheduledTaskId !== undefined,
         since: DateTime.toEpochMillis(run.requestedAt),
+        queuedAt: yield* Clock.currentTimeMillis,
       });
       let notified = run.waitingForCapacity === true;
       while (true) {

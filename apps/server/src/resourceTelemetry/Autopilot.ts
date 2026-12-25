@@ -104,7 +104,10 @@ export interface Work {
   /** The threads this delegate works for, nearest first. */
   ancestors: ReadonlyArray<ThreadId>;
   background: boolean;
+  /** When it was asked for. */
   since: number;
+  /** When it got here. A follow-up first waits for its own thread's turn to end. */
+  queuedAt: number;
 }
 
 const isChild = (work: Work) => work.ancestors.length > 0;
@@ -117,7 +120,8 @@ const related = (a: Work, b: Work) =>
 
 /**
  * A turn goes on long after its install or build ended, and nothing reports that end. After this
- * long the run counts as ordinary work. Measured pressure still covers a build that takes longer.
+ * long the run counts as ordinary work, and measured pressure covers a build that takes longer.
+ * A user's job that waited this long counts the same: each slot taken when it got here has lapsed.
  */
 const JOB_MS = 10 * 60_000;
 
@@ -130,15 +134,12 @@ const JOB_MS = 10 * 60_000;
 const severePauseMs = (work: Work, peers: number) =>
   peers === 0 && !isBot(work) ? 15_000 : 60_000 * Math.max(1, peers);
 
-/** A user's chat, or a child whose parent waits for it. */
-const isAwaited = (work: Work) => isChild(work) || (work.kind === "general" && !work.background);
-
 interface Entry extends Work {
   /** Orders arrivals and starts, to tell whether a run started while another was waiting. */
   readonly turn: number;
   /** Unfinished delegates its parent had asked for before this one. */
   readonly ahead: number;
-  /** Started past the limits for elevated pressure. */
+  /** Started past the limits, at the pace of severe pressure. */
   readonly extra: boolean;
 }
 
@@ -163,7 +164,7 @@ export class Autopilot {
   private recoveringUntil = -Infinity;
   private lastDiskStart = -Infinity;
   private lastStart = -Infinity;
-  /** Not `lastStart`: starts within the elevated limits must not keep pushing back a waiting chat. */
+  /** Not `lastStart`: chats and bots within the limits must not keep pushing back a run that waits. */
   private lastExtra = -Infinity;
   private lastPressure = -Infinity;
   private lastSample = -Infinity;
@@ -308,9 +309,11 @@ export class Autopilot {
       if (recovering && now - this.lastStart < 5000) return false;
       const estimate = (job: Work) => this.memoryGiB.get(job.kind) ?? initialMemoryGiB[job.kind];
       const available = (this.baseline?.availableMemoryBytes ?? Infinity) / GiB;
+      const lapse = (job: Entry, from: number): Entry =>
+        now - from < JOB_MS ? job : { ...job, kind: "general" };
       const running = Array.from(this.running.values())
         .filter((r) => !this.waiting.has(r.id))
-        .map((r): Entry => (now - r.startedAt < JOB_MS ? r : { ...r, kind: "general" }));
+        .map((r) => lapse(r, r.startedAt));
       const cost = (item: Work) => Math.round(this.history.get(item.kind) ?? 1);
       let pendingParents: Set<ThreadId | undefined> | undefined;
       while (this.childStarts.length && this.childStarts[0]! <= now - 5000)
@@ -332,14 +335,15 @@ export class Autopilot {
         severe || recovering
           ? item.since + item.ahead * 300_000 + (item.background ? 86_400_000 : 0)
           : item.since + (item.background ? 30_000 : 0);
-      const elevated = this.constrained && !this.critical;
-      const eligibility = (item: Entry, severe: boolean) => {
+      const eligibility = (entry: Entry, severe: boolean) => {
+        // Only where starts are spaced out, or all overdue jobs would start at once.
+        const item = severe && !entry.background ? lapse(entry, entry.queuedAt) : entry;
         if (isChild(item) && this.childStarts.length >= 2) return false;
-        // Under elevated pressure a run can start ahead of one that waits: past the limits, or
+        // Below severe pressure a run can start ahead of one that waits: past the limits, or
         // within them because it needs less. It takes no slot from the run it passed and adds
         // nothing to its pause. Only the checks between two heavy jobs still count it.
         const passed = (peer: Entry) =>
-          elevated &&
+          !this.critical &&
           (severe || peer.extra) &&
           peer.turn > item.turn &&
           priority(peer, severe) > priority(item, severe);
@@ -365,14 +369,6 @@ export class Autopilot {
         const last = this.critical ? this.lastStart : this.lastExtra;
         const due =
           !severe || now - Math.max(item.since, last) >= severePauseMs(item, peers.length);
-        // Later chats may pass on a calm or severe host, but cannot extend an older job's wait forever.
-        if (
-          (!this.constrained || severe) &&
-          item.kind !== "general" &&
-          now - item.since >= 30_000 &&
-          peers.every((peer) => peer.kind === "general" && peer.since > item.since)
-        )
-          return due ? "ready" : "drain";
         // Draining must also work when peers occupy every slot on a small host. Severe pressure
         // already spaces chats out, so there they do not also wait for a job that does not fit.
         if (peers.length && item.kind !== "general" && estimate(item) > available)
@@ -413,7 +409,7 @@ export class Autopilot {
         let draining = false;
         for (const item of this.pending.values()) {
           // Work that must stay within the limits has no place in the line of those going past them.
-          if (severe !== this.critical && !isAwaited(item)) continue;
+          if (severe !== this.critical && isBot(item)) continue;
           if (related(item, work)) continue;
           const rank = priority(item, severe);
           if (rank >= best || rank > rankOfWork) continue;
@@ -426,11 +422,12 @@ export class Autopilot {
         }
         return first === work || (draining && canPassDrain);
       };
-      // The limits for elevated pressure can stay full for hours. A run that someone waits for then
-      // goes at the pace and in the order of severe pressure: the milder state must not hold it longer.
+      // The limits can stay full for hours. A run that someone waits for then goes at the pace and in
+      // the order of severe pressure: a calmer host must not hold it longer.
       extra = !goesNext(this.critical);
-      if (extra && !(elevated && isAwaited(work) && goesNext(true))) return false;
-      if (extra || this.critical) this.lastExtra = now;
+      if (extra && (isBot(work) || !goesNext(true))) return false;
+      // An overdue job must not start right beside one that is within the limits.
+      if (extra || this.critical || work.kind !== "general") this.lastExtra = now;
       if (isChild(work)) this.childStarts.push(now);
       if (writesHeavily(work.kind)) this.lastDiskStart = now;
     }
