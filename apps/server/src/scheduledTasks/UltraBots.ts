@@ -220,9 +220,6 @@ export interface BotCallerGrant {
   readonly preserveEnabled?: boolean;
 }
 
-/** Compatibility alias matching `/tmp/ultra-bot-cloud-lock.md`. */
-export type BotRunGrant = BotCallerGrant;
-
 export type BotSavePatchField = Exclude<
   keyof UltraBot,
   "id" | "avatar" | "avatarDraft" | "previousAvatar"
@@ -1592,3 +1589,5 @@ export const makeBots = Effect.gen(function* () {
     sweepTelemetry: telemetry.sweepTerminalRuns,
   };
 });
+
+export type UltraBotStore = Effect.Success<typeof makeBots>;
