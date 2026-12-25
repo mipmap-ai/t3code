@@ -81,6 +81,7 @@ import * as Effect from "effect/Effect";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import * as Fiber from "effect/Fiber";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { isUnsignedWebhookTrigger } from "@t3tools/shared/botReadiness";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Exit from "effect/Exit";
@@ -2893,6 +2894,23 @@ export const layer = Layer.effect(
                 webhook = { token, secret, secretChanged };
               } else {
                 webhook = { token: null, secret: null, secretChanged: true };
+              }
+
+              // An unsigned webhook saved before this rule can still be edited while it is off.
+              const pausesUnsignedWebhook =
+                !effectiveInput.enabled &&
+                latestTask !== null &&
+                isUnsignedWebhookTrigger(latestTask);
+              if (
+                bot?.runtimeMode === "full-access" &&
+                schedule.type === "webhook" &&
+                webhook.secret === null &&
+                !pausesUnsignedWebhook
+              ) {
+                return yield* taskError(
+                  "A Bot with full access needs a signed webhook. Set schedule.signature with a secretRef from request_secret, or lower the Bot's runtimeMode.",
+                  { taskId: id },
+                );
               }
 
               if (bot?.cloudMode !== undefined && (effectiveInput.enabled || latestTask === null)) {

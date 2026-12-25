@@ -32,6 +32,7 @@ import {
   type ScheduledTaskSchedule,
   type UltraBot,
 } from "@t3tools/contracts";
+import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 
 import type { BotsHost } from "./botsFleet.logic";
 
@@ -268,7 +269,7 @@ function createdBotFor(
     interactionMode: "default",
     threadMode: "new_thread",
     scheduling: "disabled",
-    limitMinutes: null,
+    limitMinutes: DEFAULT_BOT_LIMIT_MINUTES,
     ...(draft.cloudMode === "local" ? {} : { cloudMode: draft.cloudMode }),
   };
 }

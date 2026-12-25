@@ -663,7 +663,7 @@ describe("BotsSettings", () => {
             description: "",
             name: "Fixture",
             modelSelection: selection,
-            limitMinutes: null,
+            limitMinutes: 15,
             scheduling: "disabled",
             runtimeMode: "approval-required",
           }),

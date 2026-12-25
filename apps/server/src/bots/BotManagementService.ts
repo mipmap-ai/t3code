@@ -28,6 +28,7 @@ import {
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { DEFAULT_BOT_LIMIT_MINUTES, evaluateBotReadiness } from "@t3tools/shared/botReadiness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -1073,6 +1074,7 @@ const make = Effect.gen(function* () {
       autoSettle: botAutoSettle(bot),
       scheduling: bot.scheduling,
       limitMinutes: bot.limitMinutes,
+      readinessWarnings: evaluateBotReadiness(bot, botTriggers),
       canManage: canManageBot(provenance, bot, botTriggers),
     };
   });
@@ -1860,7 +1862,8 @@ const make = Effect.gen(function* () {
               threadMode: input.threadMode ?? "new_thread",
               ...(input.autoSettle === undefined ? {} : { autoSettle: input.autoSettle }),
               scheduling,
-              limitMinutes: input.limitMinutes ?? null,
+              limitMinutes:
+                input.limitMinutes === undefined ? DEFAULT_BOT_LIMIT_MINUTES : input.limitMinutes,
               ...(normalizedSkills.length > 0 ? { skills: normalizedSkills } : {}),
               ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
               ...(input.notifications === undefined || input.notifications === null

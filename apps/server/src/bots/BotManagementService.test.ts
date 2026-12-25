@@ -529,6 +529,7 @@ it.effect(
       const prismBot = makeBot("bot-prism", "Prism", {
         description: "LEGACY_DO_NOT_EXPOSE_OR_SEARCH",
         instructions: "TOP_SECRET_WLED_INSTRUCTION",
+        runtimeMode: "approval-required",
       });
       const comfortBot = makeBot("bot-comfort", "Comfort", {
         enabled: false,
@@ -1564,7 +1565,22 @@ it.effect(
         }
       }
 
-      // Explicit signature: null removes HMAC verification.
+      // Explicit signature: null removes HMAC verification, but only below full access.
+      expect(
+        (yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+          action: "upsert_trigger",
+          botId: "bot-self-retry",
+          taskId: triggerId,
+          schedule: { type: "webhook", signature: null },
+        })).ok,
+      ).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+          action: "update",
+          botId: "bot-self-retry",
+          runtimeMode: "approval-required",
+        })).ok,
+      ).toBe(true);
       const clearHmac = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
         action: "upsert_trigger",
         botId: "bot-self-retry",
@@ -4324,6 +4340,126 @@ it.effect(
     );
   },
 );
+
+it.effect("gives a new Bot a 15-minute run limit unless its creator chooses one", () => {
+  const { fullLayer, callTool } = createHarness();
+  return Effect.gen(function* () {
+    const scope = makeThreadScope(USER_THREAD_ID);
+    for (const [name, limit, saved] of [
+      ["Omitted", {}, 15],
+      ["Chosen", { limitMinutes: 90 }, 90],
+      ["Unlimited", { limitMinutes: null }, null],
+    ] as const) {
+      const created = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "create",
+        name,
+        instructions: "Check the backups each night and report any that failed.",
+        ...limit,
+      });
+      if (!created.ok || created.value.botId === undefined) {
+        throw new Error(`Could not create ${name}`);
+      }
+      // An unrelated edit keeps the limit, including a deliberate null.
+      yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "update",
+        botId: created.value.botId,
+        name: `${name} renamed`,
+      });
+      const inspected = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "inspect",
+        botId: created.value.botId,
+      });
+      if (!inspected.ok) throw new Error(`Could not inspect ${name}`);
+      expect(inspected.value.bot?.name).toBe(`${name} renamed`);
+      expect(inspected.value.bot?.limitMinutes).toBe(saved);
+      expect(inspected.value.bot?.readinessWarnings?.map((warning) => warning.code)).toEqual(
+        saved === null ? ["unbounded_limit"] : [],
+      );
+    }
+  }).pipe(Effect.provide(fullLayer));
+});
+
+it.effect("keeps unsigned webhooks off full-access Bots", () => {
+  const { fullLayer, callTool } = createHarness();
+  return Effect.gen(function* () {
+    const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+    const sql = yield* SqlClient.SqlClient;
+    const scope = makeThreadScope(USER_THREAD_ID);
+    const manage = (args: Record<string, unknown>) =>
+      callTool<BotManageResult>(scope, "t3_bots_manage", args);
+    const signature = {
+      header: "X-Hub-Signature-256",
+      encoding: "hex",
+      prefix: "sha256=",
+      secret: "fixture-hmac-secret-value",
+    };
+    const expectRefusal = (result: { readonly ok: boolean }) => {
+      expect(result.ok).toBe(false);
+      const text = JSON.stringify(result);
+      expect(text).toContain("schedule.signature");
+      expect(text).toContain("request_secret");
+    };
+    const upsert = (botId: string, schedule: Record<string, unknown>, extra = {}) =>
+      manage({ action: "upsert_trigger", botId, triggerTitle: "Hook", schedule, ...extra });
+
+    for (const [id, runtimeMode] of [
+      ["bot-full", "full-access"],
+      ["bot-ask", "approval-required"],
+    ] as const) {
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot(id, id, {
+          runtimeMode,
+          instructions: "Triage each incoming event and summarize what changed.",
+          limitMinutes: 15,
+        }),
+      });
+    }
+
+    expectRefusal(yield* upsert("bot-full", { type: "webhook" }));
+    expectRefusal(yield* upsert("bot-full", { type: "webhook" }, { enabled: false }));
+    expect((yield* schedules.list()).tasks).toHaveLength(0);
+    const signed = yield* upsert("bot-full", { type: "webhook", signature });
+    expect(signed.ok && signed.value.trigger?.hasWebhookSecret).toBe(true);
+
+    const unsigned = yield* upsert("bot-ask", { type: "webhook" });
+    if (!unsigned.ok || !unsigned.value.trigger) throw new Error("Unsigned webhook was refused");
+    const taskId = unsigned.value.trigger.taskId;
+    const inspected = yield* manage({ action: "inspect", botId: "bot-ask" });
+    expect(
+      inspected.ok && inspected.value.bot?.readinessWarnings?.map((warning) => warning.code),
+    ).toEqual(["unsigned_webhook"]);
+    const upgrade = { action: "update", botId: "bot-ask", runtimeMode: "full-access" };
+    expectRefusal(yield* manage(upgrade));
+    expect((yield* schedules.list()).bots?.find((bot) => bot.id === "bot-ask")?.runtimeMode).toBe(
+      "approval-required",
+    );
+
+    // A Bot that had both before this rule can still be edited and its trigger turned off.
+    yield* sql`UPDATE ultra_bots SET definition=json_set(definition,'$.runtimeMode','full-access') WHERE id='bot-ask'`;
+    expect((yield* manage({ action: "update", botId: "bot-ask", name: "Renamed" })).ok).toBe(true);
+    expectRefusal(
+      yield* manage({
+        action: "upsert_trigger",
+        botId: "bot-ask",
+        taskId,
+        triggerTitle: "Still on",
+      }),
+    );
+    const paused = yield* manage({
+      action: "upsert_trigger",
+      botId: "bot-ask",
+      taskId,
+      enabled: false,
+    });
+    expect(paused.ok && paused.value.trigger?.enabled).toBe(false);
+
+    yield* sql`UPDATE ultra_bots SET definition=json_set(definition,'$.runtimeMode','approval-required') WHERE id='bot-ask'`;
+    expect((yield* upsert("bot-ask", { type: "webhook", signature }, { taskId })).ok).toBe(true);
+    expect((yield* manage(upgrade)).ok).toBe(true);
+  }).pipe(Effect.provide(fullLayer));
+});
 
 it.effect("requires an explicit project for threadless creation when the host has several", () => {
   const { fullLayer, callTool } = createHarness({ extraProject: true });

@@ -399,6 +399,21 @@ describe("botTriggerDraft", () => {
     expect(firstTitle).not.toContain("secret-42");
   });
 
+  it("asks for a signature on a full-access Bot's webhook, but lets an old unsigned one be turned off", () => {
+    const options = { requiresSignature: true };
+    const unsigned = createEmptyBotTriggerDraft(() => "hook", { mode: "webhook", nowMs: 0 });
+    expect(validateBotTriggerDraft(unsigned)).toBeNull();
+    expect(validateBotTriggerDraft(unsigned, options)).toContain("need a signed webhook");
+    expect(validateBotTriggerDraft({ ...unsigned, enabled: false }, options)).not.toBeNull();
+    const saved = taskToBotTriggerDraft({
+      ...baseTask,
+      schedule: { type: "webhook", signature: null },
+      webhook: { path: "/api/hooks/task-1/tok", url: null, hasSecret: false },
+    });
+    expect(validateBotTriggerDraft(saved, options)).not.toBeNull();
+    expect(validateBotTriggerDraft({ ...saved, enabled: false }, options)).toBeNull();
+  });
+
   it("prevents a stale webhook trigger draft from silently removing HMAC enabled on another device", () => {
     const initialWebhookTask: ScheduledTask = {
       ...baseTask,

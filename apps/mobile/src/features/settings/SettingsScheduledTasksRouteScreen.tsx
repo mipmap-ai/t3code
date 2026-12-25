@@ -1247,6 +1247,7 @@ function TaskForm({
     const validationError = validateBotTriggerDraft(triggerToBuild, {
       offersOnce,
       webhookDenial,
+      requiresSignature: (ownerBot?.runtimeMode ?? draft.runtimeMode) === "full-access",
       nowMs: currentTimeMs(),
       resolve: m,
     });
@@ -1430,6 +1431,7 @@ function TaskForm({
         const validationError = validateBotTriggerDraft(triggerToBuild, {
           offersOnce,
           webhookDenial,
+          requiresSignature: clampedRuntime === "full-access",
           nowMs: saveNowMs,
           resolve: m,
         });

@@ -481,6 +481,8 @@ export function validateBotTriggerDraft(
   options?: {
     readonly offersOnce?: boolean | undefined;
     readonly webhookDenial?: string | undefined;
+    /** The Bot has full access, so its host refuses a webhook without a signature. */
+    readonly requiresSignature?: boolean | undefined;
     readonly nowMs?: number | undefined;
     readonly resolve?: M | undefined;
   },
@@ -575,6 +577,13 @@ export function validateBotTriggerDraft(
     ) {
       return resolve(msg("Enter the signature header and secret."));
     }
+  } else if (options?.requiresSignature) {
+    // Hosts still let a webhook saved before this rule be turned off.
+    const pausesUnsigned =
+      draft.persisted && draft.savedSignatureEnabled !== true && !draft.enabled;
+    if (!pausesUnsigned) {
+      return resolve(msg("Bots with full access need a signed webhook. Turn on the signature."));
+    }
   }
   return null;
 }
@@ -584,6 +593,8 @@ export function validateDirtyBotTriggerDrafts(
   options?: {
     readonly offersOnce?: boolean | undefined;
     readonly webhookDenial?: string | undefined;
+    /** The Bot has full access, so its host refuses a webhook without a signature. */
+    readonly requiresSignature?: boolean | undefined;
     readonly nowMs?: number | undefined;
     readonly resolve?: M | undefined;
   },
@@ -863,6 +874,8 @@ export function computeBotTriggerForecast(
     readonly timestampFormat?: TimestampFormat | undefined;
     readonly offersOnce?: boolean | undefined;
     readonly webhookDenial?: string | undefined;
+    /** The Bot has full access, so its host refuses a webhook without a signature. */
+    readonly requiresSignature?: boolean | undefined;
     readonly persistedNextRunAt?: string | null | undefined;
     readonly resolve?: M | undefined;
   },
@@ -874,6 +887,7 @@ export function computeBotTriggerForecast(
   const error = validateBotTriggerDraft(draft, {
     offersOnce: options.offersOnce,
     webhookDenial: options.webhookDenial,
+    requiresSignature: options.requiresSignature,
     nowMs: options.nowMs,
     resolve,
   });
@@ -1122,6 +1136,8 @@ export function computeBotTriggerActivePreview(
     readonly timestampFormat?: TimestampFormat | undefined;
     readonly offersOnce?: boolean | undefined;
     readonly webhookDenial?: string | undefined;
+    /** The Bot has full access, so its host refuses a webhook without a signature. */
+    readonly requiresSignature?: boolean | undefined;
     readonly persistedNextRunAt?: string | null | undefined;
     readonly resolve?: M | undefined;
   },
@@ -1135,6 +1151,7 @@ export function computeBotTriggerActivePreview(
     timestampFormat: options.timestampFormat,
     offersOnce: options.offersOnce,
     webhookDenial: options.webhookDenial,
+    requiresSignature: options.requiresSignature,
     persistedNextRunAt: options.persistedNextRunAt,
     resolve,
   });

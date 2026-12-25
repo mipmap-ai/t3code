@@ -72,6 +72,7 @@ import {
   type UltraBot,
   type BotTriggerDefinition,
 } from "@t3tools/contracts";
+import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 import { createModelSelection } from "@t3tools/shared/model";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react";
 import {
@@ -473,7 +474,7 @@ function BotEditorForm({
           threadMode: "new_thread",
           autoSettle: true,
           scheduling: "disabled",
-          limit: "",
+          limit: String(DEFAULT_BOT_LIMIT_MINUTES),
           skills: [],
           cloudMode: undefined,
           notifications: "attention",
@@ -612,6 +613,7 @@ function BotEditorForm({
   const invalidTriggerError = validateDirtyBotTriggerDrafts(triggers, {
     offersOnce,
     webhookDenial,
+    requiresSignature: form.runtimeMode === "full-access",
     nowMs,
     resolve: messages,
   });
@@ -660,6 +662,7 @@ function BotEditorForm({
         timeZone={timeZone}
         offersOnce={offersOnce || activeTrigger.draft.persisted}
         webhookDenial={webhookDenial}
+        fullAccess={form.runtimeMode === "full-access"}
         disabled={saving}
         submitLabel={activeTrigger.index < 0 ? gt`Add trigger` : gt`Done`}
         onCancel={() => commitDraftState({ activeTrigger: null })}
@@ -2588,6 +2591,7 @@ function BotTriggerDialogForm({
       timeZone={tasksQuery.data?.timeZone}
       offersOnce={offersOnce}
       webhookDenial={webhookDenial}
+      fullAccess={bot.runtimeMode === "full-access"}
       disabled={
         saving || !connected || !canOperate || writePath === "waiting" || writePath === "denied"
       }
