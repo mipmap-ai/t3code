@@ -262,6 +262,9 @@ export const orchestratorMcpThreadReadOnly = (
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
+// Set on a timed-out wait that recorded a wake for a run which is not the caller's own task.
+export const ORCHESTRATOR_MCP_THREAD_WAIT_NEXT =
+  "This thread is woken once when the run ends or needs an answer. Do not wait on it again or poll it. Continue other work, and end your turn when none is left.";
 // A string, not a literal: linked environments on other versions send their own wording.
 const OrchestratorMcpRunningTaskNext = Schema.String;
 

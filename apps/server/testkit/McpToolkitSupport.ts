@@ -46,6 +46,8 @@ import * as PeerForwarding from "../src/peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../src/peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../src/peer/PeerMcpClient.ts";
+import * as ThreadWaitWakeStore from "../src/mcp/threadWaitWakes/ThreadWaitWakeStore.ts";
+import * as ThreadWaitWakes from "../src/mcp/threadWaitWakes/ThreadWaitWakes.ts";
 import * as RemoteDelegation from "../src/peer/RemoteDelegation.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
@@ -183,6 +185,7 @@ const layerProjectOrchestration = Layer.mergeAll(
     ),
   ),
   Layer.fresh(ThreadHandoff.layer),
+  ThreadWaitWakes.layer.pipe(Layer.provide(ThreadWaitWakeStore.layer), Layer.fresh),
 ).pipe(
   Layer.provideMerge(ManagedProjectFolders.layer.pipe(Layer.provideMerge(layerWorkspaceServices))),
 );

@@ -16,6 +16,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type OrchestratorMcpThreadReadInput,
+  type OrchestratorMcpThreadWaitResult,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -33,9 +34,11 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -44,6 +47,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
@@ -73,7 +77,9 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as ProviderContinuationService from "../orchestration-v2/ProviderContinuationService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -3396,4 +3402,199 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({ status: "cancelled" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const boxThreadId = ThreadId.make("thread:box");
+const WAIT_MS = 1_234;
+const FOLLOWER_WAIT_MS = 45_000;
+
+/** A laptop linked to the box, where a thread it did not delegate runs. Steps waits by their sleep. */
+const withThreadThere = <E>(
+  body: (
+    env: Effect.Success<ReturnType<typeof setupDelegation>> & {
+      readonly retries: Effect.Success<typeof steppedRetries>;
+      /** Returns once a wait of exactly this length has started on either machine. */
+      readonly waitStarted: (ms: number) => Effect.Effect<void>;
+      /** A `t3_thread_wait` on a thread there that times out. */
+      readonly timedOutWait: (threadId: ThreadId) => Effect.Effect<OrchestratorMcpThreadWaitResult>;
+      /** Ends the caller's turn, as `next` tells it to. */
+      readonly endTurn: Effect.Effect<void>;
+      /** The text of the message that started the caller's only new turn. */
+      readonly wokenBy: Effect.Effect<string, Orchestrator.OrchestratorV2Error>;
+    },
+  ) => Effect.Effect<void, E, Scope.Scope>,
+) =>
+  Effect.gen(function* () {
+    const clock = yield* Clock.Clock;
+    const sleeps = yield* Queue.unbounded<number>();
+    const retries = yield* steppedRetries;
+    yield* Effect.gen(function* () {
+      const env = yield* setupDelegation();
+      yield* Ref.set(env.thread.launched, boxThreadId);
+      const waitStarted = (ms: number) =>
+        Queue.take(sleeps).pipe(Effect.repeat({ until: (slept) => slept === ms }), Effect.asVoid);
+      yield* body({
+        ...env,
+        retries,
+        waitStarted,
+        timedOutWait: (threadId) =>
+          Effect.gen(function* () {
+            const waiting = yield* env.a
+              .call("t3_thread_wait", {
+                environmentId: box.environmentId,
+                threadId,
+                timeoutMs: WAIT_MS,
+              })
+              .pipe(Effect.forkChild);
+            yield* waitStarted(WAIT_MS);
+            yield* TestClock.adjust(WAIT_MS);
+            const result = yield* Fiber.join(waiting);
+            expect(result.isError, JSON.stringify(result.content)).toBe(false);
+            return result.structuredContent as OrchestratorMcpThreadWaitResult;
+          }).pipe(Effect.orDie),
+        endTurn: Effect.gen(function* () {
+          const { runs } = yield* env.a.orchestrator.getThreadProjection(parentThreadId);
+          const run = runs.find((candidate) => candidate.id === parentRunId)!;
+          const now = yield* DateTime.now;
+          yield* env.a.sink.write({
+            commandId: CommandId.make("command:end-waiting-turn"),
+            events: [
+              {
+                id: EventId.make("event:end-waiting-turn"),
+                type: "run.updated",
+                threadId: parentThreadId,
+                runId: parentRunId,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: { ...run, status: "completed", completedAt: now },
+              },
+            ],
+          });
+        }).pipe(Effect.orDie),
+        wokenBy: Effect.gen(function* () {
+          const stored = yield* env.a.orchestrator
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: 0,
+              eventType: "message.updated",
+            })
+            .pipe(Stream.runHead);
+          const { event } = Option.getOrThrow(stored);
+          if (event.type !== "message.updated") throw new Error("Not a message");
+          const { runs } = yield* env.a.orchestrator.getThreadProjection(parentThreadId);
+          expect(
+            runs
+              .filter((run) => run.id !== parentRunId)
+              .map(({ status, userMessageId }) => ({ status, userMessageId })),
+          ).toEqual([{ status: "starting", userMessageId: event.payload.id }]);
+          return event.payload.text;
+        }),
+      });
+    }).pipe(
+      Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
+      Effect.provideService(Clock.Clock, {
+        ...clock,
+        sleep: (duration) =>
+          Queue.offer(sleeps, Duration.toMillis(duration)).pipe(
+            Effect.andThen(clock.sleep(duration)),
+          ),
+      }),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
+
+it.effect(
+  "a timed-out wait on a thread there wakes the caller, though the box slept meanwhile",
+  () =>
+    withThreadThere(({ thread, a, b, retries, waitStarted, timedOutWait, endTurn, wokenBy }) =>
+      Effect.gen(function* () {
+        const waited = yield* timedOutWait(boxThreadId);
+        expect(waited).toEqual({
+          threadId: boxThreadId,
+          runId: "run:box",
+          status: "running",
+          timedOut: true,
+          next: "This thread is woken once when the run ends or needs an answer. Do not wait on it again or poll it. Continue other work, and end your turn when none is left.",
+        });
+        yield* endTurn;
+
+        yield* waitStarted(FOLLOWER_WAIT_MS);
+        yield* Ref.set(b.descriptor, descriptorOf("environment-elsewhere", "Elsewhere"));
+        yield* TestClock.adjust(FOLLOWER_WAIT_MS);
+        yield* Queue.take(retries.failed);
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        yield* Ref.set(b.descriptor, box);
+        yield* Queue.offer(retries.retry, undefined);
+
+        expect(yield* wokenBy).toBe(
+          `Thread ${boxThreadId} in Box, which you waited for, ended: run run:box is completed. Read it with t3_thread_read, threadId ${boxThreadId} and environmentId ${box.environmentId}.`,
+        );
+        const { messages } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        expect(messages).toHaveLength(1);
+      }),
+    ),
+);
+
+it.effect("revoking the link wakes the caller of a wait on a thread there", () =>
+  withThreadThere(({ b, waitStarted, timedOutWait, endTurn, wokenBy }) =>
+    Effect.gen(function* () {
+      yield* timedOutWait(boxThreadId);
+      yield* endTurn;
+      yield* waitStarted(FOLLOWER_WAIT_MS);
+      const [session] = yield* b.linkedSessions;
+      yield* b.auth.revokeSession(session!.sessionId);
+      yield* TestClock.adjust(FOLLOWER_WAIT_MS);
+      expect(yield* wokenBy).toBe(
+        `Waiting for run run:box of Thread ${boxThreadId} in Box ended without its result: The linked environment no longer accepts this link. It may have been revoked there; link it again. If the thread can still be reached, read it with t3_thread_read, threadId ${boxThreadId} and environmentId ${box.environmentId}.`,
+      );
+    }),
+  ),
+);
+
+it.effect("a timed-out wait on the caller's own task there leaves the wake to the task", () =>
+  withThreadThere(({ thread, offers, a, database, timedOutWait, endTurn, wokenBy }) =>
+    Effect.gen(function* () {
+      let taken = 0;
+      yield* ProviderContinuationService.layer.pipe(
+        Layer.provide(
+          Layer.succeed(ProviderContinuationRequests.ProviderContinuationRequests, {
+            offer: () => Effect.void,
+            take: SubscriptionRef.changes(offers).pipe(
+              Stream.filter((seen) => seen.length > taken),
+              Stream.runHead,
+              Effect.map((seen) => Option.getOrThrow(seen)[taken++]!),
+            ),
+          }),
+        ),
+        Layer.provide(Layer.succeed(ThreadManagement.ThreadManagementService, a.threads)),
+        Layer.provide(IdAllocator.layer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.build,
+      );
+      const task = yield* delegateToBox(a);
+      const waited = yield* timedOutWait(task.remoteChild.threadId);
+      expect(waited).toEqual({
+        threadId: task.remoteChild.threadId,
+        runId: "run:box",
+        status: "running",
+        timedOut: true,
+        next: "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.",
+      });
+
+      const sql = Context.get(database, SqlClient.SqlClient);
+      expect(yield* sql`SELECT id FROM thread_wait_wakes`).toEqual([]);
+      yield* endTurn;
+      yield* Ref.set(thread.reply, "All 412 tests pass on the box.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, task.taskId)).toMatchObject({
+        status: "completed",
+        result: "All 412 tests pass on the box.",
+      });
+      expect(yield* wokenBy).toBe(
+        `Delegated task ${task.taskId} [completed]:\nAll 412 tests pass on the box.`,
+      );
+      expect(yield* sql`SELECT id FROM thread_wait_wakes`).toEqual([]);
+    }),
+  ),
 );

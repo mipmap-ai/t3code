@@ -81,6 +81,7 @@ import {
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as ThreadWaitWakeStore from "../mcp/threadWaitWakes/ThreadWaitWakeStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -880,6 +881,7 @@ export const layerWithOptions = (
       const isMcpCredentialReserved = (threadId: ThreadId, mcpCredentialId: string) =>
         (mcpCredentialReservations.get(mcpReservationKey(threadId, mcpCredentialId)) ?? 0) > 0;
       const mcpGateway = yield* Effect.serviceOption(McpGateway.McpGateway);
+      const threadWaitWakes = yield* Effect.serviceOption(ThreadWaitWakeStore.ThreadWaitWakeStore);
       const mcpGatewayEnabled = Option.isNone(serverSettings)
         ? Effect.succeed(false)
         : serverSettings.value.getSettings.pipe(
@@ -1091,7 +1093,13 @@ export const layerWithOptions = (
                 projectionStore
                   .hasPendingBotMcpRun(threadId)
                   .pipe(Effect.orElseSucceed(() => false)),
-              ]).pipe(Effect.map(([delegated, botRun]) => delegated || botRun)),
+                Option.isNone(threadWaitWakes)
+                  ? Effect.succeed(false)
+                  : threadWaitWakes.value.listForCaller(threadId).pipe(
+                      Effect.map((wakes) => wakes.length > 0),
+                      Effect.orElseSucceed(() => false),
+                    ),
+              ]).pipe(Effect.map((pending) => pending.includes(true))),
             });
             reserveMcpCredential(threadId, credential.config.providerSessionId);
             return { mcpCredentialId: credential.config.providerSessionId, issued: true };
