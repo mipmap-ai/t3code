@@ -1,5 +1,7 @@
 import {
+  CommandId,
   EnvironmentId,
+  OrchestrationV2DispatchCommandError,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
   type PicksBatchSummary,
@@ -11,6 +13,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -22,6 +25,7 @@ import { createEnvironmentThreadShellAtoms } from "./threadShell.ts";
 import {
   createWaitingAnswers,
   createWaitingOnYouAtoms,
+  keepWaitingEntryFirst,
   nextWaitingQuestionStep,
   orderWaitingEntries,
   waitingCard,
@@ -119,6 +123,7 @@ function harness(threads: Partial<Record<"here" | "there", OrchestrationV2Thread
     waiting,
     connectionPhaseAtom,
     picksAtom,
+    pendingRequestsAtom,
     snapshotAtom,
     list: () =>
       registry
@@ -162,6 +167,16 @@ describe("waiting list", () => {
         questionCount: 1,
         answeredCount: 0,
         createdAt: minutes(6),
+      },
+      {
+        threadId: ThreadId.make("archived"),
+        batchId: TurnItemId.make("old"),
+        title: "Old icons",
+        threadTitle: "archived",
+        firstPrompt: "Which icon?",
+        questionCount: 1,
+        answeredCount: 0,
+        createdAt: minutes(2),
       },
     ]);
     expect(list()).toEqual(["early:approval", "secret:open", "quiet:picks", "late:question"]);
@@ -345,6 +360,26 @@ describe("answer hold", () => {
     expect(refused("Runtime request request-1 is resolved.")).toBe("gone");
     expect(refused("Runtime request request-1 was not found.")).toBe("gone");
     expect(refused("Provider session ended.")).toBe("failed");
+
+    // As it arrives from the host.
+    const codec = Schema.toCodecJson(OrchestrationV2DispatchCommandError);
+    const cause = "Runtime request request-1 is resolved.";
+    const wire = Schema.encodeSync(codec)(
+      new OrchestrationV2DispatchCommandError({
+        commandId: CommandId.make("command"),
+        commandType: "runtime-request.respond",
+        message: cause,
+        detail: cause,
+        cause: new Error("Failed to dispatch orchestration command.", { cause }),
+      }),
+    );
+    expect(
+      waitingSendResult(
+        AsyncResult.failure(
+          Cause.fail(Schema.decodeUnknownSync(codec)(JSON.parse(JSON.stringify(wire)))),
+        ),
+      ),
+    ).toEqual({ type: "gone" });
   });
 });
 
@@ -435,6 +470,69 @@ describe("answering", () => {
         { canAnswer: true, answeredKeys: new Set(), hasAttachments: () => false },
       ).type,
     ).toBe("open");
+  });
+
+  it("clears a thread once each of its requests has an answer on its way", () => {
+    const { registry, waiting, pendingRequestsAtom, list } = harness({
+      here: [thread("one", asks("a"))],
+    });
+    const [a, b] = [request("a", ""), request("b", "")];
+    registry.set(pendingRequestsAtom, { approvals: [], userInputs: [a, b] });
+    const answer = (id: string, finishesThread: boolean) =>
+      waiting.hold(
+        registry,
+        { ...target, requestId: RuntimeRequestId.make(id), finishesThread },
+        () => new Promise(() => {}),
+        { immediate: false },
+      );
+    answer("a", false);
+    expect(list()).toEqual(["one:question"]);
+    answer("b", true);
+    expect(list()).toEqual([]);
+    waiting.undo(registry, registry.get(waiting.answersAtom)[0]!.key);
+    expect(list()).toEqual(["one:question"]);
+    waiting.flush(registry);
+  });
+
+  it("sends a held answer only while the thread still lists its request", async () => {
+    const send = (pending: ReadonlyArray<string> | null) => {
+      const { registry, waiting, pendingRequestsAtom } = harness({
+        here: [thread("one", asks("first"))],
+      });
+      registry.set(
+        pendingRequestsAtom,
+        pending && { approvals: [], userInputs: pending.map((id) => request(id, "")) },
+      );
+      let sent = 0;
+      waiting.hold(
+        registry,
+        target,
+        () => {
+          sent += 1;
+          return new Promise(() => {});
+        },
+        { immediate: false },
+      );
+      waiting.flush(registry);
+      return [sent, registry.get(waiting.answersAtom)[0]!.status];
+    };
+    expect(send(["first"])).toEqual([1, "sending"]);
+    expect(send(["other"])).toEqual([0, "done"]);
+    // Not loaded: the host decides.
+    expect(send(null)).toEqual([1, "sending"]);
+  });
+
+  it("keeps the entry being read in front of one that asked earlier but arrived later", () => {
+    const { registry, waiting } = harness({
+      here: [thread("reading", asks("a", minutes(5)))],
+      there: [thread("earlier", asks("b"))],
+    });
+    const entries = registry.get(waiting.entriesAtom);
+    const titles = (key: string | null) =>
+      keepWaitingEntryFirst(entries, key).map(({ title }) => title);
+    expect(titles(null)).toEqual(["earlier", "reading"]);
+    expect(titles(entries[1]!.key)).toEqual(["reading", "earlier"]);
+    expect(titles("gone")).toEqual(["earlier", "reading"]);
   });
 
   it("marks only the agent's own recommendation and puts Later entries last", () => {

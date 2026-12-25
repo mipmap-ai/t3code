@@ -229,6 +229,9 @@ export function createWaitingOnYouAtoms(input: {
     }
     for (const environmentId of connected) {
       for (const batch of get(input.picksAtom(environmentId))) {
+        const ref = { environmentId, threadId: batch.threadId };
+        const thread = find(ref);
+        if (thread !== undefined && isAway(ref, thread)) continue;
         const key = `picks:${JSON.stringify([environmentId, batch.threadId, batch.batchId])}`;
         entries.set(key, {
           type: "picks",
@@ -268,21 +271,27 @@ export function createWaitingOnYouAtoms(input: {
     },
   });
 
-  /** Everything waiting, oldest first, without threads whose last request was just answered. */
+  /** Everything waiting, oldest first, without threads whose requests were all just answered. */
   const entriesAtom = Atom.make((get): ReadonlyArray<WaitingEntry> => {
     const entries = get(allAtom);
-    const finished = new Set(
+    const answered = new Map(
       get(answers.answersAtom).flatMap((answer) =>
-        answer.finishesThread && answer.status !== "failed" ? [answer.key] : [],
+        answer.status === "failed" ? [] : [[answer.key, answer] as const],
       ),
     );
-    if (finished.size === 0) return entries;
-    return entries.filter(
-      (entry) =>
-        entry.type === "picks" ||
-        entry.requestId === null ||
-        !finished.has(userInputDraftKey(entry.environmentId, entry.threadId, entry.requestId)),
-    );
+    if (answered.size === 0) return entries;
+    return entries.filter((entry) => {
+      if (entry.type === "picks" || entry.requestId === null || entry.alsoOpen) return true;
+      const keyOf = (requestId: RuntimeRequestId) =>
+        userInputDraftKey(entry.environmentId, entry.threadId, requestId);
+      const answer = answered.get(keyOf(entry.requestId));
+      if (answer === undefined) return true;
+      const pending = get(input.pendingRequestsAtom(entry));
+      if (pending === null) return !answer.finishesThread;
+      return [...pending.approvals, ...pending.userInputs].some(
+        ({ requestId }) => !answered.has(keyOf(requestId)),
+      );
+    });
   }).pipe(
     Atom.withEquality<ReadonlyArray<WaitingEntry>>(sameEntries),
     Atom.withLabel("waiting-on-you"),
@@ -397,6 +406,20 @@ export function orderWaitingEntries(
   if (laterKeys.length === 0) return entries;
   const rank = new Map(laterKeys.map((key, index) => [key, index + 1] as const));
   return [...entries].sort((left, right) => (rank.get(left.key) ?? 0) - (rank.get(right.key) ?? 0));
+}
+
+/**
+ * Keeps the entry being read in front, so one that asked earlier but arrived later, from a machine
+ * that just connected, does not take its place under the reader's thumb.
+ */
+export function keepWaitingEntryFirst(
+  entries: ReadonlyArray<WaitingEntry>,
+  key: string | null,
+): ReadonlyArray<WaitingEntry> {
+  const kept = entries.find((entry) => entry.key === key);
+  return kept === undefined || kept === entries[0]
+    ? entries
+    : [kept, ...entries.filter((entry) => entry !== kept)];
 }
 
 const UNDO_HOLD_MS = 5_000;

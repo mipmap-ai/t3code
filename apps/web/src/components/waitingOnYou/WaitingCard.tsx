@@ -48,9 +48,10 @@ interface WaitingCardProps {
 }
 
 export function WaitingCard({ entry, layout, onChange, onOpened }: WaitingCardProps) {
+  const registry = useContext(RegistryContext);
   const router = useRouter();
   const open = () => {
-    openWaitingEntry(router, entry);
+    openWaitingEntry({ registry, router }, entry);
     onOpened();
   };
   return (

@@ -1,7 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
+  keepWaitingEntryFirst,
   orderWaitingEntries,
+  type WaitingAnswer,
   type WaitingEntry,
   type WaitingThread,
 } from "@t3tools/client-runtime/state/waiting-on-you";
@@ -15,12 +18,13 @@ import { isElectron } from "../../env";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { requestWorkspaceContentFocus, workspaceAreaProps } from "../../lib/workspaceFocus";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { environmentThreadDetails } from "../../state/threads";
 import { waitingOnYou } from "../../state/waitingOnYou";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Sheet, SheetPopup, SheetTitle } from "../ui/sheet";
-import { routeThreadRef } from "./waitingAnswer";
+import { threadsOnScreen } from "./waitingAnswer";
 import { WaitingCard } from "./WaitingCard";
 import { setWaitingOnYouOpen } from "./waitingOnYouOpen";
 
@@ -38,14 +42,16 @@ export default function WaitingOnYouView() {
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flush();
     };
-    const stopRoutes = router.subscribe("onResolved", () => {
-      const open = routeThreadRef(router);
-      if (open !== null) waitingOnYou.flush(registry, open);
-    });
+    const flushOpened = () => {
+      for (const open of threadsOnScreen(router)) waitingOnYou.flush(registry, open);
+    };
+    const stopRoutes = router.subscribe("onResolved", flushOpened);
+    const stopPanel = useRightPanelStore.subscribe(flushOpened);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       stopRoutes();
+      stopPanel();
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", onVisibility);
       flush();
@@ -159,9 +165,13 @@ function WaitingDrawer() {
 function WaitingPage() {
   const gt = useGT();
   const registry = useContext(RegistryContext);
-  const entries = orderWaitingEntries(
-    useAtomValue(waitingOnYou.entriesAtom),
-    useAtomValue(waitingOnYou.laterKeysAtom),
+  const [readingKey, setReadingKey] = useState<string | null>(null);
+  const entries = keepWaitingEntryFirst(
+    orderWaitingEntries(
+      useAtomValue(waitingOnYou.entriesAtom),
+      useAtomValue(waitingOnYou.laterKeysAtom),
+    ),
+    readingKey,
   );
   const answers = useAtomValue(waitingOnYou.answersAtom);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -172,6 +182,7 @@ function WaitingPage() {
     (answer) => answer.finishesThread && answer.status !== "failed" && !earlierKeys.has(answer.key),
   ).length;
   const [current, next] = entries;
+  if (current !== undefined && current.key !== readingKey) setReadingKey(current.key);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the thread's fixed controls sit above every sheet; isolating the app keeps them under this page while it covers the screen
   useLayoutEffect(() => {
@@ -245,9 +256,10 @@ function WaitingPage() {
                     variant="ghost"
                     className="self-center"
                     onClick={() =>
-                      changeAndFocus(rootRef.current, () =>
-                        waitingOnYou.later(registry, current.key),
-                      )
+                      changeAndFocus(rootRef.current, () => {
+                        waitingOnYou.later(registry, current.key);
+                        setReadingKey(null);
+                      })
                     }
                   >
                     {gt({ context: "button, puts this question off" })`Later`}
@@ -257,7 +269,7 @@ function WaitingPage() {
             </div>
           )}
           {isAnswerable(next) ? <PreparedDetail entry={next} /> : null}
-          <AnswerNotice rootRef={rootRef} />
+          <AnswerNotice rootRef={rootRef} onUndo={(answer) => setReadingKey(threadKey(answer))} />
         </div>
       </SheetPopup>
     </Sheet>
@@ -292,7 +304,13 @@ function NothingWaiting() {
   );
 }
 
-function AnswerNotice({ rootRef }: { readonly rootRef: React.RefObject<HTMLElement | null> }) {
+function AnswerNotice({
+  rootRef,
+  onUndo,
+}: {
+  readonly rootRef: React.RefObject<HTMLElement | null>;
+  readonly onUndo?: (answer: WaitingAnswer) => void;
+}) {
   const registry = useContext(RegistryContext);
   const latest = useAtomValue(waitingOnYou.answersAtom).findLast(
     ({ status }) => status === "held" || status === "sending" || status === "sent",
@@ -319,7 +337,10 @@ function AnswerNotice({ rootRef }: { readonly rootRef: React.RefObject<HTMLEleme
               onClick={() =>
                 changeAndFocus(
                   rootRef.current,
-                  () => waitingOnYou.undo(registry, latest.key),
+                  () => {
+                    waitingOnYou.undo(registry, latest.key);
+                    onUndo?.(latest);
+                  },
                   () =>
                     registry
                       .get(waitingOnYou.entriesAtom)

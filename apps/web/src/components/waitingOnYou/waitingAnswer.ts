@@ -20,6 +20,11 @@ import type { MessageResolver } from "../../i18n/messages";
 import { openSideThread } from "../../lib/sideChatPane";
 import { answerContextRecords, projectPendingUserInputAnswer } from "../../pendingUserInput";
 import { questionAttachmentDraftId } from "../../questionAttachments";
+import {
+  rightPanelHostRef,
+  selectActiveRightPanelSurface,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { readThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { waitingOnYou } from "../../state/waitingOnYou";
@@ -31,14 +36,24 @@ interface AnswerContext {
   readonly resolve: MessageResolver;
 }
 
-export function routeThreadRef(router: AnyRouter): ScopedThreadRef | null {
-  return resolveThreadRouteRef(router.state.matches.at(-1)?.params ?? {});
+/** The open thread and the one beside it: their own composers could answer during a hold. */
+export function threadsOnScreen(router: AnyRouter): ReadonlyArray<ScopedThreadRef> {
+  const open = resolveThreadRouteRef(router.state.matches.at(-1)?.params ?? {});
+  if (open === null) return [];
+  const beside = selectActiveRightPanelSurface(
+    useRightPanelStore.getState().byThreadKey,
+    rightPanelHostRef(open),
+  );
+  return beside?.kind === "thread"
+    ? [open, scopeThreadRef(open.environmentId, beside.threadId)]
+    : [open];
 }
 
-// The open thread's own composer could answer the same request during a hold.
 function isOnScreen(router: AnyRouter, entry: WaitingThread): boolean {
-  const open = routeThreadRef(router);
-  return open?.environmentId === entry.environmentId && open.threadId === entry.threadId;
+  return threadsOnScreen(router).some(
+    ({ environmentId, threadId }) =>
+      environmentId === entry.environmentId && threadId === entry.threadId,
+  );
 }
 
 export function answerWaitingQuestion(
@@ -118,7 +133,10 @@ export function answerWaitingApproval(
   );
 }
 
-export function openWaitingEntry(router: AnyRouter, entry: WaitingEntry): void {
+export function openWaitingEntry(
+  { registry, router }: Pick<AnswerContext, "registry" | "router">,
+  entry: WaitingEntry,
+): void {
   const { environmentId, threadId } = entry;
   if (entry.type === "picks") {
     void router.navigate({
@@ -130,6 +148,7 @@ export function openWaitingEntry(router: AnyRouter, entry: WaitingEntry): void {
   const navigate = (ref: ScopedThreadRef) =>
     void router.navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
   const threadRef = scopeThreadRef(environmentId, threadId);
+  waitingOnYou.flush(registry, threadRef);
   const parentId = entry.isChild ? readThreadShell(threadRef)?.lineage.parentThreadId : null;
   const panelRef = parentId == null ? null : scopeThreadRef(environmentId, parentId);
   const place = openSideThread({ threadRef, panelRef, intent: "primary", navigate });

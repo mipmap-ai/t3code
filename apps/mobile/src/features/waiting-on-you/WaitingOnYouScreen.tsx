@@ -1,7 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
+  keepWaitingEntryFirst,
   orderWaitingEntries,
+  type WaitingAnswer,
   type WaitingEntry,
   type WaitingThread,
 } from "@t3tools/client-runtime/state/waiting-on-you";
@@ -19,6 +22,7 @@ import { cn } from "../../lib/cn";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadDetails } from "../../state/threads";
 import { waitingOnYou } from "../../state/waitingOnYou";
+import { runWhenListHides } from "./runWhenListHides";
 import { WaitingCard } from "./WaitingCard";
 
 const DECK_WIDTH = 520;
@@ -30,25 +34,22 @@ export function WaitingOnYouScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
-  const entries = orderWaitingEntries(
-    useAtomValue(waitingOnYou.entriesAtom),
-    useAtomValue(waitingOnYou.laterKeysAtom),
+  const [readingKey, setReadingKey] = useState<string | null>(null);
+  const entries = keepWaitingEntryFirst(
+    orderWaitingEntries(
+      useAtomValue(waitingOnYou.entriesAtom),
+      useAtomValue(waitingOnYou.laterKeysAtom),
+    ),
+    readingKey,
   );
   const [current, next] = entries;
+  if (current !== undefined && current.key !== readingKey) setReadingKey(current.key);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- held answers go out when their Undo is out of sight: the app goes to the background, where Android stops timers, or the list closes or is covered
-  useEffect(() => {
-    const flush = () => waitingOnYou.flush(appAtomRegistry);
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "background") flush();
-    });
-    const stopBlur = navigation.addListener("blur", flush);
-    return () => {
-      subscription.remove();
-      stopBlur();
-      flush();
-    };
-  }, [navigation]);
+  useEffect(
+    () => runWhenListHides(AppState, navigation, () => waitingOnYou.flush(appAtomRegistry)),
+    [navigation],
+  );
 
   const close = () => {
     if (navigation.canGoBack()) navigation.goBack();
@@ -96,7 +97,10 @@ export function WaitingOnYouScreen() {
                   <Button
                     tone="text"
                     label={gt({ context: "button, puts this question off" })`Later`}
-                    onPress={() => waitingOnYou.later(appAtomRegistry, current.key)}
+                    onPress={() => {
+                      waitingOnYou.later(appAtomRegistry, current.key);
+                      setReadingKey(null);
+                    }}
                   />
                 </View>
               )}
@@ -111,7 +115,7 @@ export function WaitingOnYouScreen() {
             paddingBottom: keyboardVisible ? 8 : Math.max(insets.bottom, 12),
           }}
         >
-          <AnswerNotice />
+          <AnswerNotice onUndo={(answer) => setReadingKey(threadKey(answer))} />
         </View>
       </KeyboardAvoidingView>
     </View>
@@ -161,7 +165,7 @@ function PreparedDetail({ entry }: { readonly entry: WaitingThread }) {
   return null;
 }
 
-function AnswerNotice() {
+function AnswerNotice({ onUndo }: { readonly onUndo: (answer: WaitingAnswer) => void }) {
   const gt = useGT();
   const latest = useAtomValue(waitingOnYou.answersAtom).findLast(
     ({ status }) => status === "held" || status === "sending" || status === "sent",
@@ -179,7 +183,10 @@ function AnswerNotice() {
         latest.status === "held"
           ? {
               label: gt`Undo`,
-              onPress: () => waitingOnYou.undo(appAtomRegistry, latest.key),
+              onPress: () => {
+                waitingOnYou.undo(appAtomRegistry, latest.key);
+                onUndo(latest);
+              },
             }
           : undefined
       }
