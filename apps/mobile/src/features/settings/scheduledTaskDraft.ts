@@ -5,6 +5,7 @@ import type {
   ProjectId,
   RuntimeMode,
   ScheduledTask,
+  ScheduledTaskRunsOn,
   ScheduledTaskThreadMode,
   ScheduledTaskSendMode,
   ScheduledTaskUpsertSchedule,
@@ -217,6 +218,7 @@ export type ScheduledTaskDraft = BotDraftFields & {
   readonly startFromOrigin: boolean;
   readonly runtimeMode: RuntimeMode;
   readonly sendMode: ScheduledTaskSendMode;
+  readonly runsOn: ScheduledTaskRunsOn;
   readonly gateScript: string;
 };
 
@@ -249,6 +251,7 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.startFromOrigin,
     draft.runtimeMode,
     draft.sendMode,
+    draft.runsOn,
     draft.gateScript,
     ...botDraftSignature(draft),
   ]);
@@ -322,6 +325,7 @@ export function createDraft(
     startFromOrigin: true,
     runtimeMode: "full-access",
     sendMode: "queue",
+    runsOn: "here",
     gateScript: "",
   };
 }
@@ -341,6 +345,7 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     enabled: task.enabled,
     runtimeMode: task.runtimeMode,
     sendMode: task.sendMode,
+    runsOn: task.runsOn ?? "here",
     gateScript: task.gateScript ?? "",
   };
 }

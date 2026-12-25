@@ -278,6 +278,18 @@ export type ScheduledTaskRunStatus = typeof ScheduledTaskRunStatus.Type;
 export const ScheduledTaskSendMode = Schema.Literals(["queue", "auto"]);
 export type ScheduledTaskSendMode = typeof ScheduledTaskSendMode.Type;
 
+/** Where runs start: on this machine, or on whichever linked or own machine has the most room. */
+export const ScheduledTaskRunsOn = Schema.Literals(["here", "auto"]);
+export type ScheduledTaskRunsOn = typeof ScheduledTaskRunsOn.Type;
+
+export const ScheduledTaskRunElsewhere = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  /** The run's thread on that machine. Null until the machine confirms that it started one. */
+  threadId: Schema.NullOr(ThreadId),
+});
+export type ScheduledTaskRunElsewhere = typeof ScheduledTaskRunElsewhere.Type;
+
 export const ScheduledTaskWebhookEndpoint = Schema.Struct({
   path: TrimmedNonEmptyString,
   url: Schema.NullOr(TrimmedNonEmptyString),
@@ -297,6 +309,28 @@ export function scheduledTaskThreadMode(
   task: Pick<ScheduledTask, "threadId" | "threadMode">,
 ): ScheduledTaskThreadMode {
   return task.threadMode ?? (task.threadId === null ? "new_thread" : "continue");
+}
+
+/**
+ * What keeps a task's runs on this machine. Undefined when `runsOn: "auto"` can move them: each
+ * run then starts a thread in a new worktree, from a branch that other machines can fetch.
+ */
+export function scheduledTaskStaysHere(task: {
+  readonly botId?: string | undefined;
+  readonly threadId?: ThreadId | null | undefined;
+  readonly threadMode?: ScheduledTaskThreadMode | undefined;
+  readonly gateScript?: string | null | undefined;
+  readonly workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy;
+}): "bot" | "thread" | "gate-script" | "workspace" | undefined {
+  if (task.botId !== undefined) return "bot";
+  const { threadId = null, threadMode, workspaceStrategy } = task;
+  if (scheduledTaskThreadMode({ threadId, threadMode }) !== "new_thread") return "thread";
+  if (task.gateScript != null) return "gate-script";
+  return workspaceStrategy.type === "worktree" &&
+    workspaceStrategy.startFromOrigin === true &&
+    workspaceStrategy.repositories === undefined
+    ? undefined
+    : "workspace";
 }
 
 const UltraBotSkillName = TrimmedNonEmptyString.check(
@@ -659,6 +693,8 @@ export const ScheduledTask = Schema.Struct({
   sendMode: ScheduledTaskSendMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("queue" as const)),
   ),
+  /** Absent: this machine. */
+  runsOn: Schema.optional(ScheduledTaskRunsOn),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -675,6 +711,8 @@ export const ScheduledTask = Schema.Struct({
   lastRunQueued: Schema.optional(Schema.Boolean),
   /** The last run was sent and its turn has not ended, so its status is not final yet. */
   lastRunInProgress: Schema.optional(Schema.Boolean),
+  /** The machine that took the last run, and its thread there. Absent when it ran here. */
+  lastRunElsewhere: Schema.optional(ScheduledTaskRunElsewhere),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** Shell command run before each scheduled run; the run starts only if it exits 0. */
   gateScript: Schema.optional(TrimmedNonEmptyString),
@@ -797,6 +835,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */
   threadMode: Schema.optional(ScheduledTaskThreadMode),
   sendMode: Schema.optional(ScheduledTaskSendMode),
+  /** Omitted: keep the stored choice while the task's runs can still move, else this machine. */
+  runsOn: Schema.optional(ScheduledTaskRunsOn),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,

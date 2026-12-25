@@ -7,6 +7,7 @@ import {
   type ProviderInstanceId,
   type RuntimeMode,
   type ScheduledTask,
+  type ScheduledTaskRunsOn,
   type ScheduledTaskSendMode,
   type ScheduledTaskThreadMode,
   type ServerConfig,
@@ -41,6 +42,7 @@ export type ScheduledTaskDraft = BotDraftFields & {
   readonly schedule: ScheduleDraft;
   readonly threadMode: ScheduledTaskThreadMode;
   readonly sendMode: ScheduledTaskSendMode;
+  readonly runsOn: ScheduledTaskRunsOn;
   readonly workspace: ScheduledTaskWorkspace;
   readonly baseRef: string;
   readonly checkoutPath: string;
@@ -220,6 +222,7 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.schedule.filters.map(({ path, op, value }) => [path, op, value]),
     draft.threadMode,
     draft.sendMode,
+    draft.runsOn,
     draft.workspace,
     draft.baseRef,
     draft.checkoutPath,
@@ -293,6 +296,7 @@ export function createDraft(
     schedule: DEFAULT_SCHEDULE,
     threadMode: "new_thread",
     sendMode: "queue",
+    runsOn: "here",
     workspace: "worktree",
     baseRef: "",
     checkoutPath: "",
@@ -315,6 +319,7 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     schedule: scheduleDraftForTask(task),
     threadMode: scheduledTaskThreadMode(task),
     sendMode: task.sendMode,
+    runsOn: task.runsOn ?? "here",
     ...workspaceDraft(task.workspaceStrategy),
     enabled: task.enabled,
     runtimeMode: task.runtimeMode,
@@ -330,6 +335,7 @@ const DRAFT_FIELD_GROUPS: FieldGroups<ScheduledTaskDraft> = [
   ["enabled"],
   ["runtimeMode"],
   ["sendMode"],
+  ["runsOn"],
   ["gateScript"],
   ["modelSelection", "modelSelectionIsExplicit"],
 ];

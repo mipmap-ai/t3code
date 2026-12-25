@@ -10,6 +10,7 @@ import {
   type ScheduledTaskSchedule,
   type ScheduledTaskThreadMode,
   type ScheduledTaskSendMode,
+  type ScheduledTaskRunsOn,
   type ScheduledTaskUpsertSchedule,
   scheduledTaskThreadMode,
   type ModelSelection,
@@ -149,6 +150,7 @@ export interface DraftState extends WebhookDedupeDraft {
   readonly savedThreadId: string;
   readonly threadMode: ScheduledTaskThreadMode;
   readonly sendMode: ScheduledTaskSendMode;
+  readonly runsOn: ScheduledTaskRunsOn;
   readonly workspaceMode: WorkspaceMode;
   readonly baseRef: string;
   readonly startFromOrigin: boolean;
@@ -364,6 +366,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     savedThreadId: task.threadId ?? "",
     threadMode: scheduledTaskThreadMode(task),
     sendMode: task.sendMode,
+    runsOn: task.runsOn ?? "here",
     ...workspaceDraft(task.workspaceStrategy),
     modelSelection: task.modelSelection,
     runtimeMode: task.runtimeMode,

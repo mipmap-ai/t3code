@@ -44,6 +44,20 @@ side lists and revokes it in Sharing & access like any other session, and owns i
 - **Clients read linked threads as standard thread streams.**
   [`PeerThreadRelay`](../../apps/server/src/peer/PeerThreadRelay.ts) proxies the same stream format
   read-only so there is no second transcript schema to maintain.
+- **Auto placement never chains and matches billing.**
+  [`AutoPlacement`](../../apps/server/src/peer/AutoPlacement.ts) and
+  [`AutoLaunch`](../../apps/server/src/peer/AutoLaunch.ts) only move work that can start cleanly
+  from origin (or scratch) without attachments, refuse to forward work already started over a peer
+  link (`linkOrigin !== undefined`, even on full-access links), skip targets with `neverAuto` set,
+  and match provider billing (`subscription` matches only `subscription`, `pay-per-use` matches
+  only `pay-per-use`, and unknown local billing still refuses `pay-per-use` peers) so automatic
+  placement never shifts subscription work onto a paid API key.
+- **Durable fire-key placement prevents double schedule launches.**
+  [`UltraScheduledTaskPlacement`](../../apps/server/src/scheduledTasks/UltraScheduledTaskPlacement.ts)
+  persists the chosen machine per `fireKey` before calling the peer. A pre-start refusal falls back
+  locally, while an unconfirmed launch or crash-interrupted timed run never falls back or retries
+  under a fresh `fireKey`; only a pending webhook replay re-sends to the recorded machine under the
+  same idempotency key.
 
 ## Hosted web is a client
 

@@ -13,7 +13,8 @@ import {
   type ServerSettings,
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
-import { hubRoutes, instanceHubs, modelQuotas, type ModelRun } from "@t3tools/shared/usageLimits";
+import { areUsedUp, billingOf, keepsBilling } from "@t3tools/shared/providerBilling";
+import type { ModelRun } from "@t3tools/shared/usageLimits";
 import { readHostLoads } from "./hostLoads.ts";
 import { isScratchProject } from "./state/projects.ts";
 import type { EnvironmentProject } from "./state/models.ts";
@@ -111,55 +112,6 @@ export function notReadyReason(
 function compareRanks(left: ReadonlyArray<number>, right: ReadonlyArray<number>) {
   const index = left.findIndex((value, position) => value !== right[position]);
   return index === -1 ? 0 : left[index]! - right[index]!;
-}
-
-type Billing = "subscription" | "pay-per-use";
-
-// The sign-in types providers report. Claude also reports the name of its plan.
-const SIGN_IN_BILLING: ReadonlyMap<string | undefined, Billing> = new Map([
-  ["chatgpt", "subscription"],
-  ["oauth-personal", "subscription"],
-  ["oauth-business", "subscription"],
-  ["browser", "subscription"],
-  ["apiKey", "pay-per-use"],
-  ["amazonBedrock", "pay-per-use"],
-  ["bedrock", "pay-per-use"],
-  ["gcp", "pay-per-use"],
-  ["gemini-api-key", "pay-per-use"],
-  ["agent-platform", "pay-per-use"],
-]);
-
-/** How a run on an instance is paid for, or null when what it reports does not tell. */
-function billingOf(
-  provider: ServerProvider,
-  sources: UsageLimitSourceSnapshots,
-  model: string | null | undefined,
-): Billing | null {
-  const { type, endpoint } = provider.auth;
-  if (endpoint !== undefined || type === "customEndpoint") {
-    // Every account a hub lists is a sign-in with a plan. An unread one may be anything.
-    const hubs = instanceHubs(provider, sources);
-    const readable = hubs.every((hub) => !hub.error && !hub.unreadProviders?.length);
-    const accounts = hubs.flatMap((hub) => hub.accounts);
-    return readable && accounts.some(hubRoutes(hubs, provider.driver, model ?? null))
-      ? "subscription"
-      : null;
-  }
-  const namesPlan = provider.driver === "claudeAgent" && type !== undefined;
-  return SIGN_IN_BILLING.get(type) ?? (namesPlan ? "subscription" : null);
-}
-
-/**
- * Which runs a subscription with nothing left would refuse. One whose billing is unknown does not
- * count, so that no run moves to an account like it for that reason.
- */
-function areUsedUp(runs: ReadonlyArray<ModelRun>, now: number): ReadonlyArray<boolean> {
-  const quotas = modelQuotas(runs, now);
-  return runs.map(
-    ({ provider, sources, model }, index) =>
-      quotas[index]?.remainingPercent === 0 &&
-      billingOf(provider, sources, model) === "subscription",
-  );
 }
 
 interface BalancedRun extends ModelRun {
@@ -291,9 +243,7 @@ export function findMatchingBalancedProvider(input: {
       return false;
     }
     if (input.driver !== null && provider.driver !== input.driver) return false;
-    // Auto never starts spending money by itself. Unknown billing may turn out to charge per use.
-    const billed = billingOf(provider, usage.sources, model);
-    if (billing ? billed !== billing : billed === "pay-per-use") return false;
+    if (!keepsBilling(billing, billingOf(provider, usage.sources, model))) return false;
     if (offersModel(provider)) return true;
     const listsEveryModel = provider.models.length > 0 && provider.modelsIncomplete !== true;
     return !input.requireModelMatch && (checking || !listsEveryModel);

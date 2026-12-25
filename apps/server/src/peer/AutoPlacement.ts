@@ -1,55 +1,166 @@
 import {
-  EnvironmentId,
+  type EnvironmentId,
+  type GitCommandError,
   HOST_PRESSURE_KINDS,
   type HostPressureLevel,
+  type ModelSelection,
+  OrchestratorMcpCapabilitiesInput,
+  OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
-  type OrchestratorMcpDelegateTaskInput,
-  type ProviderInstanceId,
+  type Project,
+  type ProjectId,
+  type ProviderBilling,
+  type RepositoryIdentity,
   type RuntimeMode,
+  type ServerProvider,
+  type ThreadToolOverrides,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
+import { isSameOrInsideProjectPath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { billingOf, keepsBilling } from "@t3tools/shared/providerBilling";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Tool from "effect/ai/Tool";
 
-import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import {
+  providerOptionDescriptors,
+  runtimeModeRank,
+  withoutAgentModePicks,
+} from "../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
-import type * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import type * as HostResources from "../resourceTelemetry/HostResources.ts";
-import type * as ServerSettings from "../serverSettings.ts";
-import type * as PeerForwarding from "./PeerForwarding.ts";
-
-/** `target.environmentId` of a task that may run on whichever machine has the most room. */
-export const AUTO_ENVIRONMENT = EnvironmentId.make("auto");
+import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as PeerForwarding from "./PeerForwarding.ts";
 
 const READ_TIMEOUT = "5 seconds";
 const ACCEPT_TIMEOUT = "10 seconds";
-/** A task just placed does not show in its machine's readings yet, so it counts as a core and a GB. */
+/** Longer than the others, as it may fetch the branch the work starts from. */
+const DESCRIBE_TIMEOUT = "15 seconds";
+/** Work just placed does not show in its machine's readings yet, so it counts as a core and a GB. */
 const SETTLING_MS = 60_000;
 /** As in client load balancing: a machine that is often offline can leave mid-task. */
 const OFTEN_OFFLINE_WEIGHT = 1 / 4;
 const MAX_REMEMBERED_REQUESTS = 500;
 
-type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
-type Target = NonNullable<OrchestratorMcpDelegateTaskInput["target"]>;
-export type RemoteTarget = Target & { readonly environmentId: EnvironmentId };
+type Scope = McpInvocationContext.McpInvocationScope;
 
-/** The provider, model and mode the task would have here. Another machine must offer the same. */
-export interface TaskHere {
-  readonly providerInstanceId: ProviderInstanceId;
-  readonly model: string;
-  /** Set when the model asked for named one of its options, such as `-high`. */
-  readonly options?: Target["options"];
+/** Work that has not started yet, as it would run here. Another machine must offer the same. */
+export interface Work {
+  /** The project here whose repository it needs. Absent when it needs none. */
+  readonly projectId?: ProjectId;
+  /** What its new worktree branches from. Only a branch other machines can fetch may move. */
+  readonly baseRef?: string;
+  readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
+  /** Another machine would not apply these, so work that has any stays here. */
+  readonly toolOverrides?: ThreadToolOverrides | undefined;
 }
 
-export interface Placement {
-  readonly target: Target;
-  readonly runtimeMode?: RuntimeMode;
+/** The linked machine chosen for some work, and what to start there. */
+export interface Destination {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly modelSelection: ModelSelection;
+  /** The project there with the same repository. */
+  readonly projectId?: ProjectId;
+  /** The work's base as `<remote>/<branch>`. */
+  readonly baseRef?: string;
 }
 
-export interface MachineLoad {
+/**
+ * Chooses the machine for work nobody placed. It only chooses. Once work was sent to a machine it
+ * must not start anywhere else unless that machine refused it: a launch that failed late may
+ * still have started.
+ */
+export class AutoPlacement extends Context.Service<
+  AutoPlacement,
+  {
+    /** The linked machine to run `work` on. Undefined keeps it here, as any failure to choose does. */
+    readonly choose: (scope: Scope, work: Work) => Effect.Effect<Destination | undefined>;
+  }
+>()("t3/peer/AutoPlacement") {}
+
+/** `orchestrator_capabilities` there. Its toolkit imports this module, so it is described here. */
+export const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
+  parameters: OrchestratorMcpCapabilitiesInput,
+  success: OrchestratorMcpCapabilitiesResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+});
+
+/** Every project of a linked environment. */
+export const listRemoteProjects = Effect.fn("AutoPlacement.listRemoteProjects")(function* (
+  forwarding: PeerForwarding.PeerForwarding["Service"],
+  scope: Scope,
+  environmentId: EnvironmentId,
+) {
+  const projects: Array<Project> = [];
+  let cursor: number | null = 0;
+  while (cursor !== null) {
+    const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> =
+      yield* forwarding.call(scope, ProjectToolkit.tools.t3_project_list, environmentId, {
+        cursor,
+        limit: 100,
+      });
+    projects.push(...listed.projects);
+    cursor = listed.nextCursor;
+  }
+  return projects;
+});
+
+/** What was chosen for one request. Nothing else may read or write it meanwhile. */
+export interface RequestRecord<Chosen, E = never> {
+  readonly read: Effect.Effect<Chosen | undefined, E>;
+  readonly write: (chosen: Chosen) => Effect.Effect<void, E>;
+}
+
+/**
+ * Remembers what was chosen for each request, so a retry reaches the machine its first attempt
+ * went to instead of running the work twice. Requests without an id are not remembered.
+ */
+export const makeRequestMemory = Effect.fn("AutoPlacement.makeRequestMemory")(function* <Chosen>() {
+  const remembered = new Map<string, Chosen>();
+  const oneAtATime = yield* KeyedLock.make<string>();
+  return <A, E, R>(
+    scope: Scope,
+    clientRequestId: string | undefined,
+    use: (record: RequestRecord<Chosen>) => Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> => {
+    if (clientRequestId === undefined) {
+      return use({ read: Effect.undefined, write: () => Effect.void });
+    }
+    const key = `${scope.requestNamespace}\n${clientRequestId}`;
+    // One at a time per request, so one sent twice at once is placed once.
+    return oneAtATime.withLock(
+      key,
+      use({
+        read: Effect.sync(() => remembered.get(key)),
+        write: (chosen) =>
+          Effect.sync(() => {
+            remembered.set(key, chosen);
+            if (remembered.size > MAX_REMEMBERED_REQUESTS) {
+              remembered.delete(remembered.keys().next().value!);
+            }
+          }),
+      }),
+    );
+  };
+});
+
+interface MachineLoad {
   readonly environmentId: EnvironmentId;
   readonly pressure: Readonly<Record<"memory" | "cpu" | "io" | "disk", HostPressureLevel>>;
   readonly cpuCount: number;
@@ -71,7 +182,7 @@ function freeRoom(load: MachineLoad, settling: number) {
 }
 
 /**
- * Where a task may go, best first, ending with this machine: only linked machines that beat it
+ * Where work may go, best first, ending with this machine: only linked machines that beat it
  * come before it, or all of them when this one is set to Never auto. A linked machine that is
  * stalling already is never one of them, nor is one set to Never auto (it reports no
  * `takesAutoTasks`).
@@ -102,31 +213,84 @@ function rankMachines(
     .concat(own.id);
 }
 
+/** A machine that cannot take the work, which is only logged: the next one is asked instead. */
+const cannotTake = (message: string) =>
+  new OrchestratorMcpFailure({ code: "provider_unavailable", message });
+
+/** Another machine lists its models by slug, while a thread may name one by an alias. */
+const listedModel = (provider: ServerProvider, model: string) =>
+  (
+    provider.models.find(({ slug }) => slug === model) ??
+    provider.models.find(({ aliases }) =>
+      aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
+    )
+  )?.slug ?? model;
+
 /**
- * Resolves `auto` before a task is delegated. It only chooses: once a machine is chosen, the
- * delegation succeeds or fails there, since a launch that failed late may still have started.
+ * Where a project sits in its repository, `""` at the root. As in the project list, one whose
+ * place is unknown counts as the root.
  */
-export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
-  readonly host: HostResources.HostResources["Service"];
-  readonly environment: ServerEnvironment.ServerEnvironment["Service"];
-  readonly settings: ServerSettings.ServerSettingsService["Service"];
-  readonly forwarding: PeerForwarding.PeerForwarding["Service"];
-  /** The target as that machine would run it, or a failure when it cannot take the task. */
-  readonly accept: (
-    scope: ThreadScope,
-    environmentId: EnvironmentId,
-    task: TaskHere,
-  ) => Effect.Effect<RemoteTarget, OrchestratorMcpFailure>;
-}) {
+const pathInRepository = (workspaceRoot: string, { rootPath }: RepositoryIdentity) =>
+  rootPath === undefined || !isSameOrInsideProjectPath(rootPath, workspaceRoot)
+    ? ""
+    : normalizeProjectPathForComparison(workspaceRoot)
+        .slice(normalizeProjectPathForComparison(rootPath).length)
+        .replaceAll("\\", "/")
+        .replace(/^\/+/, "");
+
+/**
+ * Whether a remote means the same repository on both sides. A checkout of a fork and one of its
+ * parent share a `canonicalKey`, yet `origin/main` is different code in each.
+ */
+const haveSameRemotes = (here: RepositoryIdentity, there: RepositoryIdentity) =>
+  there.canonicalKey === here.canonicalKey &&
+  there.locator.remoteName === here.locator.remoteName &&
+  there.origin?.canonicalKey === here.origin?.canonicalKey;
+
+/** What `asked` answers in time. Anything else is logged and only rules that machine out. */
+const orRuledOut = <A>(
+  environmentId: EnvironmentId,
+  limit: typeof ACCEPT_TIMEOUT | typeof DESCRIBE_TIMEOUT,
+  asked: Effect.Effect<A, OrchestratorMcpFailure | GitCommandError>,
+) =>
+  asked.pipe(
+    Effect.timeoutOption(limit),
+    Effect.map(Option.getOrUndefined),
+    Effect.tapError(({ message }) =>
+      Effect.logDebug("auto-placement.refused", { environmentId, message }),
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+/** What another machine has to match to run the work as this one would. */
+interface WorkHere {
+  readonly provider: ServerProvider;
+  readonly model: string;
+  readonly billing: ProviderBilling | null;
+  readonly repository?: {
+    readonly identity: RepositoryIdentity;
+    readonly path: string;
+    readonly baseRef?: string;
+  };
+}
+
+const make = Effect.gen(function* () {
+  const environment = yield* ServerEnvironment.ServerEnvironment;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const forwarding = yield* PeerForwarding.PeerForwarding;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  const host = yield* HostResources.HostResources;
+  const projects = yield* ProjectService.ProjectService;
+  const providers = yield* ProviderRegistry.ProviderRegistry;
+  const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+
   const settling: Array<{ readonly environmentId: EnvironmentId; readonly until: number }> = [];
-  // A retry must reach the machine its first attempt went to, or the task would run twice.
-  // Recorded tasks are read from the thread; this covers a launch not recorded yet.
-  const remembered = new Map<string, Placement>();
-  const oneAtATime = yield* KeyedLock.make<string>();
 
   const readHere = Effect.fn("AutoPlacement.readHere")(function* (environmentId: EnvironmentId) {
     const [resources, pressure, { alwaysOn }] = yield* Effect.all(
-      [deps.host.read, deps.host.readPressure, deps.environment.getDescriptor],
+      [host.read, host.readPressure, environment.getDescriptor],
       { concurrency: "unbounded" },
     );
     // Rounded as t3_environment_read reports them, so equal machines tie.
@@ -142,11 +306,12 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
   });
 
   const readLinked = Effect.fn("AutoPlacement.readLinked")(function* (
-    scope: ThreadScope,
+    scope: Scope,
     runtimeMode: RuntimeMode,
   ) {
-    // A thread that may not use links, or a policy that turns them off, leaves this machine.
-    const links = yield* deps.forwarding.links(scope).pipe(
+    if (scope.linkedEnvironments === false) return [];
+    // A caller that may not use links, or a policy that turns them off, leaves this machine.
+    const links = yield* forwarding.links(scope).pipe(
       Effect.map((listed) => listed.links),
       Effect.orElseSucceed(() => []),
     );
@@ -155,11 +320,11 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
         ({ status, access }) =>
           status === "reachable" &&
           access !== "read-only" &&
-          // A narrower link would run the task in a mode that stops for approvals.
+          // A narrower link would run the work in a mode that stops for approvals.
           runtimeModeRank(access) >= runtimeModeRank(runtimeMode),
       ),
-      ({ environmentId }) =>
-        deps.forwarding
+      ({ environmentId, label }) =>
+        forwarding
           .call(scope, EnvironmentToolkit.tools.t3_environment_read, environmentId, {})
           .pipe(
             Effect.timeoutOption(READ_TIMEOUT),
@@ -168,7 +333,7 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
             Effect.map((read) =>
               read?.machine === undefined || read.takesAutoTasks === undefined
                 ? []
-                : [{ ...read.machine, environmentId, alwaysOn: read.alwaysOn }],
+                : [{ ...read.machine, environmentId, label, alwaysOn: read.alwaysOn }],
             ),
           ),
       { concurrency: "unbounded" },
@@ -176,95 +341,178 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
     return readings.flat();
   });
 
-  const choose = Effect.fn("AutoPlacement.choose")(function* (
-    scope: ThreadScope,
-    local: Target,
-    task: TaskHere,
+  const describeRepository = Effect.fn("AutoPlacement.describeRepository")(function* (
+    projectId: ProjectId,
+    baseRef: string | undefined,
   ) {
-    const linked = yield* readLinked(scope, task.runtimeMode);
-    if (linked.length === 0) return { target: local };
-    const here = yield* readHere(scope.environmentId);
-    const neverAuto = yield* deps.settings.getSettings.pipe(
-      Effect.map((settings) => settings.neverAuto === true),
-      Effect.orElseSucceed(() => false),
+    const project = yield* projects.getById(projectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
     );
-    const now = yield* Clock.currentTimeMillis;
-    while (settling.length > 0 && settling[0]!.until <= now) settling.shift();
-    const ranked = rankMachines(
-      here,
-      linked,
-      (id) => settling.filter(({ environmentId }) => environmentId === id).length,
-      neverAuto,
-    );
-    for (const environmentId of ranked) {
-      // Held before asking, so tasks delegated together spread out.
-      const hold = { environmentId, until: now + SETTLING_MS };
-      settling.push(hold);
-      if (environmentId === scope.environmentId) return { target: local };
-      const accepted = yield* deps.accept(scope, environmentId, task).pipe(
-        Effect.timeoutOption(ACCEPT_TIMEOUT),
-        Effect.map(Option.getOrUndefined),
-        Effect.tapError((refusal) =>
-          Effect.logDebug("auto-placement.refused", { environmentId, code: refusal.code }),
-        ),
-        Effect.orElseSucceed(() => undefined),
-      );
-      if (accepted !== undefined) {
-        return {
-          target: {
-            ...local,
-            ...accepted,
-            ...(task.options === undefined ? {} : { options: task.options }),
-          },
-          runtimeMode: task.runtimeMode,
-        };
-      }
-      const held = settling.indexOf(hold);
-      if (held !== -1) settling.splice(held, 1);
+    // The project's own identity is a one-minute cache that reads blank when cold.
+    const identity =
+      project === undefined
+        ? null
+        : yield* repositoryIdentities
+            .resolve(project.workspaceRoot)
+            .pipe(Effect.orElseSucceed(() => null));
+    if (project === undefined || identity === null) {
+      return yield* cannotTake("This project has no repository another machine could have.");
     }
-    return { target: local };
+    const cwd = project.workspaceRoot;
+    const root = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
+    const repository = { identity, path: pathInRepository(root, identity) };
+    if (baseRef === undefined) return repository;
+    if (project.trackedFolders !== undefined && project.trackedFolders.length > 0) {
+      return yield* cannotTake("Its worktree also holds repositories that may differ elsewhere.");
+    }
+    const remote = yield* git.resolveWorktreeBaseRemote({ cwd, refName: baseRef });
+    const isShared =
+      remote !== null &&
+      (remote.remoteName === identity.locator.remoteName ||
+        (remote.remoteName === "origin" && identity.origin !== undefined));
+    const fetched = isShared
+      ? yield* git.fetchWorktreeBaseCommit({ cwd, refName: baseRef, remote })
+      : null;
+    if (fetched === null) {
+      return yield* cannotTake("The branch it starts from is not published for other machines.");
+    }
+    return { ...repository, baseRef: fetched.remoteRefName };
   });
 
-  return Effect.fn("AutoPlacement.place")(function* (
-    scope: ThreadScope,
-    target: Target,
-    request: {
-      readonly clientRequestId: string | undefined;
-      /** Where a task with this request id was started already. */
-      readonly recorded: Effect.Effect<Target | undefined, OrchestratorMcpFailure>;
-      /** Undefined when only this machine may run it. */
-      readonly task: Effect.Effect<TaskHere | undefined, OrchestratorMcpFailure>;
-    },
-  ) {
-    const { environmentId: _auto, ...local } = target;
-    if (target.projectId !== undefined) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message:
-          'environmentId "auto" finds this project\'s repository on each machine. Omit target.projectId, or name the environment.',
-      });
-    }
-    const placeNew = Effect.gen(function* () {
-      const task = yield* request.task;
-      return task === undefined ? { target: local } : yield* choose(scope, local, task);
-    });
-    if (request.clientRequestId === undefined) return yield* placeNew;
-    const key = `${scope.requestNamespace}\n${request.clientRequestId}`;
-    // One at a time per request, so one sent twice at once is placed once.
-    return yield* oneAtATime.withLock(
-      key,
-      Effect.gen(function* () {
-        const earlier = remembered.get(key);
-        if (earlier !== undefined) return earlier;
-        const recorded = yield* request.recorded;
-        const placement: Placement =
-          recorded === undefined ? yield* placeNew : { target: { ...local, ...recorded } };
-        remembered.set(key, placement);
-        if (remembered.size > MAX_REMEMBERED_REQUESTS) {
-          remembered.delete(remembered.keys().next().value!);
-        }
-        return placement;
-      }),
+  const describeHere = Effect.fn("AutoPlacement.describeHere")(function* (work: Work) {
+    const provider = (yield* providers.getProviders).find(
+      ({ instanceId }) => instanceId === work.modelSelection.instanceId,
     );
+    if (provider === undefined) return yield* cannotTake("This machine lost the provider.");
+    const model = listedModel(provider, work.modelSelection.model);
+    const sources = Option.isSome(usageLimitSources) ? yield* usageLimitSources.value.current : [];
+    return {
+      provider,
+      model,
+      billing: billingOf(provider, sources, model),
+      ...(work.projectId === undefined
+        ? {}
+        : { repository: yield* describeRepository(work.projectId, work.baseRef) }),
+    } satisfies WorkHere;
   });
+
+  /** The work as that machine would run it, or a failure when it cannot run the same. */
+  const accept = Effect.fn("AutoPlacement.accept")(function* (
+    scope: Scope,
+    machine: { readonly environmentId: EnvironmentId; readonly label: string },
+    { modelSelection, runtimeMode }: Work,
+    here: WorkHere,
+  ) {
+    const { environmentId, label } = machine;
+    const there = yield* forwarding.call(scope, RemoteCapabilitiesTool, environmentId, {
+      search: here.model,
+    });
+    const provider = there.providers.find(
+      (candidate) =>
+        candidate.providerInstanceId === modelSelection.instanceId &&
+        candidate.driverKind === here.provider.driver &&
+        candidate.canRunChildTask,
+    );
+    const model = provider?.models.find(({ id }) => id === here.model);
+    if (
+      provider === undefined ||
+      model === undefined ||
+      provider.runtimeModes?.includes(runtimeMode) === false ||
+      runtimeModeRank(there.runtimeMode) < runtimeModeRank(runtimeMode)
+    ) {
+      return yield* cannotTake("It does not offer this provider, model and mode.");
+    }
+    if (!keepsBilling(here.billing, provider.billing) || model.usedUp) {
+      return yield* cannotTake("The work would be paid for differently, or its plan is used up.");
+    }
+    const options = modelSelection.options ?? [];
+    const picksAgentMode =
+      withoutAgentModePicks(options, providerOptionDescriptors(here.provider))?.length !==
+      options.length;
+    if (
+      // Only full access may pick an agent's own mode, and that machine sees no earlier pick.
+      (picksAgentMode && there.runtimeMode !== "full-access") ||
+      !options.every(({ id, value }) =>
+        model.options?.some((offered) => offered.id === id && offered.values.includes(value)),
+      )
+    ) {
+      return yield* cannotTake("It does not take the same options.");
+    }
+    const destination = {
+      environmentId,
+      label,
+      modelSelection: { ...modelSelection, model: here.model },
+    };
+    if (here.repository === undefined) return destination;
+    const { identity, path, baseRef } = here.repository;
+    const [project, ...others] = (yield* listRemoteProjects(
+      forwarding,
+      scope,
+      environmentId,
+    )).filter(
+      ({ repositoryIdentity, workspaceRoot }) =>
+        repositoryIdentity &&
+        haveSameRemotes(identity, repositoryIdentity) &&
+        pathInRepository(workspaceRoot, repositoryIdentity) === path,
+    );
+    if (project === undefined || others.length > 0) {
+      return yield* cannotTake("It does not have exactly one project with this repository.");
+    }
+    return {
+      ...destination,
+      projectId: project.id,
+      ...(baseRef === undefined ? {} : { baseRef }),
+    };
+  });
+
+  const choose: AutoPlacement["Service"]["choose"] = Effect.fn("AutoPlacement.choose")(
+    function* (scope, work) {
+      if (!threadToolOverridesEqual(work.toolOverrides, undefined)) return undefined;
+      const linked = yield* readLinked(scope, work.runtimeMode);
+      if (linked.length === 0) return undefined;
+      const here = yield* readHere(scope.environmentId);
+      const neverAuto = yield* settings.getSettings.pipe(
+        Effect.map((current) => current.neverAuto === true),
+        Effect.orElseSucceed(() => false),
+      );
+      const now = yield* Clock.currentTimeMillis;
+      while (settling.length > 0 && settling[0]!.until <= now) settling.shift();
+      const ranked = rankMachines(
+        here,
+        linked,
+        (id) => settling.filter(({ environmentId }) => environmentId === id).length,
+        neverAuto,
+      );
+      // Read once, and only when another machine is about to be asked.
+      const describedHere = yield* Effect.cached(
+        orRuledOut(scope.environmentId, DESCRIBE_TIMEOUT, describeHere(work)),
+      );
+      for (const environmentId of ranked) {
+        // Held before asking, so work placed together spreads out.
+        const hold = { environmentId, until: now + SETTLING_MS };
+        settling.push(hold);
+        const machine = linked.find((candidate) => candidate.environmentId === environmentId);
+        // The ranking ends with this machine.
+        if (machine === undefined) return undefined;
+        const described = yield* describedHere;
+        const accepted =
+          described === undefined
+            ? undefined
+            : yield* orRuledOut(
+                environmentId,
+                ACCEPT_TIMEOUT,
+                accept(scope, machine, work, described),
+              );
+        if (accepted !== undefined) return accepted;
+        const held = settling.indexOf(hold);
+        if (held !== -1) settling.splice(held, 1);
+      }
+      return undefined;
+    },
+  );
+
+  return AutoPlacement.of({ choose });
 });
+
+export const layer = Layer.effect(AutoPlacement, make);

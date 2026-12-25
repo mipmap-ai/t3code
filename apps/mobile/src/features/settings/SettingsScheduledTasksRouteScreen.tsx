@@ -13,6 +13,7 @@ import {
 import { readEnvironmentScope } from "../../state/session";
 import type {
   EnvironmentId,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   ScheduledTask,
   ScheduledTaskThreadMode,
@@ -22,6 +23,7 @@ import {
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   resolveEnvironmentMachineKind,
+  scheduledTaskStaysHere,
   scheduledTaskThreadMode,
   trimAsciiWhitespace,
 } from "@t3tools/contracts";
@@ -75,6 +77,14 @@ import {
   SCHEDULED_TASK_SEND_MODE_COPY,
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
+import {
+  effectiveScheduledTaskRunsOn,
+  SCHEDULED_TASK_RUNS_ON_COPY,
+  SCHEDULED_TASK_RUNS_ON_OPTIONS,
+  SCHEDULED_TASK_STAYS_HERE_REASON,
+  scheduledTaskLastRunElsewhereMessage,
+  scheduledTaskRunsOnUpsertValue,
+} from "@t3tools/client-runtime/scheduled-task-runs-on";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { usePreparedConnection } from "../../state/session";
 import { buildModelOptions } from "../../lib/modelOptions";
@@ -479,6 +489,7 @@ export function SettingsScheduledTasksRouteScreen() {
     selectedTargets,
     selectedProjectKey === null ? null : selectedGroup,
   );
+  const knownEnvironmentIds = new Set(availableTargets.map((target) => target.environmentId));
   const { startEditor, draftForEnvironment } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
@@ -500,6 +511,7 @@ export function SettingsScheduledTasksRouteScreen() {
             <EnvironmentTasks
               key={environment.environmentId}
               environment={environment}
+              knownEnvironmentIds={knownEnvironmentIds}
               now={now}
               projectIds={
                 selectedProjectKey === null
@@ -818,6 +830,24 @@ function TaskForm({
     draft.task?.schedule.type === "once";
   const offersThreadModes = config?.environment.capabilities.scheduledTaskThreadModes === true;
   const offersGateScripts = config?.environment.capabilities.scheduledTaskGateScripts === true;
+  const offersRunsOn = config?.environment.capabilities.scheduledTaskRunsOn === true;
+  const draftWorkspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy =
+    draft.workspace === "root"
+      ? { type: "root" }
+      : draft.workspace === "existing_worktree"
+        ? { type: "existing_worktree", worktreePath: draft.checkoutPath.trim() }
+        : {
+            type: "worktree",
+            baseRef: worktreeBaseRef,
+            startFromOrigin: draft.startFromOrigin,
+          };
+  const staysHereReason = scheduledTaskStaysHere({
+    threadId: draft.threadId,
+    threadMode: draft.threadMode,
+    gateScript: offersGateScripts ? draft.gateScript.trim() || null : null,
+    workspaceStrategy: draftWorkspaceStrategy,
+  });
+  const effectiveRunsOn = effectiveScheduledTaskRunsOn(draft.runsOn, staysHereReason);
   const save = async () => {
     const current = readEditor();
     if (!current || current.environmentId !== environmentId) return;
@@ -887,6 +917,28 @@ function TaskForm({
       Dialog.alert(gt`Project unavailable`, gt`Choose a project in this environment.`);
       return;
     }
+    const workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy =
+      draft.workspace === "root"
+        ? { type: "root" }
+        : draft.workspace === "existing_worktree"
+          ? { type: "existing_worktree", worktreePath: draft.checkoutPath.trim() }
+          : {
+              type: "worktree",
+              baseRef: worktreeBaseRef,
+              startFromOrigin: draft.startFromOrigin,
+            };
+    const saveStaysHereReason = scheduledTaskStaysHere({
+      threadId: draft.threadId,
+      threadMode: draft.threadMode,
+      gateScript: offersGateScripts ? draft.gateScript.trim() || null : null,
+      workspaceStrategy,
+    });
+    const runsOn = scheduledTaskRunsOnUpsertValue({
+      offersRunsOn,
+      runsOn: draft.runsOn,
+      savedRunsOn: draft.task?.runsOn,
+      staysHereReason: saveStaysHereReason,
+    });
     const input: ScheduledTaskUpsertInput = {
       ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
       title: draft.title.trim(),
@@ -899,16 +951,8 @@ function TaskForm({
       ...(draft.threadId === null && draft.task?.threadId != null ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
       ...(draft.sendMode === (draft.task?.sendMode ?? "queue") ? {} : { sendMode: draft.sendMode }),
-      workspaceStrategy:
-        draft.workspace === "root"
-          ? { type: "root" }
-          : draft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: draft.checkoutPath.trim() }
-            : {
-                type: "worktree",
-                baseRef: worktreeBaseRef,
-                startFromOrigin: draft.startFromOrigin,
-              },
+      ...(runsOn !== undefined ? { runsOn } : {}),
+      workspaceStrategy,
       // Tasks have no mode picker; a mode above the administrator's ceiling is refused.
       runtimeMode:
         clampManagedRuntimeMode(config?.managedPolicy, draft.runtimeMode) ?? draft.runtimeMode,
@@ -1197,6 +1241,34 @@ function TaskForm({
             />
           ) : null}
         </SettingsSection>
+
+        {offersRunsOn ? (
+          <SettingsSection
+            footer={
+              staysHereReason !== undefined
+                ? m(SCHEDULED_TASK_STAYS_HERE_REASON[staysHereReason])
+                : m(SCHEDULED_TASK_RUNS_ON_COPY[effectiveRunsOn].description)
+            }
+          >
+            <SelectRow
+              label={gt`Start runs on`}
+              value={m(SCHEDULED_TASK_RUNS_ON_COPY[effectiveRunsOn].label)}
+              actions={
+                saving || dictationPending || staysHereReason !== undefined
+                  ? []
+                  : SCHEDULED_TASK_RUNS_ON_OPTIONS.map((option) => ({
+                      id: option,
+                      title: m(SCHEDULED_TASK_RUNS_ON_COPY[option].label),
+                      state: option === effectiveRunsOn ? "on" : undefined,
+                    }))
+              }
+              onSelect={(id) => {
+                const option = SCHEDULED_TASK_RUNS_ON_OPTIONS.find((candidate) => candidate === id);
+                if (option) setDraft((current) => ({ ...current, runsOn: option }));
+              }}
+            />
+          </SettingsSection>
+        ) : null}
 
         <SettingsSection title={gt({ context: "noun, section heading" })`Schedule`}>
           <View className="px-4 py-3">
@@ -1643,12 +1715,14 @@ export function WebhookScheduleDetails({
 
 function EnvironmentTasks({
   environment,
+  knownEnvironmentIds,
   now,
   projectIds,
   onCreate,
   onEdit,
 }: {
   readonly environment: SettingsTarget;
+  readonly knownEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly now: number;
   readonly projectIds: readonly ProjectId[] | null;
   readonly onCreate: () => void;
@@ -1739,111 +1813,140 @@ function EnvironmentTasks({
           {projectIds === null ? gt`No scheduled tasks yet.` : gt`No tasks in this project.`}
         </Text>
       ) : (
-        visibleTasks?.map((task, index) => (
-          <View
-            key={task.id}
-            className={
-              index === 0
-                ? "flex-row items-start gap-1 px-4 py-3"
-                : "flex-row items-start gap-1 border-t border-border-subtle px-4 py-3"
-            }
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Edit ${{ title: task.title }}`}
-              onPress={() => {
-                onEdit(task);
-              }}
-              className="min-h-[44px] min-w-0 flex-1 justify-center gap-1 active:opacity-70 android:min-h-[48px]"
+        visibleTasks?.map((task, index) => {
+          const elsewhereMessage = scheduledTaskLastRunElsewhereMessage(task);
+          const canOpenLastRunElsewhere =
+            task.lastRunElsewhere?.threadId != null &&
+            knownEnvironmentIds.has(task.lastRunElsewhere.environmentId);
+          return (
+            <View
+              key={task.id}
+              className={
+                index === 0
+                  ? "flex-row items-start gap-1 px-4 py-3"
+                  : "flex-row items-start gap-1 border-t border-border-subtle px-4 py-3"
+              }
             >
-              <Text textRole="body" className="text-foreground" numberOfLines={1}>
-                {task.title}
-              </Text>
-              <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                {!task.enabled
-                  ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`
-                  : task.nextRunAt
-                    ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
-                    : describeSchedule(task, tasks.data?.timeZone, m, locale)}
-              </Text>
-              {task.blockedByPolicy ? (
-                <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                  {task.blockedByPolicy}
-                </Text>
-              ) : null}
-              {task.lastRunError ? (
-                <Text className="text-sm text-danger-foreground" numberOfLines={2}>
-                  <T>
-                    Last run failed: <Var>{task.lastRunError}</Var>
-                  </T>
-                </Text>
-              ) : null}
-            </Pressable>
-            <Menu
-              accessible
-              accessibilityRole="button"
-              accessibilityLabel={gt`Actions for ${{ title: task.title }}`}
-              className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center android:min-h-[48px] android:min-w-[48px]"
-              actions={[
-                { id: "edit", title: gt`Edit` },
-                ...(task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread"
-                  ? [{ id: "thread", title: gt`Open thread` }]
-                  : []),
-                {
-                  id: "toggle",
-                  title: task.enabled ? gt`Pause` : gt`Resume`,
-                  attributes: { disabled: !canOperate },
-                },
-                ...(task.schedule.type === "webhook"
-                  ? []
-                  : [{ id: "run", title: gt`Run now`, attributes: { disabled: !canOperate } }]),
-                {
-                  id: "delete",
-                  title: gt`Delete`,
-                  attributes: { destructive: true, disabled: !canOperate },
-                },
-              ]}
-              onPressAction={({ nativeEvent }) => {
-                const action = nativeEvent.event;
-                if (action === "edit") {
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Edit ${{ title: task.title }}`}
+                onPress={() => {
                   onEdit(task);
-                } else if (action === "thread" && task.threadId !== null) {
-                  selectDetail({
-                    name: "Thread",
-                    params: {
-                      environmentId: String(environmentId),
-                      threadId: String(task.threadId),
-                    },
-                  });
-                } else if (action === "delete") {
-                  Dialog.alert(gt`Delete task?`, task.title, [
-                    { text: gt`Cancel`, style: "cancel" },
-                    {
-                      text: gt`Delete`,
-                      style: "destructive",
-                      onPress: () => void act(task, "delete"),
-                    },
-                  ]);
-                } else if (action === "toggle" || action === "run") {
-                  void act(task, action);
-                }
-              }}
-            >
-              <View
-                accessible={false}
-                importantForAccessibility="no-hide-descendants"
-                className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center android:min-h-[48px] android:min-w-[48px]"
+                }}
+                className="min-h-[44px] min-w-0 flex-1 justify-center gap-1 active:opacity-70 android:min-h-[48px]"
               >
-                <SymbolView
-                  name="ellipsis"
-                  size={18}
-                  tintColorClassName="accent-icon"
-                  type="monochrome"
-                />
-              </View>
-            </Menu>
-          </View>
-        ))
+                <Text textRole="body" className="text-foreground" numberOfLines={1}>
+                  {task.title}
+                </Text>
+                <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+                  {!task.enabled
+                    ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`
+                    : task.nextRunAt
+                      ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
+                      : describeSchedule(task, tasks.data?.timeZone, m, locale)}
+                </Text>
+                {elsewhereMessage !== null ? (
+                  <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+                    {m(elsewhereMessage)}
+                  </Text>
+                ) : task.runsOn === "auto" ? (
+                  <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+                    {m(SCHEDULED_TASK_RUNS_ON_COPY.auto.label)}
+                  </Text>
+                ) : null}
+                {task.blockedByPolicy ? (
+                  <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+                    {task.blockedByPolicy}
+                  </Text>
+                ) : null}
+                {task.lastRunError ? (
+                  <Text className="text-sm text-danger-foreground" numberOfLines={2}>
+                    <T>
+                      Last run failed: <Var>{task.lastRunError}</Var>
+                    </T>
+                  </Text>
+                ) : null}
+              </Pressable>
+              <Menu
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel={gt`Actions for ${{ title: task.title }}`}
+                className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center android:min-h-[48px] android:min-w-[48px]"
+                actions={[
+                  { id: "edit", title: gt`Edit` },
+                  ...(task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread"
+                    ? [{ id: "thread", title: gt`Open thread` }]
+                    : []),
+                  ...(canOpenLastRunElsewhere
+                    ? [{ id: "last-run-thread", title: gt`Open last run` }]
+                    : []),
+                  {
+                    id: "toggle",
+                    title: task.enabled ? gt`Pause` : gt`Resume`,
+                    attributes: { disabled: !canOperate },
+                  },
+                  ...(task.schedule.type === "webhook"
+                    ? []
+                    : [{ id: "run", title: gt`Run now`, attributes: { disabled: !canOperate } }]),
+                  {
+                    id: "delete",
+                    title: gt`Delete`,
+                    attributes: { destructive: true, disabled: !canOperate },
+                  },
+                ]}
+                onPressAction={({ nativeEvent }) => {
+                  const action = nativeEvent.event;
+                  if (action === "edit") {
+                    onEdit(task);
+                  } else if (action === "thread" && task.threadId !== null) {
+                    selectDetail({
+                      name: "Thread",
+                      params: {
+                        environmentId: String(environmentId),
+                        threadId: String(task.threadId),
+                      },
+                    });
+                  } else if (
+                    action === "last-run-thread" &&
+                    task.lastRunElsewhere?.threadId != null
+                  ) {
+                    selectDetail({
+                      name: "Thread",
+                      params: {
+                        environmentId: String(task.lastRunElsewhere.environmentId),
+                        threadId: String(task.lastRunElsewhere.threadId),
+                      },
+                    });
+                  } else if (action === "delete") {
+                    Dialog.alert(gt`Delete task?`, task.title, [
+                      { text: gt`Cancel`, style: "cancel" },
+                      {
+                        text: gt`Delete`,
+                        style: "destructive",
+                        onPress: () => void act(task, "delete"),
+                      },
+                    ]);
+                  } else if (action === "toggle" || action === "run") {
+                    void act(task, action);
+                  }
+                }}
+              >
+                <View
+                  accessible={false}
+                  importantForAccessibility="no-hide-descendants"
+                  className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center android:min-h-[48px] android:min-w-[48px]"
+                >
+                  <SymbolView
+                    name="ellipsis"
+                    size={18}
+                    tintColorClassName="accent-icon"
+                    type="monochrome"
+                  />
+                </View>
+              </Menu>
+            </View>
+          );
+        })
       )}
     </SettingsSection>
   );

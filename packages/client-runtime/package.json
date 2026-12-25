@@ -272,6 +272,10 @@
       "types": "./src/scheduledTaskSendMode.ts",
       "default": "./src/scheduledTaskSendMode.ts"
     },
+    "./scheduled-task-runs-on": {
+      "types": "./src/scheduledTaskRunsOn.ts",
+      "default": "./src/scheduledTaskRunsOn.ts"
+    },
     "./scheduled-task-time-zone": {
       "types": "./src/scheduledTaskTimeZone.ts",
       "default": "./src/scheduledTaskTimeZone.ts"

@@ -66,6 +66,7 @@ const state = vi.hoisted(() => ({
   remove: vi.fn(),
   tasks: [] as ScheduledTask[],
   secondary: false,
+  runsOnCapability: false,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
   upsert: vi.fn(),
@@ -89,6 +90,7 @@ function setup() {
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   state.tasks = [task];
   state.secondary = false;
+  state.runsOnCapability = false;
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
@@ -115,7 +117,15 @@ function environment() {
     entry: { target: { _tag: "PrimaryConnectionTarget" } },
     connection: { phase: state.connected ? "connected" : "disconnected" },
     serverConfig: state.connected
-      ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
+      ? {
+          environment: {
+            platform: "linux",
+            capabilities: {
+              oneTimeSchedules: true,
+              ...(state.runsOnCapability ? { scheduledTaskRunsOn: true } : {}),
+            },
+          },
+        }
       : null,
   };
 }
@@ -183,10 +193,22 @@ vi.mock(import("../../state/query"), async (original) => ({
     refresh: vi.fn(),
   })) as never,
 }));
+vi.mock(import("../../state/queries"), async (original) => ({
+  ...(await original()),
+  usePaginatedBranches: (() => ({
+    refs: ["origin/main"],
+    data: { refs: ["origin/main"] },
+    error: null,
+  })) as never,
+}));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: EnvironmentId) =>
-    id === secondaryId ? secondaryEnvironment() : environment()) as never,
+    id === secondaryId
+      ? secondaryEnvironment()
+      : id === environmentId
+        ? environment()
+        : undefined) as never,
 }));
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
@@ -359,5 +381,77 @@ describe("ScheduledTasksSettings", () => {
     await expect.element(create).toBeEnabled();
     await create.click();
     await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
+  });
+
+  it("offers Start runs on only when supported and disables it for ineligible workspaces", async () => {
+    setupEffortTask();
+    state.runsOnCapability = true;
+    await using screen = await render(<ScheduledTasksSettings />);
+    await screen.getByRole("button", { name: "New task" }).click();
+    await fillTitleAndPrompt();
+    const runsOnTrigger = page.getByRole("combobox", { name: "Start runs on" });
+    await expect.element(runsOnTrigger).toBeEnabled();
+    await runsOnTrigger.click();
+    await page.getByRole("option", { name: "Machine with most room" }).click();
+    await page.getByRole("button", { name: "Create task" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({ runsOn: "auto" }),
+      }),
+    );
+
+    state.upsert.mockClear();
+    await screen.getByRole("button", { name: "New task" }).click();
+    await fillTitleAndPrompt();
+    await page.getByRole("combobox", { name: "Start runs on" }).click();
+    await page.getByRole("option", { name: "Machine with most room" }).click();
+    await page.getByRole("combobox", { name: "Workspace" }).click();
+    await page.getByRole("option", { name: "Use the project checkout" }).click();
+    await expect.element(page.getByRole("combobox", { name: "Start runs on" })).toBeDisabled();
+    await expect
+      .element(
+        page.getByText("Only tasks using a new worktree from origin can run on another machine."),
+      )
+      .toBeVisible();
+    await page.getByRole("button", { name: "Create task" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(1));
+    const savedInput = state.upsert.mock.calls[0]?.[1]?.input as Record<string, unknown>;
+    expect(savedInput).not.toHaveProperty("runsOn");
+  });
+
+  it("shows remote last-run status as a link when paired and plain text while starting", async () => {
+    setup();
+    state.tasks = [
+      {
+        ...task,
+        id: ScheduledTaskId.make("remote-done"),
+        title: "Remote finished",
+        threadId: null,
+        runsOn: "auto",
+        lastRunStatus: "succeeded",
+        lastRunElsewhere: {
+          environmentId: secondaryId,
+          label: "Secondary",
+          threadId: ThreadId.make("remote-thread"),
+        },
+      },
+      {
+        ...task,
+        id: ScheduledTaskId.make("remote-starting"),
+        title: "Remote starting",
+        threadId: null,
+        runsOn: "auto",
+        lastRunStatus: "running",
+        lastRunElsewhere: {
+          environmentId: EnvironmentId.make("unpaired"),
+          label: "Studio",
+          threadId: null,
+        },
+      },
+    ];
+    await using screen = await render(<ScheduledTasksSettings />);
+    await expect.element(screen.getByRole("link", { name: "Last run on Secondary" })).toBeVisible();
+    await expect.element(screen.getByText("Starting on Studio")).toBeVisible();
   });
 });

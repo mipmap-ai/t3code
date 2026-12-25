@@ -494,6 +494,7 @@ const migrationEntries = [
     () => import("./Migrations/174_ProviderThreadNativeIdIndex.ts"),
   ],
   [175, "UltraTaskRevisionSendMode", () => import("./Migrations/175_UltraTaskRevisionSendMode.ts")],
+  [176, "UltraScheduledTaskRunsOn", () => import("./Migrations/176_UltraScheduledTaskRunsOn.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

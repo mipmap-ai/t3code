@@ -140,6 +140,7 @@ const handlers = {
         freshSession,
         bindToCurrentThread,
         sendMode,
+        runsOn,
       }) =>
         Effect.gen(function* () {
           if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
@@ -154,6 +155,7 @@ const handlers = {
             freshSession,
             bindToCurrentThread,
             sendMode,
+            runsOn,
           });
         }),
     ),
@@ -194,10 +196,27 @@ const handlers = {
         return yield* service.listThreads(scope, input);
       }),
     ),
-    (_input, _environmentId, listed) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...listed, threads: listed.threads.map(withoutGroup) } : listed,
-      ),
+    (input, environmentId, listed) =>
+      Effect.gen(function* () {
+        let resolved = listed;
+        if (input.clientRequestId !== undefined && listed.threads.length === 0) {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const stableIdentity = McpInvocationContext.stableRequestCallerIdentity(scope);
+          const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+          if (stableIdentity !== scope.requestNamespace && Option.isSome(forwarding)) {
+            // Auto launches forward with the stable caller identity; fall back on empty lookup.
+            resolved = yield* forwarding.value.call(
+              { ...scope, requestNamespace: stableIdentity },
+              OrchestratorToolkit.tools.t3_thread_list,
+              environmentId,
+              { ...input, environmentId },
+            );
+          }
+        }
+        return (yield* groupsHidden)
+          ? { ...resolved, threads: resolved.threads.map(withoutGroup) }
+          : resolved;
+      }),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
     McpToolAccess.readsHistory((input) =>

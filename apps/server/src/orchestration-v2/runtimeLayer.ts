@@ -60,6 +60,9 @@ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as AutoLaunch from "../peer/AutoLaunch.ts";
+import * as AutoPlacement from "../peer/AutoPlacement.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as BotAvatarGenerator from "../bots/BotAvatarGenerator.ts";
 import * as BotAvatarService from "../bots/BotAvatarService.ts";
@@ -73,6 +76,7 @@ import * as ThreadForkService from "./ThreadForkService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as UltraEventTriggers from "../scheduledTasks/UltraEventTriggers.ts";
+import * as UltraScheduledTaskPlacement from "../scheduledTasks/UltraScheduledTaskPlacement.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
@@ -311,6 +315,25 @@ const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
 const layerThreadImportProvided = ThreadImportService.layer.pipe(
   Layer.provide(Layer.merge(layerEventSink, layerThreadManagementProvided)),
 );
+// Layers memoize by reference, so these are the links Settings and agents use.
+const layerPeerLinks = PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer));
+const layerPeerForwardingProvided = PeerForwarding.layer.pipe(
+  Layer.provide(layerPeerLinks),
+  Layer.provide(layerThreadManagementProvided),
+);
+const layerAutoPlacementProvided = AutoPlacement.layer.pipe(
+  Layer.provide(layerPeerForwardingProvided),
+  Layer.provide(layerProjectService),
+);
+const layerAutoLaunchProvided = AutoLaunch.layer.pipe(
+  Layer.provide(layerPeerForwardingProvided),
+  Layer.provide(layerAutoPlacementProvided),
+);
+const layerScheduledTaskPlacementProvided = UltraScheduledTaskPlacement.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(layerAutoLaunchProvided, layerPeerForwardingProvided, PeerLinks.layer),
+  ),
+);
 const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -319,8 +342,7 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
       ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
-  // Layers memoize by reference, so these are the links Settings and agents use.
-  Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
+  Layer.provide(layerPeerLinks),
 );
 const layerSecretRequestsProvided = SecretRequests.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
@@ -340,12 +362,15 @@ const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
     ),
   ),
 );
+const layerScheduledTaskProduction = layerScheduledTaskProvided.pipe(
+  Layer.provide(layerScheduledTaskPlacementProvided),
+);
 const layerThreadWorkspaceServiceProvided = ThreadWorkspaceService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerManagedProjectFoldersProvided,
       layerThreadManagementProvided,
-      layerScheduledTaskProvided,
+      layerScheduledTaskProduction,
     ).pipe(Layer.provideMerge(layerProjectService)),
   ),
 );
@@ -451,8 +476,8 @@ export const layerProduction = Layer.mergeAll(
   layerManagedProjectFoldersProvided,
   layerThreadLaunchProvided,
   layerThreadImportProvided,
-  layerScheduledTaskProvided,
-  UltraEventTriggers.layerBridge.pipe(Layer.provide(layerScheduledTaskProvided)),
+  layerScheduledTaskProduction,
+  UltraEventTriggers.layerBridge.pipe(Layer.provide(layerScheduledTaskProduction)),
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,
@@ -469,10 +494,10 @@ export const layerProduction = Layer.mergeAll(
   Layer.provideMerge(
     BotAvatarService.layer.pipe(
       Layer.provide(BotAvatarGenerator.layer),
-      Layer.provide(Layer.merge(ProcessRunner.layer, layerScheduledTaskProvided)),
+      Layer.provide(Layer.merge(ProcessRunner.layer, layerScheduledTaskProduction)),
     ),
   ),
-  Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
+  Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProduction))),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),
   Layer.provide(Scheduler.layer),

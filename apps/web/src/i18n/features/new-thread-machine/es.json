@@ -1,12 +1,19 @@
 {
   "009ebac69530e544": "Conéctate a este entorno para cambiar «Nunca automático».",
   "295650e65c5773dc": "Los hilos nuevos empiezan en",
+  "3d751f9276328598": "Las tareas con un script de puerta siempre se ejecutan en esta máquina.",
   "3e1a3a62ec89be47": "Nunca automático",
+  "54e66b99a5fece84": "Solo las tareas que inician un hilo nuevo en cada ejecución pueden ejecutarse en otra máquina.",
   "57d8044d716d2202": "Último usado",
   "59d417619d8c80f0": "No se pudo comprobar la rama base",
   "67518bedbd841f59": [["environment"], " nunca automático"],
+  "6edc144b71da6de9": "Iniciar ejecuciones en",
+  "6f9af3f4a60c7a9b": "Los disparadores de bots gestionan dónde se ejecutan en los ajustes de Bots.",
   "74eeeb5701ee6d81": "Máquina para hilos nuevos",
   "77e62c2b3174e084": "balanceo de carga equilibrio automático último usado recordar predeterminado máquina entorno recursos cpu memoria capacidad historial proyectos compartidos",
+  "7812a7001cddb7d3": ["Iniciando en ", ["label"]],
+  "782a0d6996d0bfad": "Inicia cada ejecución en la máquina vinculada con más capacidad libre, omitiendo las configuradas en Nunca automático.",
+  "8640907318778be2": ["Última ejecución en ", ["label"]],
   "95ca797463a47c57": "Máquina del proyecto",
   "9ba3ae2fc727da60": [
     "El hilo solo puede iniciarse en ",
@@ -15,7 +22,10 @@
     ["branch"],
     "\"."
   ],
+  "9dafabfa20cfc9a0": "Inicia cada ejecución en esta máquina.",
+  "a21e141b38c76b09": "Auto",
   "a2f64d906fbbdbb7": [["environment"], " equilibrio automático"],
+  "aae65ba24fc0040c": "Esta máquina",
   "b460b7ab11af75a7": "Nunca automático evita que Equilibrio automático elija una máquina, en todos tus dispositivos.",
   "cbb7ff4a503c6de0": "Equilibrio automático inicia los hilos nuevos de proyectos compartidos en la máquina con más CPU y memoria libres, según su lectura actual y su carga durante la última hora. Último usado los inicia en la máquina que elegiste por última vez. La opción propia de una máquina se aplica cuando fue tu última elección.",
   "d7e4ad7fa0701897": "Nunca automático solo se aplica en este dispositivo.",
@@ -27,6 +37,8 @@
     ["branch"],
     "\". Inténtalo de nuevo o elige una máquina."
   ],
+  "ef42a12d1dd00357": "Solo las tareas que usan un nuevo worktree desde origin pueden ejecutarse en otra máquina.",
+  "f599bcbe15603dab": "Máquina con más capacidad",
   "faf2bcca0dacb180": [["environment"], ": máquina para hilos nuevos"],
   "ff0f2bf8576869f9": "Predeterminado"
 }

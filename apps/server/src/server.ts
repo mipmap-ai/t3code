@@ -114,6 +114,8 @@ import * as ProviderHostPathWatcher from "./provider/ProviderHostPathWatcher.ts"
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
+import * as AutoLaunch from "./peer/AutoLaunch.ts";
+import * as AutoPlacement from "./peer/AutoPlacement.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -1109,10 +1111,11 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
-  // delegate_task to a linked environment and t3_thread_wait, from /mcp and the followers above.
+  // delegate_task, automatic launches, and t3_thread_wait wakes, from /mcp and the followers above.
   Layer.provide(
     Layer.merge(
-      RemoteDelegation.layer.pipe(
+      Layer.merge(RemoteDelegation.layer, AutoLaunch.layer).pipe(
+        Layer.provide(AutoPlacement.layer),
         Layer.provide(ProjectionStoreV2.layer),
         Layer.provide(layerHostResources),
       ),

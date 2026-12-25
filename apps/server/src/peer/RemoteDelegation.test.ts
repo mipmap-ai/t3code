@@ -8,6 +8,7 @@ import {
   type AuthMcpClientAccess,
   CommandId,
   EventId,
+  GitRefName,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -27,6 +28,7 @@ import {
   type RepositoryIdentity,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   type ServerProvider,
   ThreadId,
   TurnItemId,
@@ -48,14 +50,18 @@ import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import {
+  makeScheduledTaskServiceLayer,
+  makeStubLaunchResult,
+} from "../../testkit/ScheduledTaskHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -80,6 +86,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -87,7 +94,10 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
-import { AUTO_ENVIRONMENT } from "./AutoPlacement.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as UltraScheduledTaskPlacement from "../scheduledTasks/UltraScheduledTaskPlacement.ts";
+import * as AutoLaunch from "./AutoLaunch.ts";
+import * as AutoPlacement from "./AutoPlacement.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -139,6 +149,8 @@ interface BoxThread {
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
   readonly workspace: Ref.Ref<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>;
+  /** A launch there is refused before it starts, as one whose branch exists is. */
+  readonly branchTaken: Ref.Ref<boolean>;
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
@@ -185,6 +197,8 @@ interface BoxThread {
     readonly cpuUtilization: number;
     readonly memory: HostPressureLevel;
   }>;
+  /** The Codex both machines have, as the box reports its sign-in and usage. */
+  readonly codex: Ref.Ref<ServerProvider>;
   /** Once set, the box's thread calls go to this real orchestration. */
   readonly real: Ref.Ref<ThreadManagement.ThreadManagementService["Service"] | null>;
 }
@@ -202,6 +216,7 @@ const makeBoxThread = Effect.gen(function* () {
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
     workspace: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>(null),
+    branchTaken: yield* Ref.make(false),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
@@ -227,6 +242,7 @@ const makeBoxThread = Effect.gen(function* () {
     queuedStarted: yield* Deferred.make<void>(),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     machine: yield* Ref.make<BoxLoad>({ cpuUtilization: 0.1, memory: "none" }),
+    codex: yield* Ref.make(sharedCodex),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
   } satisfies BoxThread;
 });
@@ -730,7 +746,16 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Effect.map(ThreadLaunch.ThreadLaunchService, (real) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
-        checkWorktreeBase: () => Effect.void,
+        checkWorktreeBase: ({ projectId }) =>
+          Effect.flatMap(Ref.get(thread.branchTaken), (taken) =>
+            taken
+              ? new ThreadLaunch.ThreadLaunchBranchExistsError({
+                  projectId,
+                  projectTitle: "app",
+                  branch: "fix-login",
+                })
+              : Effect.void,
+          ),
         launch: (input) =>
           Effect.all([Ref.get(thread.runless), Ref.get(thread.launched)]).pipe(
             Effect.flatMap(([runless, launched]) =>
@@ -850,7 +875,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
         ),
       ),
     ),
-    Layer.provide(ProviderRegistryMock.layer([boxClaude, sharedCodex])),
+    Layer.provide(layerProviders(thread.codex, boxClaude)),
     Layer.provide(ProviderAdapterRegistry.layerFromAdapters([boxClaudeAdapter, adapter])),
     Layer.provide(
       Layer.effect(
@@ -906,6 +931,18 @@ const sharedCodex: ServerProvider = {
   skills: [],
 };
 
+/** One machine's providers, whose shared Codex a test can sign in another way. */
+const layerProviders = (codex: Ref.Ref<ServerProvider>, ...others: ReadonlyArray<ServerProvider>) =>
+  Layer.effect(
+    ProviderRegistry.ProviderRegistry,
+    Effect.map(ProviderRegistry.ProviderRegistry, (mock) =>
+      ProviderRegistry.ProviderRegistry.of({
+        ...mock,
+        getProviders: Effect.map(Ref.get(codex), (shared) => [...others, shared]),
+      }),
+    ),
+  ).pipe(Layer.provide(ProviderRegistryMock.layer()));
+
 /** A Claude instance only the box has. */
 const boxClaude: ServerProvider = {
   instanceId: ProviderInstanceId.make("claude-box"),
@@ -949,6 +986,7 @@ const makeLaptop = (
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
+    const codex = yield* Ref.make(sharedCodex);
     const layerDatabase = Layer.succeedContext(database);
     const layerOrchestrator = Layer.mergeAll(
       layerDatabase,
@@ -994,10 +1032,96 @@ const makeLaptop = (
         remoteUrl: "git@github.com:acme/app.git",
       },
     };
-    const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
+    // Not on disk. `origin/main` is all of it that other machines have too.
+    const layerCheckout = Layer.mergeAll(
+      Layer.effect(
+        ProjectService.ProjectService,
+        Effect.map(ProjectService.ProjectService, (real) =>
+          ProjectService.ProjectService.of({
+            ...real,
+            getById: () => Effect.succeedSome(laptopProject),
+          }),
+        ),
+      ),
+      Layer.effect(
+        RepositoryIdentityResolver.RepositoryIdentityResolver,
+        Effect.map(RepositoryIdentityResolver.RepositoryIdentityResolver, (real) =>
+          RepositoryIdentityResolver.RepositoryIdentityResolver.of({
+            ...real,
+            resolve: (cwd) => Effect.succeed(cwd === "/home/me/app" ? laptopRepoIdentity : null),
+          }),
+        ),
+      ),
+      Layer.effect(
+        GitVcsDriver.GitVcsDriver,
+        Effect.map(GitVcsDriver.GitVcsDriver, (real) =>
+          GitVcsDriver.GitVcsDriver.of({
+            ...real,
+            resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+            resolveDefaultBranchName: () => Effect.succeed("main"),
+            resolveWorktreeBaseRemote: ({ refName }) =>
+              Effect.succeed(
+                refName === "origin/main" ? { remoteName: "origin", branchName: "main" } : null,
+              ),
+            fetchWorktreeBaseCommit: () =>
+              Effect.succeed({ commitSha: "a".repeat(40), remoteRefName: "origin/main" }),
+          }),
+        ),
+      ),
+    );
+    const launchedHere = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
+    // The thread is real, so a later laptop on this database finds it. Its worktree is not made.
+    const layerLaunches = Layer.effect(
+      ThreadLaunch.ThreadLaunchService,
+      Effect.gen(function* () {
+        const real = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        return ThreadLaunch.ThreadLaunchService.of({
+          ...real,
+          checkWorktreeBase: () => Effect.void,
+          launch: ({ commandId, projectId, title, runtimeMode, interactionMode, ...input }) => {
+            const threadId = input.threadId ?? ThreadId.make(`${commandId}:thread`);
+            return threads
+              .dispatch({
+                type: "thread.create",
+                createdBy: input.createdBy,
+                creationSource: input.creationSource,
+                commandId,
+                threadId,
+                projectId,
+                title,
+                modelSelection: input.modelSelection,
+                runtimeMode,
+                interactionMode,
+                branch: null,
+                worktreePath: null,
+              })
+              .pipe(
+                Effect.andThen(threads.getThreadShell(threadId)),
+                Effect.map((shell) => ({
+                  threadId,
+                  projection: idleThreadProjection(shell!),
+                  resumed: false,
+                })),
+                Effect.tap(() => Ref.update(launchedHere, (seen) => [...seen, threadId])),
+                Effect.orDie,
+              );
+          },
+        });
+      }),
+    );
+    const layerHere = Layer.merge(
+      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerProjectRegistration.pipe(
+        Layer.provide(DocumentText.layer),
+        Layer.provide(layerLaunches),
+        Layer.provide(layerCheckout),
+      ),
+    ).pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
-        RemoteDelegation.layer.pipe(
+        Layer.merge(RemoteDelegation.layer, AutoLaunch.layer).pipe(
+          Layer.provideMerge(AutoPlacement.layer),
           Layer.provide(McpToolkitSupport.layerHostResources(laptopLoad)),
           Layer.provide(
             Layer.effect(
@@ -1013,32 +1137,10 @@ const makeLaptop = (
             ),
           ),
           Layer.provideMerge(PeerForwarding.layer),
-          Layer.provide(
-            Layer.effect(
-              ProjectService.ProjectService,
-              Effect.map(ProjectService.ProjectService, (real) =>
-                ProjectService.ProjectService.of({
-                  ...real,
-                  getById: () => Effect.succeedSome(laptopProject),
-                }),
-              ),
-            ),
-          ),
-          Layer.provide(
-            Layer.effect(
-              RepositoryIdentityResolver.RepositoryIdentityResolver,
-              Effect.map(RepositoryIdentityResolver.RepositoryIdentityResolver, (real) =>
-                RepositoryIdentityResolver.RepositoryIdentityResolver.of({
-                  ...real,
-                  resolve: (cwd) =>
-                    Effect.succeed(cwd === "/home/me/app" ? laptopRepoIdentity : null),
-                }),
-              ),
-            ),
-          ),
+          Layer.provide(layerCheckout),
         ),
       ),
-      Layer.provide(ProviderRegistryMock.layer([sharedCodex])),
+      Layer.provide(layerProviders(codex)),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
       Layer.provide(layerSettings),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
@@ -1057,6 +1159,10 @@ const makeLaptop = (
     const here = yield* Layer.build(layerHere);
     const server = Context.get(here, McpServer.McpServer);
     return {
+      codex,
+      launchedHere,
+      autoLaunch: Context.get(here, AutoLaunch.AutoLaunch),
+      environment: Context.get(linking, ServerEnvironment.ServerEnvironment),
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
@@ -1065,7 +1171,11 @@ const makeLaptop = (
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sink: Context.get(here, EventSink.EventSinkV2),
-      call: (name: string, args: Record<string, unknown>, scope = parentScope) =>
+      call: (
+        name: string,
+        args: Record<string, unknown>,
+        scope: McpInvocationContext.McpInvocationScope = parentScope,
+      ) =>
         server
           .callTool({ name, arguments: args })
           .pipe(
@@ -1621,12 +1731,8 @@ it.effect("an auto task goes to the machine with room once, however often it is 
       expect(yield* Ref.get(thread.launched)).toBe(launched);
       const next = yield* a.remote.place(
         parentScope,
-        { task: "Another suite.", target: { environmentId: AUTO_ENVIRONMENT } },
-        Effect.succeed({
-          providerInstanceId: instanceId,
-          model: modelSelection.model,
-          runtimeMode: "full-access",
-        }),
+        { task: "Another suite.", target: { environmentId: PeerForwarding.AUTO_ENVIRONMENT } },
+        Effect.succeed({ modelSelection, runtimeMode: "full-access" }),
       );
       expect(next.target).toEqual({});
     }),
@@ -1640,12 +1746,8 @@ it.effect("auto keeps off a machine set to Never auto, on either side", () =>
       const placed = a.remote
         .place(
           parentScope,
-          { task: "Anywhere.", target: { environmentId: AUTO_ENVIRONMENT } },
-          Effect.succeed({
-            providerInstanceId: instanceId,
-            model: modelSelection.model,
-            runtimeMode: "full-access",
-          }),
+          { task: "Anywhere.", target: { environmentId: PeerForwarding.AUTO_ENVIRONMENT } },
+          Effect.succeed({ modelSelection, runtimeMode: "full-access" }),
         )
         .pipe(Effect.map(({ target }) => target?.environmentId ?? laptop.environmentId));
       const setBox = (neverAuto: boolean) =>
@@ -1671,6 +1773,475 @@ it.effect("auto keeps off a machine set to Never auto, on either side", () =>
       expect(yield* placed).toBe(laptop.environmentId);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("auto only moves a task to an account that is paid for the same way", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0, memory: "none" });
+      const placed = (here: ServerProvider, there: ServerProvider) =>
+        Effect.gen(function* () {
+          yield* Ref.set(a.codex, here);
+          yield* Ref.set(thread.codex, there);
+          const { target } = yield* a.remote.place(
+            parentScope,
+            { task: "Anywhere.", target: { environmentId: PeerForwarding.AUTO_ENVIRONMENT } },
+            Effect.succeed({ modelSelection, runtimeMode: "full-access" }),
+          );
+          return target?.environmentId ?? laptop.environmentId;
+        });
+      const unknown = sharedCodex;
+      const apiKey = { ...sharedCodex, auth: { ...sharedCodex.auth, type: "apiKey" } };
+      const plan = { ...sharedCodex, auth: { ...sharedCodex.auth, type: "chatgpt" } };
+      const planUsed = (usedPercent: number): ServerProvider => ({
+        ...plan,
+        usageLimits: {
+          checkedAt: "1970-01-01T00:00:00.000Z",
+          windows: [{ id: "primary", kind: "session", label: "Session", usedPercent }],
+        },
+      });
+
+      expect(yield* placed(plan, planUsed(99))).toBe(box.environmentId);
+      expect(yield* placed(plan, planUsed(100))).toBe(laptop.environmentId);
+      expect(yield* placed(plan, apiKey)).toBe(laptop.environmentId);
+      // As a machine on an older version is, which does not report its billing.
+      expect(yield* placed(plan, unknown)).toBe(laptop.environmentId);
+      expect(yield* placed(unknown, apiKey)).toBe(laptop.environmentId);
+      expect(yield* placed(apiKey, plan)).toBe(laptop.environmentId);
+      expect(yield* placed(apiKey, unknown)).toBe(laptop.environmentId);
+      expect(yield* placed(apiKey, apiKey)).toBe(box.environmentId);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const callAutoLaunch = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  clientRequestId: string,
+  args: Record<string, unknown> = {},
+  scope: McpInvocationContext.McpInvocationScope = parentScope,
+) =>
+  laptopEnv.call(
+    "t3_thread_launch",
+    {
+      environmentId: "auto",
+      title: "Fix the login",
+      message: "The login page is blank. Fix it.",
+      workspaceStrategy: { type: "worktree" },
+      clientRequestId,
+      ...args,
+    },
+    scope,
+  );
+
+const launchAuto = (...args: Parameters<typeof callAutoLaunch>) =>
+  callAutoLaunch(...args).pipe(
+    Effect.map((result) => {
+      expect(result.isError, JSON.stringify(result.content)).toBe(false);
+      return result.structuredContent as { threadId: ThreadId; environment: unknown };
+    }),
+  );
+
+it.effect("an auto launch goes to the machine with room once, however often it is sent", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0.85, memory: "none" });
+      const [launched, repeated] = yield* Effect.all(
+        [launchAuto(a, "fix-login"), launchAuto(a, "fix-login")],
+        { concurrency: "unbounded" },
+      );
+      expect(launched).toMatchObject({
+        environment: { environmentId: box.environmentId, label: "Box" },
+        projectId: boxProject,
+        link: `[Fix the login](t3-thread://v2/${box.environmentId}/${launched.threadId})`,
+      });
+      expect(repeated.threadId).toBe(launched.threadId);
+      expect(yield* Ref.get(thread.launchedWith)).toEqual({
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      expect(yield* Ref.get(thread.workspace)).toEqual({
+        type: "worktree",
+        baseRef: "origin/main",
+        startFromOrigin: true,
+        repositories: [],
+      });
+
+      // The box fills up, which moves only new work.
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
+      expect((yield* launchAuto(a, "fix-login")).threadId).toBe(launched.threadId);
+      expect(yield* Ref.get(thread.launched)).toBe(launched.threadId);
+      expect(yield* Ref.get(a.launchedHere)).toEqual([]);
+      const next = yield* launchAuto(a, "fix-logout");
+      expect(next.environment).toEqual({ environmentId: laptop.environmentId, label: "Laptop" });
+      expect(yield* Ref.get(a.launchedHere)).toEqual([next.threadId]);
+
+      // t3_thread_list finds the local Auto launch by clientRequestId in the same session and
+      // after provider session replacement, while ordinary launches stay per-session.
+      const listIds = (
+        clientRequestId: string,
+        scope: McpInvocationContext.McpInvocationScope = parentScope,
+      ) =>
+        a.call("t3_thread_list", { clientRequestId }, scope).pipe(
+          Effect.map((result) => {
+            expect(result.isError, JSON.stringify(result.content)).toBe(false);
+            return (
+              result.structuredContent as {
+                readonly threads: ReadonlyArray<{ threadId: ThreadId }>;
+              }
+            ).threads.map((item) => item.threadId);
+          }),
+        );
+      const otherSessionScope: McpInvocationContext.McpInvocationScope = {
+        ...parentScope,
+        requestNamespace: "other-session",
+        thread: { ...parentScope.thread, providerSessionId: "other-session" },
+      };
+      expect(yield* listIds("fix-logout")).toEqual([next.threadId]);
+      expect(yield* listIds("fix-logout", otherSessionScope)).toEqual([next.threadId]);
+
+      const ordinaryRes = yield* a.call(
+        "t3_thread_launch",
+        {
+          title: "Ordinary launch",
+          message: "Work locally.",
+          workspaceStrategy: { type: "worktree" },
+          clientRequestId: "ordinary-only",
+        },
+        parentScope,
+      );
+      expect(ordinaryRes.isError, JSON.stringify(ordinaryRes.content)).toBe(false);
+      const ordinaryId = (ordinaryRes.structuredContent as { threadId: ThreadId }).threadId;
+      expect(yield* listIds("ordinary-only")).toEqual([ordinaryId]);
+      expect(yield* listIds("ordinary-only", otherSessionScope)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("an auto launch whose answer is lost never starts a second thread", () =>
+  Effect.gen(function* () {
+    const nativeFetch = yield* FetchHttpClient.Fetch;
+    let lost = 0;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const response = await nativeFetch(input, init);
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      if (lost > 0 || !body.includes('"t3_thread_launch"')) return response;
+      lost += 1;
+      await response.text();
+      return new Response(null, { status: 503 });
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        const unconfirmed = yield* callAutoLaunch(a, "fix-login");
+        expect(unconfirmed.isError).toBe(true);
+        expect(JSON.stringify(unconfirmed.content)).toContain("may have started the thread");
+        const started = yield* Ref.get(thread.launched);
+        expect(started).not.toBeNull();
+        expect((yield* launchAuto(a, "fix-login")).threadId).toBe(started);
+        expect(yield* Ref.get(thread.launched)).toBe(started);
+        expect(yield* Ref.get(a.launchedHere)).toEqual([]);
+      }),
+    ).pipe(
+      Effect.provide(NodeHttpServer.layerTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+  }),
+);
+
+it.effect("an auto launch remembers its machine across a server restart", () =>
+  Effect.gen(function* () {
+    const nativeFetch = yield* FetchHttpClient.Fetch;
+    const forwardedRequestIds: Array<{ readonly tool: string; readonly clientRequestId: string }> =
+      [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      if (body.includes('"tools/call"')) {
+        try {
+          const parsed = JSON.parse(body) as {
+            params?: { name?: string; arguments?: { clientRequestId?: string } };
+          };
+          const tool = parsed.params?.name;
+          const clientRequestId = parsed.params?.arguments?.clientRequestId;
+          if (typeof tool === "string" && typeof clientRequestId === "string") {
+            forwardedRequestIds.push({ tool, clientRequestId });
+          }
+        } catch {
+          // Ignore non-JSON request bodies.
+        }
+      }
+      return nativeFetch(input, init);
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+
+        const first = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers, linking);
+            yield* seedParent(before);
+            yield* linkTo(before.links, b, "full-access");
+            yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0.1, memory: "none" });
+            return yield* launchAuto(before, "survive-restart");
+          }),
+        );
+        expect(first.environment).toEqual({ environmentId: box.environmentId, label: "Box" });
+
+        // After restart with a replacement provider session, even if Box is now overloaded,
+        // the same thread + clientRequestId replays on Box without duplicating locally, and
+        // remote t3_thread_list falls back to the same forwarded stable clientRequestId.
+        yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
+        const afterRestart = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const restarted = yield* makeLaptop(database, offers, linking);
+            const replacedSessionScope: McpInvocationContext.McpInvocationScope = {
+              ...parentScope,
+              requestNamespace: "session-after-restart",
+              thread: {
+                ...parentScope.thread,
+                providerSessionId: "session-after-restart",
+              },
+            };
+            const replayed = yield* launchAuto(
+              restarted,
+              "survive-restart",
+              {},
+              replacedSessionScope,
+            );
+            expect(yield* Ref.get(restarted.launchedHere)).toEqual([]);
+            const remoteList = yield* restarted.call(
+              "t3_thread_list",
+              {
+                environmentId: box.environmentId,
+                projectId: boxProject,
+                clientRequestId: "survive-restart",
+              },
+              replacedSessionScope,
+            );
+            expect(remoteList.isError, JSON.stringify(remoteList.content)).toBe(false);
+            return replayed;
+          }),
+        );
+        expect(afterRestart.threadId).toBe(first.threadId);
+        expect(afterRestart.environment).toEqual({
+          environmentId: box.environmentId,
+          label: "Box",
+        });
+        const launchIds = forwardedRequestIds
+          .filter((entry) => entry.tool === "t3_thread_launch")
+          .map((entry) => entry.clientRequestId);
+        const listIds = forwardedRequestIds
+          .filter((entry) => entry.tool === "t3_thread_list")
+          .map((entry) => entry.clientRequestId);
+        expect(launchIds.length).toBe(2);
+        expect(launchIds[0]).toBe(launchIds[1]);
+        expect(listIds.length).toBe(2);
+        expect(listIds[0]).not.toBe(launchIds[0]);
+        expect(listIds[1]).toBe(launchIds[0]);
+      }),
+    ).pipe(
+      Effect.provide(NodeHttpServer.layerTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+  }),
+);
+
+it.effect("an auto launch that no other machine can do right starts here", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const refused = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* makeLaptop(database, offers);
+          yield* seedParent(before);
+          yield* linkTo(before.links, b, "auto-accept-edits");
+          const narrowerLink = yield* launchAuto(before, "narrower-link");
+          yield* linkTo(before.links, b, "full-access");
+          const unpublishedBase = yield* launchAuto(before, "unpublished-base", {
+            workspaceStrategy: { type: "worktree", baseRef: "feature", startFromOrigin: true },
+          });
+          const fromLink = yield* launchAuto(
+            before,
+            "from-link",
+            { projectId: "project:laptop", modelSelection },
+            {
+              ...parentScope,
+              requestNamespace: "client:studio",
+              thread: undefined,
+              client: { sessionId: "studio", label: "Studio", access: "full-access", linked: true },
+            },
+          );
+          const inCheckout = yield* callAutoLaunch(before, "in-checkout", {
+            workspaceStrategy: { type: "root" },
+          });
+          expect(inCheckout.isError).toBe(true);
+          expect(JSON.stringify(inCheckout.content)).toContain("invalid_request");
+
+          yield* Ref.set(thread.branchTaken, true);
+          const refusedThere = yield* launchAuto(before, "refused-there");
+          expect(refusedThere.environment).toEqual({
+            environmentId: laptop.environmentId,
+            label: "Laptop",
+          });
+          expect(yield* Ref.get(before.launchedHere)).toEqual(
+            [narrowerLink, unpublishedBase, fromLink, refusedThere].map(({ threadId }) => threadId),
+          );
+          return refusedThere;
+        }),
+      );
+
+      // The box would take it now, and the restart forgot that it had not.
+      yield* Ref.set(thread.branchTaken, false);
+      const after = yield* makeLaptop(database, offers);
+      yield* linkTo(after.links, b, "full-access");
+      expect((yield* launchAuto(after, "refused-there")).threadId).toBe(refused.threadId);
+      expect(yield* Ref.get(thread.launched)).toBeNull();
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a scheduled task with runsOn auto runs on the linked machine with room, follows its outcome, and honors Never auto",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        const sql = yield* SqlitePersistence.layerMemory.pipe(
+          Layer.build,
+          Effect.map((ctx) => Context.get(ctx, SqlClient.SqlClient)),
+        );
+        const localLaunches = yield* Ref.make<Array<string>>([]);
+        const remotePlacementLayer = UltraScheduledTaskPlacement.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(AutoLaunch.AutoLaunch, a.autoLaunch),
+              Layer.succeed(PeerForwarding.PeerForwarding, a.forwarding),
+              Layer.succeed(PeerLinks.PeerLinks, a.links),
+              Layer.succeed(ServerEnvironment.ServerEnvironment, a.environment),
+              Layer.succeed(
+                UltraScheduledTaskPlacement.RemoteFollowRetrySchedule,
+                Schedule.recurs(1),
+              ),
+            ),
+          ),
+        );
+        const layer = makeScheduledTaskServiceLayer({
+          sql,
+          remotePlacementLayer,
+          scheduler: { register: () => Effect.void },
+          decorateLaunch: (real) => ({
+            ...real,
+            isNonGitProject: () => Effect.succeed(false),
+            launch: (input) =>
+              Ref.update(localLaunches, (all) => [...all, input.title]).pipe(
+                Effect.as(
+                  makeStubLaunchResult(
+                    ThreadId.make(`thread:local-sched:${input.commandId}`),
+                    input,
+                  ),
+                ),
+              ),
+          }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ScheduledTaskService.ScheduledTaskService;
+          const id = ScheduledTaskId.make("task:two-machine-auto");
+          yield* service.upsert({
+            id,
+            title: "Nightly audit",
+            prompt: "Run the nightly audit.",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            projectId: ProjectId.make("project:laptop"),
+            threadMode: "new_thread",
+            runsOn: "auto",
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: GitRefName.make("origin/main"),
+              startFromOrigin: true,
+            },
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          });
+
+          // 1. Box has room -> runs on Box, records lastRunElsewhere, clears lastRunInProgress when Box ends.
+          const done = yield* Stream.runCollect(
+            service
+              .subscribeList()
+              .pipe(
+                Stream.takeUntil((list) =>
+                  list.tasks.some(
+                    (task) =>
+                      task.id === id && task.runCount === 1 && task.lastRunInProgress !== true,
+                  ),
+                ),
+              ),
+          ).pipe(Effect.forkChild);
+          const first = yield* service.runNow({ id });
+          const boxThreadId = yield* Ref.get(thread.launched);
+          expect(boxThreadId).not.toBeNull();
+          expect(first.threadId).toBe(boxThreadId);
+          expect(first.task.lastRunInProgress).toBe(true);
+          expect(first.task.lastRunElsewhere).toEqual({
+            environmentId: box.environmentId,
+            label: "Box",
+            threadId: boxThreadId,
+          });
+          expect(yield* Ref.get(localLaunches)).toEqual([]);
+
+          yield* Ref.set(thread.reply, "Audit passed.");
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+          yield* Fiber.join(done);
+          const settled = yield* service.find(id);
+          expect(settled?.lastRunInProgress).toBeUndefined();
+          expect(settled?.lastRunStatus).toBe("succeeded");
+
+          // 2. Box sets Never auto -> stays on Laptop and clears lastRunElsewhere.
+          yield* a.forwarding.call(
+            parentScope,
+            EnvironmentToolkit.tools.t3_environment_preferences_update,
+            box.environmentId,
+            { neverAuto: true },
+          );
+          yield* TestClock.adjust("1 second");
+          const stayed = yield* service.runNow({ id });
+          expect(stayed.task.lastRunElsewhere).toBeUndefined();
+          expect(yield* Ref.get(localLaunches)).toEqual(["Nightly audit"]);
+
+          // 3. Box clears Never auto and Laptop sets Never auto -> outgoing run STILL goes to Box.
+          yield* a.forwarding.call(
+            parentScope,
+            EnvironmentToolkit.tools.t3_environment_preferences_update,
+            box.environmentId,
+            { neverAuto: false },
+          );
+          yield* a.settings.updateSettings({ neverAuto: true });
+          yield* TestClock.adjust("1 second");
+          const outgoing = yield* service.runNow({ id });
+          expect(outgoing.task.lastRunElsewhere).toMatchObject({
+            environmentId: box.environmentId,
+            label: "Box",
+          });
+          expect(yield* Ref.get(localLaunches)).toEqual(["Nightly audit"]);
+        }).pipe(Effect.provide(layer));
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("follows an open task again after the laptop restarts", () =>

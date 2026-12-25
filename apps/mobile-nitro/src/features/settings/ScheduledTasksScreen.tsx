@@ -17,6 +17,14 @@ import {
   SCHEDULED_TASK_SEND_MODE_COPY,
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
+import {
+  effectiveScheduledTaskRunsOn,
+  SCHEDULED_TASK_RUNS_ON_COPY,
+  SCHEDULED_TASK_RUNS_ON_OPTIONS,
+  SCHEDULED_TASK_STAYS_HERE_REASON,
+  scheduledTaskLastRunElsewhereMessage,
+  scheduledTaskRunsOnUpsertValue,
+} from "@t3tools/client-runtime/scheduled-task-runs-on";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
@@ -35,8 +43,10 @@ import {
   ProjectId,
   resolveProjectProviderInstanceEnabled,
   resolveReportedProviderEnabled,
+  scheduledTaskStaysHere,
   trimAsciiWhitespace,
   type EnvironmentId,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type ScheduledTask,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
@@ -51,6 +61,7 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { type MessageResolver, useLocale, useMessages } from "../../i18n/messages.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentSession, serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
@@ -124,6 +135,7 @@ export function alertFailure(title: string, result: AtomCommandResult<unknown, u
 export function ScheduledTasksScreen() {
   const m = useMessages();
   const targets = useAtomValue(settingsTargetsAtom);
+  const knownEnvironmentIds = new Set(targets.map((target) => target.environmentId));
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
@@ -135,7 +147,12 @@ export function ScheduledTasksScreen() {
         <Note>{m(msg("Connect an environment to view and create scheduled tasks."))}</Note>
       ) : null}
       {targets.map((target) => (
-        <EnvironmentTasks key={target.environmentId} target={target} now={now} />
+        <EnvironmentTasks
+          key={target.environmentId}
+          target={target}
+          knownEnvironmentIds={knownEnvironmentIds}
+          now={now}
+        />
       ))}
     </SettingsPage>
   );
@@ -157,7 +174,11 @@ function taskSummary(
     : schedule;
 }
 
-function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now: number }) {
+function EnvironmentTasks(props: {
+  readonly target: SettingsTarget;
+  readonly knownEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly now: number;
+}) {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
@@ -216,65 +237,94 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
           {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
         />
       )}
-      {tasks.map((task) => (
-        <View
-          key={task.id}
-          layout={{
-            flexDirection: "row",
-            alignItems: "flex-start",
-            gap: 4,
-            paddingLeft: 18,
-            paddingRight: 10,
-            paddingTop: 12,
-            paddingBottom: 12,
-          }}
-        >
-          <Pressable onPress={() => edit(task)} layout={{ flex: 1, gap: 4 }}>
-            <Text fontSize={17} color={theme.foreground} numberOfLines={1} iosRenderer="label">
-              {task.title}
-            </Text>
-            <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-              {taskSummary(task, data?.timeZone, props.now, m, locale)}
-            </Text>
-            {task.blockedByPolicy ? (
-              <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-                {task.blockedByPolicy}
-              </Text>
-            ) : null}
-            {task.lastRunError ? (
-              <Text fontSize={14} color={theme.danger} numberOfLines={2}>
-                {m(msg`Last run failed: ${{ error: task.lastRunError }}`)}
-              </Text>
-            ) : null}
-          </Pressable>
-          <EllipsisMenu
-            accessibilityTitle={m(msg`Actions for ${{ title: task.title }}`)}
-            items={[
-              { id: "edit", title: m(msg("Edit")) },
-              {
-                id: "toggle",
-                title: task.enabled ? m(msg("Pause")) : m(msg("Resume")),
-                disabled: !canOperate,
-              },
-              ...(task.schedule.type === "webhook"
-                ? []
-                : [{ id: "run", title: m(msg("Run now")), disabled: !canOperate }]),
-              { id: "delete", title: m(msg("Delete")), destructive: true, disabled: !canOperate },
-            ]}
-            onSelect={(id) => {
-              if (id === "edit") edit(task);
-              else if (id === "delete") {
-                void showAlert(m(msg("Delete task?")), task.title, [
-                  { title: m(msg("Cancel")), style: "cancel" },
-                  { title: m(msg("Delete")), style: "destructive" },
-                ]).then((choice) => {
-                  if (choice === 1) void act(task, "delete");
-                });
-              } else if (id === "toggle" || id === "run") void act(task, id);
+      {tasks.map((task) => {
+        const elsewhereMessage = scheduledTaskLastRunElsewhereMessage(task);
+        const canOpenLastRunElsewhere =
+          task.lastRunElsewhere?.threadId != null &&
+          props.knownEnvironmentIds.has(task.lastRunElsewhere.environmentId);
+        return (
+          <View
+            key={task.id}
+            layout={{
+              flexDirection: "row",
+              alignItems: "flex-start",
+              gap: 4,
+              paddingLeft: 18,
+              paddingRight: 10,
+              paddingTop: 12,
+              paddingBottom: 12,
             }}
-          />
-        </View>
-      ))}
+          >
+            <Pressable onPress={() => edit(task)} layout={{ flex: 1, gap: 4 }}>
+              <Text fontSize={17} color={theme.foreground} numberOfLines={1} iosRenderer="label">
+                {task.title}
+              </Text>
+              <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
+                {taskSummary(task, data?.timeZone, props.now, m, locale)}
+              </Text>
+              {elsewhereMessage !== null ? (
+                <Text fontSize={14} color={theme.secondary} numberOfLines={1}>
+                  {m(elsewhereMessage)}
+                </Text>
+              ) : task.runsOn === "auto" ? (
+                <Text fontSize={14} color={theme.secondary} numberOfLines={1}>
+                  {m(SCHEDULED_TASK_RUNS_ON_COPY.auto.label)}
+                </Text>
+              ) : null}
+              {task.blockedByPolicy ? (
+                <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
+                  {task.blockedByPolicy}
+                </Text>
+              ) : null}
+              {task.lastRunError ? (
+                <Text fontSize={14} color={theme.danger} numberOfLines={2}>
+                  {m(msg`Last run failed: ${{ error: task.lastRunError }}`)}
+                </Text>
+              ) : null}
+            </Pressable>
+            <EllipsisMenu
+              accessibilityTitle={m(msg`Actions for ${{ title: task.title }}`)}
+              items={[
+                { id: "edit", title: m(msg("Edit")) },
+                ...(canOpenLastRunElsewhere
+                  ? [{ id: "last-run-thread", title: m(msg("Open last run")) }]
+                  : []),
+                {
+                  id: "toggle",
+                  title: task.enabled ? m(msg("Pause")) : m(msg("Resume")),
+                  disabled: !canOperate,
+                },
+                ...(task.schedule.type === "webhook"
+                  ? []
+                  : [{ id: "run", title: m(msg("Run now")), disabled: !canOperate }]),
+                {
+                  id: "delete",
+                  title: m(msg("Delete")),
+                  destructive: true,
+                  disabled: !canOperate,
+                },
+              ]}
+              onSelect={(id) => {
+                if (id === "edit") edit(task);
+                else if (id === "last-run-thread" && task.lastRunElsewhere?.threadId != null) {
+                  openAppLink({
+                    kind: "thread",
+                    environmentId: task.lastRunElsewhere.environmentId,
+                    threadId: task.lastRunElsewhere.threadId,
+                  });
+                } else if (id === "delete") {
+                  void showAlert(m(msg("Delete task?")), task.title, [
+                    { title: m(msg("Cancel")), style: "cancel" },
+                    { title: m(msg("Delete")), style: "destructive" },
+                  ]).then((choice) => {
+                    if (choice === 1) void act(task, "delete");
+                  });
+                } else if (id === "toggle" || id === "run") void act(task, id);
+              }}
+            />
+          </View>
+        );
+      })}
       {canOperate ? (
         <ActionRow
           key="new"
@@ -517,6 +567,24 @@ function ScheduledTaskEditor(props: {
     config?.environment.capabilities.oneTimeSchedules === true || task?.schedule.type === "once";
   const offersThreadModes = config?.environment.capabilities.scheduledTaskThreadModes === true;
   const offersGateScripts = config?.environment.capabilities.scheduledTaskGateScripts === true;
+  const offersRunsOn = config?.environment.capabilities.scheduledTaskRunsOn === true;
+  const draftWorkspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy =
+    draft.workspace === "root"
+      ? { type: "root" }
+      : draft.workspace === "existing_worktree"
+        ? { type: "existing_worktree", worktreePath: draft.checkoutPath.trim() }
+        : {
+            type: "worktree",
+            baseRef: worktreeBaseRef,
+            startFromOrigin: draft.startFromOrigin,
+          };
+  const staysHereReason = scheduledTaskStaysHere({
+    threadId: draft.threadId,
+    threadMode: draft.threadMode,
+    gateScript: offersGateScripts ? draft.gateScript.trim() || null : null,
+    workspaceStrategy: draftWorkspaceStrategy,
+  });
+  const effectiveRunsOn = effectiveScheduledTaskRunsOn(draft.runsOn, staysHereReason);
 
   const updateDraft = (update: (current: ScheduledTaskDraft) => ScheduledTaskDraft) =>
     updateScheduledTaskEditorDraft(update, sessionKey);
@@ -534,6 +602,7 @@ function ScheduledTaskEditor(props: {
       threadId: null,
       modelSelection: nextModel,
       modelSelectionIsExplicit: false,
+      runsOn: "here" as const,
       baseRef: "",
       checkoutPath: "",
     };
@@ -632,6 +701,28 @@ function ScheduledTaskEditor(props: {
       );
       return;
     }
+    const workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy =
+      currentDraft.workspace === "root"
+        ? { type: "root" }
+        : currentDraft.workspace === "existing_worktree"
+          ? { type: "existing_worktree", worktreePath: currentDraft.checkoutPath.trim() }
+          : {
+              type: "worktree",
+              baseRef: worktreeBaseRef,
+              startFromOrigin: currentDraft.startFromOrigin,
+            };
+    const saveStaysHereReason = scheduledTaskStaysHere({
+      threadId: currentDraft.threadId,
+      threadMode: currentDraft.threadMode,
+      gateScript: offersGateScripts ? currentDraft.gateScript.trim() || null : null,
+      workspaceStrategy,
+    });
+    const runsOn = scheduledTaskRunsOnUpsertValue({
+      offersRunsOn,
+      runsOn: currentDraft.runsOn,
+      savedRunsOn: task?.runsOn,
+      staysHereReason: saveStaysHereReason,
+    });
     const input: ScheduledTaskUpsertInput = {
       ...(task === null ? {} : { id: task.id, requireExisting: true }),
       title: currentDraft.title.trim(),
@@ -650,16 +741,8 @@ function ScheduledTaskEditor(props: {
       ...(currentDraft.sendMode === (task?.sendMode ?? "queue")
         ? {}
         : { sendMode: currentDraft.sendMode }),
-      workspaceStrategy:
-        currentDraft.workspace === "root"
-          ? { type: "root" }
-          : currentDraft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: currentDraft.checkoutPath.trim() }
-            : {
-                type: "worktree",
-                baseRef: worktreeBaseRef,
-                startFromOrigin: currentDraft.startFromOrigin,
-              },
+      ...(runsOn !== undefined ? { runsOn } : {}),
+      workspaceStrategy,
       runtimeMode:
         clampManagedRuntimeMode(config?.managedPolicy, currentDraft.runtimeMode) ??
         currentDraft.runtimeMode,
@@ -1025,6 +1108,39 @@ function ScheduledTaskEditor(props: {
           />
         ) : null}
       </GroupedSection>
+      {offersRunsOn ? (
+        <GroupedSection
+          footer={
+            staysHereReason !== undefined
+              ? m(SCHEDULED_TASK_STAYS_HERE_REASON[staysHereReason])
+              : m(SCHEDULED_TASK_RUNS_ON_COPY[effectiveRunsOn].description)
+          }
+        >
+          <ValueRow
+            label={m(msg("Start runs on"))}
+            value={m(SCHEDULED_TASK_RUNS_ON_COPY[effectiveRunsOn].label)}
+            chevron="down"
+            disabled={disabled || staysHereReason !== undefined}
+            menu={
+              <MenuOverlay
+                accessibilityTitle={`${m(msg("Start runs on"))}, ${m(SCHEDULED_TASK_RUNS_ON_COPY[effectiveRunsOn].label)}`}
+                items={SCHEDULED_TASK_RUNS_ON_OPTIONS.map((option) => ({
+                  id: option,
+                  title: m(SCHEDULED_TASK_RUNS_ON_COPY[option].label),
+                  group: "runs-on",
+                  on: effectiveRunsOn === option,
+                }))}
+                onSelect={(id) => {
+                  const option = SCHEDULED_TASK_RUNS_ON_OPTIONS.find(
+                    (candidate) => candidate === id,
+                  );
+                  if (option) updateDraft((current) => ({ ...current, runsOn: option }));
+                }}
+              />
+            }
+          />
+        </GroupedSection>
+      ) : null}
       <GroupedSection
         title={m(msg({ context: "noun, section heading" })`Schedule`)}
         {...(draft.schedule.mode === "fixed_time"
