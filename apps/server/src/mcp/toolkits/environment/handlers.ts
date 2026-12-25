@@ -48,6 +48,7 @@ export function preferences(settings: ServerSettings) {
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
+    neverAuto,
     backgroundActivity,
     sourceControlWritingStyle,
   } = settings;
@@ -56,6 +57,7 @@ export function preferences(settings: ServerSettings) {
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
+    neverAuto: neverAuto === true,
     backgroundActivity: { profile: backgroundActivity.profile },
     sourceControlWritingStyle: {
       ...sourceControlWritingStyle,
@@ -316,7 +318,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         ...(descriptor.alwaysOn === undefined ? {} : { alwaysOn: descriptor.alwaysOn }),
         ...(descriptor.patches === undefined ? {} : { patches: descriptor.patches }),
         preferences: preferences(current),
-        takesAutoTasks: true as const,
+        ...(current.neverAuto === true ? {} : { takesAutoTasks: true as const }),
         machine: yield* machine,
       };
     }),

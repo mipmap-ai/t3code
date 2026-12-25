@@ -28,6 +28,8 @@ const PreferenceFields = {
   defaultThreadEnvMode: ServerSettings.fields.defaultThreadEnvMode,
   newWorktreesStartFromOrigin: ServerSettings.fields.newWorktreesStartFromOrigin,
   enableProviderUpdateChecks: ServerSettings.fields.enableProviderUpdateChecks,
+  /** Absent from older servers. */
+  neverAuto: Schema.optionalKey(Schema.Boolean),
   backgroundActivity: Schema.Struct({ profile: BackgroundActivityProfileSelection }),
   sourceControlWritingStyle: Schema.Struct({
     mode: Schema.String,
@@ -78,7 +80,7 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
     alwaysOn: ExecutionEnvironmentDescriptor.fields.alwaysOn,
     patches: ExecutionEnvironmentDescriptor.fields.patches,
     preferences: Schema.Struct(PreferenceFields),
-    /** Absent from older servers, which may refuse the worktree such a task starts in. */
+    /** Absent while set to Never auto, and from older servers, which may refuse the worktree such a task starts in. */
     takesAutoTasks: Schema.optionalKey(Schema.Literal(true)),
     /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
@@ -95,6 +97,9 @@ const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update"
     defaultThreadEnvMode: ServerSettingsPatch.fields.defaultThreadEnvMode,
     newWorktreesStartFromOrigin: ServerSettingsPatch.fields.newWorktreesStartFromOrigin,
     enableProviderUpdateChecks: ServerSettingsPatch.fields.enableProviderUpdateChecks,
+    neverAuto: Schema.optionalKey(
+      Schema.Boolean.annotate({ description: "Auto never picks this machine." }),
+    ),
     backgroundActivity: Schema.optionalKey(Schema.Struct({ profile: BackgroundActivityProfile })),
     sourceControlWritingStyle: ServerSettingsPatch.fields.sourceControlWritingStyle,
   }),
