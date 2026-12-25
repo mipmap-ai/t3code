@@ -1771,6 +1771,7 @@ it.effect(
         maxInteractionMode: "default",
         allowElevatedScheduling: false,
         requireEnabled: true,
+        mayNotStart: expect.any(Function),
       });
 
       // Reset to approval-required and test UI pause right before MCP run.
@@ -4393,7 +4394,24 @@ it.effect("creates, keeps, changes and clears a Bot's fallback model", () => {
       expect(bot?.fallbackModelSelection).toEqual(expected);
       expect(bot?.modelSelection).toEqual(DEFAULT_MODEL);
     }
-  }).pipe(Effect.provide(fullLayer));
+
+    // Once the user bans the fallback, agents may not set up work that could start on it.
+    const schedule = { type: "interval", everyMs: 3_600_000 };
+    const trigger = { action: "upsert_trigger", botId, triggerTitle: "Hourly", schedule };
+    const { trigger: paused } = yield* accept({ ...trigger, enabled: false });
+    yield* (yield* ModelRoutingService).addBan({ canonicalModel: fallback.model, reason: "slow" });
+    for (const args of [
+      { action: "set_enabled", botId, enabled: true },
+      { action: "update", botId, enabled: true },
+      trigger,
+      { action: "upsert_trigger", botId, taskId: paused?.taskId, enabled: true },
+    ])
+      expect([args, yield* manage(args)]).toMatchObject([
+        args,
+        { ok: false, error: { message: expect.stringContaining("banned claude-test") } },
+      ]);
+    yield* accept({ action: "run", botId });
+  }).pipe(Effect.provide(fullLayer.pipe(Layer.provideMerge(ModelRoutingInMemory.layer()))));
 });
 
 it.effect("gives a new Bot a 15-minute run limit unless its creator chooses one", () => {

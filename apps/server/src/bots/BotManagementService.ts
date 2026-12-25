@@ -682,10 +682,7 @@ const make = Effect.gen(function* () {
 
   const callerGrant = (
     provenance: CallerProvenance,
-    extra: Pick<
-      BotCallerGrant,
-      "requireEnabled" | "preserveEnabled" | "withholdFallbackModel"
-    > = {},
+    extra: Pick<BotCallerGrant, "requireEnabled" | "preserveEnabled" | "mayNotStart"> = {},
   ): BotCallerGrant => ({
     maxRuntimeMode: provenance.caller.limits.runtimeMode,
     maxInteractionMode: provenance.caller.limits.interactionMode,
@@ -847,18 +844,18 @@ const make = Effect.gen(function* () {
   );
 
   /** Agents never start a banned model, so a run they ask for keeps to the primary instead. */
-  const runGrant = Effect.fn("BotManagementService.runGrant")(function* (
-    provenance: CallerProvenance,
-    bot: UltraBot,
-  ) {
-    const banned =
-      bot.fallbackModelSelection != null &&
-      (yield* Effect.isFailure(refuseBanned(bot.fallbackModelSelection)));
-    return callerGrant(provenance, {
+  const runGrant = (provenance: CallerProvenance) =>
+    callerGrant(provenance, {
       requireEnabled: true,
-      ...(banned ? { withholdFallbackModel: true } : {}),
+      mayNotStart: (selection) => Effect.isFailure(refuseBanned(selection)),
     });
-  });
+
+  /** For enabling work that later starts on its own, with either of the Bot's models. */
+  const refuseBannedBot = (bot: Pick<UltraBot, "modelSelection" | "fallbackModelSelection">) =>
+    Effect.andThen(
+      refuseBanned(bot.modelSelection),
+      bot.fallbackModelSelection ? refuseBanned(bot.fallbackModelSelection) : Effect.void,
+    );
 
   const buildLocalCandidates = Effect.fn("BotManagementService.buildLocalCandidates")(function* (
     scope: McpInvocationContext.McpInvocationScope,
@@ -1984,6 +1981,8 @@ const make = Effect.gen(function* () {
                 input.fallbackModelSelection,
                 existing.fallbackModelSelection ?? undefined,
               );
+            } else if (input.enabled === true && nextFallback) {
+              yield* refuseBanned(nextFallback);
             }
 
             const nextRuntimeMode = yield* resolveRuntimeMode(
@@ -2149,7 +2148,7 @@ const make = Effect.gen(function* () {
             const botTriggers = listed.tasks.filter((task) => task.botId === existing.id);
             yield* assertBotWithinCallerLimits(provenance, existing, botTriggers);
             if (targetEnabled) {
-              yield* refuseBanned(existing.modelSelection);
+              yield* refuseBannedBot(existing);
               const policyDenial = managedRuntimeModeDenial(
                 serverSettings.managedPolicy,
                 existing.runtimeMode,
@@ -2253,7 +2252,7 @@ const make = Effect.gen(function* () {
                   id: bot.id,
                   assignment: input.assignment?.trim() ?? "",
                 },
-                { grant: yield* runGrant(provenance, bot) },
+                { grant: runGrant(provenance) },
               )
               .pipe(
                 Effect.mapError((error) =>
@@ -2358,7 +2357,7 @@ const make = Effect.gen(function* () {
               if (!input.schedule) {
                 return yield* fail("invalid_request", "Creating a trigger requires `schedule`.");
               }
-              if (input.enabled !== false) yield* refuseBanned(bot.modelSelection);
+              if (input.enabled !== false) yield* refuseBannedBot(bot);
               const title = input.triggerTitle ?? bot.name;
               const upsertInput: ScheduledTaskUpsertInput = {
                 ...(input.taskId === undefined ? {} : { id: input.taskId }),
@@ -2465,7 +2464,7 @@ const make = Effect.gen(function* () {
               );
             }
 
-            if (input.enabled === true) yield* refuseBanned(bot.modelSelection);
+            if (input.enabled === true) yield* refuseBannedBot(bot);
             const nextSchedule = input.schedule ?? existingTask.schedule;
 
             const upsertInput: ScheduledTaskUpsertInput = {
@@ -2611,7 +2610,7 @@ const make = Effect.gen(function* () {
       .botCommand(
         { type: "run", id: bot.id, assignment },
         {
-          grant: yield* runGrant(provenance, bot),
+          grant: runGrant(provenance),
           invoker: { threadId: scope.thread.threadId },
           requireMcpExposed: { expectedBotId: bot.id, expectedToolName: input.toolName },
           ...(provenance.caller.caller ? { invokerTitle: provenance.caller.caller.title } : {}),

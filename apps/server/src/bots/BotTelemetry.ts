@@ -122,21 +122,6 @@ interface BotAttribution {
   readonly botFallbackReason: BotFallbackReason | null;
 }
 
-/** The model role an earlier attempt at this run recorded with its request. */
-export const readBotRunModelRole = Effect.fn("BotTelemetry.readBotRunModelRole")(function* (
-  sql: SqlClient.SqlClient,
-  messageId: string,
-) {
-  const [row] = yield* sql<{
-    role: BotModelRole | null;
-    fallbackReason: BotFallbackReason | null;
-  }>`
-    SELECT json_extract(payload_json, '$.botModelRole') AS role,
-      json_extract(payload_json, '$.botFallbackReason') AS fallbackReason
-    FROM ultra_bot_telemetry_events WHERE event_id = ${`bot.run.requested:${messageId}`}`;
-  return row?.role ? { role: row.role, fallbackReason: row.fallbackReason } : undefined;
-});
-
 // A trigger can change or be deleted before a turn ends. Use the request's captured schedule type.
 export const readBotAttribution = Effect.fn("BotTelemetry.readBotAttribution")(function* (
   sql: SqlClient.SqlClient,

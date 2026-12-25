@@ -3059,7 +3059,11 @@ const make = Effect.gen(function* () {
           limits,
         );
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
-        if (input.enabled === true) yield* refuseBanned((ownerBot ?? existing).modelSelection);
+        if (input.enabled === true) {
+          yield* refuseBanned((ownerBot ?? existing).modelSelection);
+          if (ownerBot?.fallbackModelSelection)
+            yield* refuseBanned(ownerBot.fallbackModelSelection);
+        }
         const bot = yield* botAuthority(scope, existing, parent);
         const grant = scheduledTaskCallerGrant(limits, bot);
         if (existing.botId !== undefined) {

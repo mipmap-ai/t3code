@@ -126,6 +126,7 @@ import {
   isBotJobContinuation,
   isDirectUserInitiatedMessage,
 } from "../bots/BotConversation.ts";
+import { makeBotModelChooser } from "../bots/BotModelSelection.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
@@ -1970,6 +1971,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const botModels = yield* makeBotModelChooser;
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -8593,14 +8595,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
-    // A Bot always answers with its own saved model, whatever the client's picker last held.
+    // A Bot always answers with its own saved models, whatever the client's picker last held.
     const directBot = isDirectUserInitiatedMessage(requested)
-      ? yield* projectionStore.getThreadBot(requested.threadId).pipe(mapDispatchError(requested))
+      ? yield* projectionStore.getBotMessageModel(requested).pipe(mapDispatchError(requested))
       : undefined;
     const command =
       directBot === undefined
         ? requested
-        : { ...requested, modelSelection: directBot.modelSelection };
+        : {
+            ...requested,
+            modelSelection:
+              directBot.requested ??
+              (yield* botModels.choose(directBot.bot, directBot.workspaceRoot)).selection,
+          };
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -8997,7 +9004,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The host carries out avatar requests at turn start, which steering would skip.
     if (
       directBot !== undefined &&
-      isBotAvatarRequest(directBot, command) &&
+      isBotAvatarRequest(directBot.bot, command) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
       dispatchMode = { type: "queue_after_active" };

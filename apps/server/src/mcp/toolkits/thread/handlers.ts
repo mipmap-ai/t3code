@@ -213,6 +213,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const refuseBanned = yield* bannedModelRefusal;
       const owner = bots?.find((bot) => bot.id === requested.botId);
       yield* refuseBanned((owner ?? requested).modelSelection);
+      if (owner?.fallbackModelSelection) yield* refuseBanned(owner.fallbackModelSelection);
       const { task, threadId } = yield* scheduler
         .runNow({ id: input.taskId })
         .pipe(

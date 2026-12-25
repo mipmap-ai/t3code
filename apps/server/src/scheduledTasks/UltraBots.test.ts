@@ -31,6 +31,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { UltraBotCloud } from "./UltraBotCloud.ts";
@@ -63,6 +64,8 @@ function makeBot(id: string, overrides: Partial<UltraBot> = {}): UltraBot {
 function makeTestLayer(options?: {
   readonly policy?: ManagedPolicyDocument;
   readonly providers?: () => ReadonlyArray<ServerProvider>;
+  /** Whether each provider's first check is still running. */
+  readonly checking?: () => boolean;
   readonly onLaunch?: (input: {
     readonly threadId: ThreadId;
     readonly runtimeMode: RuntimeMode;
@@ -87,7 +90,14 @@ function makeTestLayer(options?: {
     Layer.succeed(UltraBotCloud, null),
     Layer.succeed(ProviderRegistry.ProviderRegistry, {
       getProviders: Effect.sync(() => options?.providers?.() ?? []),
+      refreshWorkspaceSnapshot: () => Effect.sync(() => options?.providers?.() ?? []),
     } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+    Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+      getInstance: () =>
+        Effect.succeed({
+          snapshot: { isAwaitingFirstCheck: Effect.sync(() => options?.checking?.() ?? false) },
+        }),
+    } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]),
     Layer.succeed(ThreadManagementService.ThreadManagementService, {
       getThreadShell: () => Effect.succeed(null),
       dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [], replayed: false }),
@@ -1542,6 +1552,10 @@ it.effect("runs every direct message as a composer job, and records its refusals
         dispatch: "local",
         threadMode: "new_thread",
         limitMinutes: null,
+        provider: "unknown",
+        model: null,
+        botModelRole: "primary",
+        botFallbackReason: null,
       });
 
     yield* sql`INSERT INTO orchestration_v2_projection_provider_turns(provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, payload_json)
@@ -1816,7 +1830,11 @@ const usedUp: Partial<ServerProvider> = {
 
 it.effect("starts a Bot on its fallback model only when the primary cannot run and it can", () => {
   let providers: ReadonlyArray<ServerProvider> = [];
-  const { layer, launched } = makeTestLayer({ providers: () => providers });
+  let checking = false;
+  const { layer, launched } = makeTestLayer({
+    providers: () => providers,
+    checking: () => checking,
+  });
   return Effect.gen(function* () {
     const bots = yield* makeBots;
     const sql = yield* SqlClient.SqlClient;
@@ -1824,14 +1842,36 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
     const bot = makeBot("bot-fallback", { fallbackModelSelection: FALLBACK });
     yield* bots.command({ type: "save", create: true, bot }, noopResume);
 
+    yield* sql`INSERT INTO projection_projects(project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES(${PROJECT_ID}, 'Project', '/repo', '[]', '2026-06-01', '2026-06-01')`;
+
     const ready = makeProvider(FALLBACK);
+    const other = { ...MODEL, model: "another" };
+    /** A primary whose own list lacks the model, which only this folder's scan offers. */
+    const offeredIn = (cwd: string) =>
+      makeProvider(other, {
+        workspaceSnapshots: [
+          {
+            cwd,
+            checkedAt: "2026-06-01T12:00:00.000Z",
+            models: makeProvider(MODEL).models,
+            slashCommands: [],
+            skills: [],
+          },
+        ],
+      });
+    const antigravity = ProviderDriverKind.make("antigravity");
     const withheld: BotCallerGrant = {
       maxRuntimeMode: "full-access",
       maxInteractionMode: "default",
-      withholdFallbackModel: true,
+      mayNotStart: () => Effect.succeed(true),
     };
     const cases: ReadonlyArray<
-      readonly [string | null, ReadonlyArray<ServerProvider>, BotCallerGrant?]
+      readonly [
+        string | null,
+        ReadonlyArray<ServerProvider>,
+        { readonly grant?: BotCallerGrant; readonly checking?: true }?,
+      ]
     > = [
       [null, [makeProvider(MODEL), ready]],
       ["usage_limited", [makeProvider(MODEL, usedUp), ready]],
@@ -1842,18 +1882,38 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
         "provider_unauthenticated",
         [makeProvider(MODEL, { auth: { status: "unauthenticated" } }), ready],
       ],
-      ["model_unavailable", [makeProvider({ ...MODEL, model: "another" }), ready]],
-      // Neither a provider still starting up nor an unusable fallback moves the run.
-      [null, [makeProvider(MODEL, { installed: false, status: "warning" }), ready]],
+      // A driver this build lacks also reports itself disabled.
+      [
+        "provider_unavailable",
+        [makeProvider(MODEL, { enabled: false, availability: "unavailable" }), ready],
+      ],
+      ["model_unavailable", [makeProvider(other), ready]],
+      ["model_unavailable", [makeProvider(other, { driver: antigravity }), ready]],
+      // Antigravity still runs a saved model that names a listed family plus its effort.
+      [null, [makeProvider({ ...MODEL, model: "gpt" }, { driver: antigravity }), ready]],
+      // Only the Bot's own folder counts, not one that another project uses.
+      ["model_unavailable", [offeredIn("/elsewhere"), ready]],
+      [null, [offeredIn("/repo"), ready]],
+      // An agent that was checked and is not set up cannot start; one still being checked might.
+      [
+        "provider_unavailable",
+        [makeProvider(MODEL, { installed: false, status: "warning" }), ready],
+      ],
+      [
+        null,
+        [makeProvider(MODEL, { installed: false, status: "warning" }), ready],
+        { checking: true },
+      ],
       [null, [makeProvider(MODEL, usedUp), makeProvider(FALLBACK, usedUp)]],
-      [null, [makeProvider(MODEL, usedUp), ready], withheld],
+      [null, [makeProvider(MODEL, usedUp), ready], { grant: withheld }],
     ];
-    for (const [reason, snapshot, grant] of cases) {
+    for (const [reason, snapshot, options] of cases) {
       providers = snapshot;
+      checking = options?.checking === true;
       const run = yield* bots.command(
         { type: "run", id: bot.id, assignment: "Go" },
         noopResume,
-        grant ? { grant } : {},
+        options?.grant ? { grant: options.grant } : {},
       );
       expect([reason, launched.at(-1)?.modelSelection]).toEqual([
         reason,

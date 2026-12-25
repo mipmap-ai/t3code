@@ -9,6 +9,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type RunId,
+  type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -31,6 +32,7 @@ import { isBotJobContinuation } from "../bots/BotConversation.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -91,18 +93,54 @@ const overrideService = <Id, S extends object>(
     Effect.map(tag, (real) => tag.of({ ...real, ...overrides })),
   );
 
+const provider = (
+  selection: typeof modelSelection | typeof claudeModelSelection,
+  usedPercent = 0,
+) =>
+  ({
+    instanceId: selection.instanceId,
+    driver: ProviderDriverKind.make(selection.instanceId),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-06-20T00:00:00.000Z",
+    models: [{ slug: selection.model, name: "Model", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+    usageLimits: {
+      checkedAt: "2026-06-20T00:00:00.000Z",
+      windows: [
+        {
+          id: "weekly",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent,
+          resetsAt: "2099-01-01T00:00:00.000Z",
+        },
+      ],
+    },
+  }) satisfies ServerProvider;
+
 /** Real launch, orchestration and scheduling over one in-memory database. */
 const makeBotLayer = (options: {
   readonly adapters: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
   /** Runs queued turns through the adapters instead of leaving them pending. */
   readonly runEffectWorker?: boolean;
+  readonly providers?: () => ReadonlyArray<ServerProvider>;
 }) => {
+  const getProviders = Effect.sync(() => options.providers?.() ?? []);
+  const layerProviders = overrideService(ProviderRegistry.ProviderRegistry, {
+    getProviders,
+    refreshWorkspaceSnapshot: () => getProviders,
+  }).pipe(Layer.provide(ProviderRegistry.layerEmpty));
   const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
     prefix: "t3-bot-launch-test-",
     name: "bot-launch",
     adapterRegistry: ProviderAdapterRegistry.layerFromAdapters(options.adapters),
     runEffectWorker: options.runEffectWorker === true,
-  });
+  }).pipe(Layer.provide(layerProviders));
   const layerProject = Layer.mergeAll(
     overrideService(ProjectService.ProjectService, {
       getById: (id) => Effect.succeed(id === projectId ? Option.some(project) : Option.none()),
@@ -121,6 +159,7 @@ const makeBotLayer = (options: {
       folderForThread: () => Effect.succeedNone,
       namedProjectsRoot: "/projects",
     }),
+    layerProviders,
   ).pipe(Layer.provideMerge(layerBase));
   return Layer.fresh(ScheduledTasks.layer).pipe(
     Layer.provideMerge(Layer.fresh(ThreadLaunch.layer).pipe(Layer.provideMerge(layerProject))),
@@ -227,6 +266,157 @@ it.effect("a shared Bot thread uses the edited provider and approval mode on its
     assert.equal(projection.runs[0]?.id, recovered.runId);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "a shared Bot thread moves to the fallback model and back as the primary's usage does",
+  () => {
+    let primaryUsed = 0;
+    const layer = makeBotLayer({
+      adapters: [codexAdapter, claudeAdapter],
+      providers: () => [provider(modelSelection, primaryUsed), provider(claudeModelSelection)],
+    });
+    return Effect.gen(function* () {
+      const tasks = yield* ScheduledTasks.ScheduledTaskService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const sql = yield* SqlClient.SqlClient;
+      const bot = {
+        ...continuationBot,
+        threadMode: "continue",
+        fallbackModelSelection: claudeModelSelection,
+      } as const;
+      yield* tasks.botCommand({ type: "save", create: true, bot });
+      const run = (assignment: string) =>
+        tasks
+          .botCommand({ type: "run", id: bot.id, assignment })
+          .pipe(Effect.map(({ threadId }) => threadId!));
+      const threadId = yield* run("One");
+      primaryUsed = 100;
+      assert.equal(yield* run("Two"), threadId);
+      primaryUsed = 0;
+      assert.equal(yield* run("Three"), threadId);
+      // The user's own message follows the same rule, whatever model the client's picker holds.
+      for (const [text, used, picked] of [
+        ["Four", 0, claudeModelSelection],
+        ["Five", 100, modelSelection],
+      ] as const) {
+        primaryUsed = used;
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("command:" + text),
+          messageId: MessageId.make("message:" + text),
+          text,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          modelSelection: picked,
+          createdBy: "user",
+          creationSource: "mobile",
+        });
+      }
+      const { runs, messages } = yield* threads.getThreadProjection(threadId);
+      assert.deepEqual(
+        runs.map((entry) => [
+          messages.find(({ id }) => id === entry.userMessageId)?.text,
+          entry.modelSelection.model,
+        ]),
+        [
+          ["One", modelSelection.model],
+          ["Two", claudeModelSelection.model],
+          ["Three", modelSelection.model],
+          ["Four", modelSelection.model],
+          ["Five", claudeModelSelection.model],
+        ],
+      );
+
+      // A run whose receipt was lost keeps the model it was accepted with, whatever changed since.
+      const send = () =>
+        tasks.botCommand(
+          { type: "message", id: bot.id, text: "Run Watcher now", requestId: "request-1" },
+          { sender: "session-a" },
+        );
+      yield* sql`CREATE TRIGGER reject_receipt BEFORE UPDATE OF run_id ON ultra_bot_runs
+      BEGIN SELECT RAISE(ABORT,'receipt failed'); END`;
+      yield* Effect.flip(send());
+      yield* sql`DROP TRIGGER reject_receipt`;
+      primaryUsed = 0;
+      yield* tasks.botCommand({
+        type: "save",
+        create: false,
+        bot: { ...bot, fallbackModelSelection: null },
+      });
+      const recovered = yield* send();
+      const projection = yield* threads.getThreadProjection(recovered.threadId!);
+      assert.deepEqual(
+        projection.runs.map((entry) => entry.modelSelection),
+        [claudeModelSelection],
+      );
+      const facts = yield* sql<{ kind: string; role: string; reason: string }>`
+      SELECT e.kind, json_extract(e.payload_json, '$.botModelRole') AS role,
+        json_extract(e.payload_json, '$.botFallbackReason') AS reason
+      FROM ultra_bot_telemetry_events e JOIN ultra_bot_runs r ON r.message_id = e.execution_id
+      WHERE r.thread_id = ${recovered.threadId!} AND e.kind = 'bot.run.dispatched'`;
+      assert.deepEqual(facts, [
+        { kind: "bot.run.dispatched", role: "secondary", reason: "usage_limited" },
+      ]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.live(
+  "a job typed into a chat that only discussed the avatar runs and is recorded on the fallback",
+  () =>
+    Effect.gen(function* () {
+      const { layer, tools } = yield* makeBotContinuationTest(undefined, () => [
+        provider(claudeModelSelection, 100),
+        provider(modelSelection),
+      ]);
+      yield* Effect.gen(function* () {
+        const { tasks, threads, settled } = yield* tools;
+        const sql = yield* SqlClient.SqlClient;
+        yield* tasks.botCommand({
+          type: "save",
+          create: true,
+          bot: {
+            ...continuationBot,
+            modelSelection: claudeModelSelection,
+            fallbackModelSelection: modelSelection,
+          },
+        });
+        const { threadId } = yield* tasks.botCommand({
+          type: "message",
+          id: continuationBot.id,
+          text: "Update your avatar: a tiny firefly",
+        });
+        assert.isDefined(threadId);
+        yield* settled(threadId, 1);
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("command:first-job"),
+          messageId: MessageId.make("message:first-job"),
+          text: "Check the build",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const { run, errors } = yield* settled(threadId, 2);
+        assert.deepEqual(errors, []);
+        assert.deepEqual(run?.modelSelection, modelSelection);
+        const facts = yield* sql<{ kind: string; payload_json: string }>`
+        SELECT kind, payload_json FROM ultra_bot_telemetry_events
+        WHERE execution_id = 'message:first-job' AND kind IN ('bot.run.requested', 'bot.run.dispatched')
+        ORDER BY kind`;
+        assert.lengthOf(facts, 2);
+        for (const { payload_json } of facts)
+          assert.deepInclude(JSON.parse(payload_json), {
+            provider: "codex",
+            botModelRole: "secondary",
+            botFallbackReason: "usage_limited",
+          });
+      }).pipe(Effect.provide(layer));
+    }),
+);
 
 it.effect("a Bot message resent after a lost reply is delivered once", () => {
   const layer = makeBotLayer({ adapters: [codexAdapter] });
@@ -542,7 +732,10 @@ const continuationBot = {
   limitMinutes: null,
 } as const;
 
-const makeBotContinuationTest = (holdTurn?: Effect.Effect<void>) =>
+const makeBotContinuationTest = (
+  holdTurn?: Effect.Effect<void>,
+  providers?: () => ReadonlyArray<ServerProvider>,
+) =>
   Effect.gen(function* () {
     const jobs = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
     const layer = makeBotLayer({
@@ -552,8 +745,10 @@ const makeBotContinuationTest = (holdTurn?: Effect.Effect<void>) =>
           response: "Done.",
           ...(holdTurn && { holdTurn }),
         }),
+        claudeAdapter,
       ],
       runEffectWorker: true,
+      ...(providers && { providers }),
     });
     const tools = Effect.gen(function* () {
       const tasks = yield* ScheduledTasks.ScheduledTaskService;
