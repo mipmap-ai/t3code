@@ -43,14 +43,12 @@ import {
   botGrantDenial,
   canManageTrigger,
   taskGrantDenial,
-  type BotCallerGrant,
   type BotCommandOptions,
   type BotConfigPatchRequest,
   type BotPatchResolver,
   type BotCommandResult,
-  type BotRunGrant,
   type ScheduledTaskDeleteOptions,
-  type ScheduledTaskUpsertOptions as UltraBotUpsertOptions,
+  type ScheduledTaskUpsertOptions,
 } from "./UltraBots.ts";
 import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import {
@@ -61,8 +59,14 @@ import {
   mutationBase,
   readBotRevision,
   recordMutationReceipt,
+  type TriggerWriteGuard,
 } from "./botMutations.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
+import {
+  CloudDispatchFenced,
+  type CloudDispatchFence,
+  isCloudDispatchFenced,
+} from "./UltraBotCloudFence.ts";
 import {
   appendEventDetailsToPrompt,
   createEventTriggerGuardStore,
@@ -97,7 +101,6 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as SqlError from "effect/sql/SqlError";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -143,21 +146,7 @@ import { routineSpan } from "@t3tools/shared/observability";
 
 export const WEBHOOK_ROUTE_PREFIX = "/api/hooks";
 
-export interface ScheduledTaskUpsertOptions extends UltraBotUpsertOptions {
-  /** For updates where the caller omitted `schedule`, preserve live `latestTask.schedule` and stored webhook credentials inside the write transaction. */
-  readonly preserveSchedule?: boolean;
-}
-
-export type { BotCallerGrant, BotCommandOptions, BotRunGrant, ScheduledTaskDeleteOptions };
-
 /** The task a create carrying this idempotency key writes, and rewrites when the key is replayed. */
-/** Checks and receipt that run inside a trigger write's transaction, under the caller's Bot lock. */
-interface TriggerWriteGuard {
-  readonly beforeWrite: Effect.Effect<void, TriggerWriteGuardError>;
-  readonly afterWrite: Effect.Effect<void, TriggerWriteGuardError>;
-}
-type TriggerWriteGuardError = BotMutationStop | SqlError.SqlError | Schema.SchemaError;
-
 export const scheduledTaskIdForCommand = (commandId: CommandId) =>
   ScheduledTaskId.make(`scheduled-task:${commandId}`);
 const directRunFireKey = (taskId: ScheduledTaskId, startedAt: DateTime.DateTime, trigger: string) =>
@@ -225,26 +214,6 @@ class WebhookDeliverySkipped extends Schema.TaggedError<WebhookDeliverySkipped>(
   "WebhookDeliverySkipped",
   { reason: Schema.String },
 ) {}
-
-class CloudDispatchFenced extends Schema.TaggedError<CloudDispatchFenced>()("CloudDispatchFenced", {
-  kind: Schema.Literals(["lease_lost", "stale_sync", "ineligible"]),
-  reason: Schema.String,
-  shouldFailoverNack: Schema.optional(Schema.Boolean),
-  ackOutcome: Schema.optional(Schema.Literals(["disabled", "skipped"])),
-  cause: Schema.optional(Schema.Defect()),
-}) {}
-
-const isCloudDispatchFenced = Schema.is(CloudDispatchFenced);
-
-interface CloudDispatchFence {
-  readonly dispatchId: string;
-  readonly guardPreLaunch: <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E | CloudDispatchFenced, R>;
-  readonly confirmExecutor: Effect.Effect<void, CloudDispatchFenced>;
-  readonly verifyBeforeCommit: Effect.Effect<void, CloudDispatchFenced>;
-  readonly verifyInsideAdmissionTx: Effect.Effect<void, CloudDispatchFenced>;
-}
 
 interface RateWindow {
   readonly accepted: ReadonlyArray<{ readonly at: number }>;
@@ -690,6 +659,24 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
   }
   return tasks;
 });
+
+// Used by the Ultra modules this layer hooks in.
+export {
+  decodeRow,
+  decodeScheduleJson,
+  decodeTaskId,
+  dispatchErrorMessage,
+  isScheduledTaskError,
+  iso,
+  localNow,
+  nextRunAt,
+  PROMPT_TOO_LONG,
+  requireFutureOnce,
+  resolveThreadMode,
+  taskError,
+  webhookFilters,
+};
+export type { ScheduledTaskRow };
 
 export const layer = Layer.effect(
   ScheduledTaskService,

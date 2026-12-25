@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import type { BotCallerGrant } from "./UltraBots.ts";
 
@@ -77,7 +78,15 @@ export class BotMutationStop extends Schema.TaggedError<BotMutationStop>()("BotM
     });
   }
 }
+
 export const isBotMutationStop = Schema.is(BotMutationStop);
+
+/** Checks and receipt that run inside a trigger write's transaction, under the caller's Bot lock. */
+export interface TriggerWriteGuard {
+  readonly beforeWrite: Effect.Effect<void, TriggerWriteGuardError>;
+  readonly afterWrite: Effect.Effect<void, TriggerWriteGuardError>;
+}
+type TriggerWriteGuardError = BotMutationStop | SqlError.SqlError | Schema.SchemaError;
 
 /** The stored result of this operation id, marked as a replay. Run inside the write transaction. */
 export const findMutationReceipt = Effect.fnUntraced(function* (request: BotMutationRequest) {
