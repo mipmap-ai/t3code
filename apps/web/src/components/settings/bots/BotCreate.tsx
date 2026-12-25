@@ -59,7 +59,7 @@ import {
   matchesScheduledTaskScope,
   scheduledTaskDefaultModel,
 } from "../scheduledTasksSettings.logic";
-import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settingsLayout";
+import { SettingResetButton, SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settingsLayout";
 import { useSettingsScope } from "../SettingsScopeContext";
 import { RUNTIME_MODE_LABELS } from "./botConfigure.logic";
 import { BotMutationProgress } from "./BotMutationProgress";
@@ -197,6 +197,7 @@ export function BotCreate({
       providers,
       settings,
       cloud: catalogs.get(environmentId)?.botFeatures?.cloud === true,
+      fallbackModel: catalogs.get(environmentId)?.botFeatures?.fallbackModel === true,
       timeZone: catalogs.get(environmentId)?.timeZone,
       offersOnce: config?.environment.capabilities.oneTimeSchedules === true,
       webhookDenial: managedCapabilityDenial(policy, "webhookTasks", messages),
@@ -579,6 +580,11 @@ export function BotCreate({
                         : gt`Bot already created here · keeps its current approval mode`
                       : gt`Create “${{ name: draft.name.trim() }}” paused · ${{ project: project?.title ?? "" }} · ${{ model: model?.model ?? "" }}`}
                   </p>
+                  {!host.created && host.fallbackModelSelection ? (
+                    <p className="text-xs text-muted-foreground">
+                      {gt`Fallback model: ${{ model: host.fallbackModelSelection.model }}`}
+                    </p>
+                  ) : null}
                   {host.triggers.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
                       <T>On demand only</T>
@@ -916,6 +922,42 @@ export function BotCreate({
                     }
                   />
                 </div>
+                {facts.fallbackModel ? (
+                  <div className="space-y-1.5">
+                    <Label>
+                      <T>Fallback model</T>
+                    </Label>
+                    <div className="flex items-center gap-1.5">
+                      <HostModelField
+                        environmentId={host.environmentId}
+                        projectId={host.projectId || null}
+                        value={
+                          host.fallbackModelSelection ??
+                          host.modelSelection ??
+                          defaultModelFor(host)
+                        }
+                        ariaLabel={gt`Fallback model`}
+                        valueLabel={
+                          host.fallbackModelSelection
+                            ? undefined
+                            : gt({ context: "no fallback model" })`None`
+                        }
+                        onChange={(fallbackModelSelection) =>
+                          updateHost(host.environmentId, { fallbackModelSelection })
+                        }
+                      />
+                      {host.fallbackModelSelection ? (
+                        <SettingResetButton
+                          ariaLabel={gt`Clear fallback model`}
+                          tooltip={gt`Clear fallback model`}
+                          onClick={() =>
+                            updateHost(host.environmentId, { fallbackModelSelection: undefined })
+                          }
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
                 {facts.runtimeDenial ? (
                   <p className="text-xs text-warning-foreground sm:col-span-2">
                     {facts.runtimeDenial}
@@ -1158,11 +1200,16 @@ function HostModelField({
   environmentId,
   projectId,
   value,
+  ariaLabel,
+  valueLabel,
   onChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
   readonly value: ModelSelection | null;
+  readonly ariaLabel?: string | undefined;
+  /** Shown instead of the model's name. */
+  readonly valueLabel?: string | undefined;
   readonly onChange: (value: ModelSelection) => void;
 }) {
   const settings = useEnvironmentSettings(environmentId);
@@ -1187,6 +1234,8 @@ function HostModelField({
       )}
       isComposerOwned={false}
       triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+      {...(ariaLabel === undefined ? {} : { triggerAriaLabel: ariaLabel })}
+      {...(valueLabel === undefined ? {} : { triggerLabel: valueLabel })}
       onInstanceModelChange={(instanceId, model) =>
         onChange(createModelSelection(instanceId, model))
       }

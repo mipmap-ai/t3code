@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { BotAvatarService } from "./BotAvatarServiceTag.ts";
 import { avatarBrief, avatarUndoScope, describeAvatarUndo, isAvatarUndo } from "./avatarBrief.ts";
+import { makeBotModelChooser } from "./BotModelSelection.ts";
 import { type BotRefusalReason, type BotRunOrigin, makeBotTelemetry } from "./BotTelemetry.ts";
 
 const decodeBot = Schema.decodeUnknownEffect(Schema.fromJsonString(UltraBot));
@@ -209,6 +210,7 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const avatars = yield* Effect.serviceOption(BotAvatarService);
   const telemetry = yield* makeBotTelemetry;
+  const models = yield* makeBotModelChooser;
 
   /** Walks a continuation chain back to the job run it resumes. */
   const restartedJobContext = Effect.fn("BotConversation.restartedJobContext")(function* (
@@ -331,6 +333,13 @@ export const make = Effect.gen(function* () {
         });
       }
       const instructions = yield* directMessageContext(sql, bot, thread.id, chat.source);
+      const [project] = yield* sql<{ workspace_root: string }>`
+        SELECT workspace_root FROM projection_projects WHERE project_id = ${bot.projectId}`;
+      const modelFacts = yield* models.describeStarted(
+        bot,
+        run.modelSelection,
+        project?.workspace_root ?? null,
+      );
       // The run already exists, so acceptance is both the request and its dispatch.
       const accepted = yield* sql.withTransaction(
         Effect.gen(function* () {
@@ -370,6 +379,7 @@ export const make = Effect.gen(function* () {
                 dispatch: "local",
                 threadMode: bot.threadMode,
                 limitMinutes: bot.limitMinutes,
+                ...modelFacts,
               },
             });
           return true;

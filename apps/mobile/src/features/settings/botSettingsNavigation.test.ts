@@ -332,6 +332,7 @@ describe("native bot settings navigation", () => {
           mcpToolEnabled: false,
           mcpToolName: "",
           mcpToolDescription: "",
+          fallbackModelSelection: null,
           botDraftId: targetBot.id,
           botBaseline: targetBot,
           botTriggers: [savedTrigger],

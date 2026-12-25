@@ -219,6 +219,22 @@ export function BotNewReviewScreen() {
               <>
                 <BotValueRow title={m(msg("Project"))} value={project?.title ?? "–"} />
                 <BotValueRow title={m(msg("Model"))} value={model} />
+                {host.fallbackModelSelection ? (
+                  <BotValueRow
+                    title={m(msg("Fallback model"))}
+                    value={
+                      findModelOption(
+                        candidate?.config ?? null,
+                        buildModelOptions(
+                          candidate?.config ?? null,
+                          host.fallbackModelSelection,
+                          host.projectId,
+                        ),
+                        host.fallbackModelSelection,
+                      )?.label ?? host.fallbackModelSelection.model
+                    }
+                  />
+                ) : null}
               </>
             )}
             <BotValueRow

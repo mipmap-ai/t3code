@@ -682,7 +682,7 @@ const make = Effect.gen(function* () {
 
   const callerGrant = (
     provenance: CallerProvenance,
-    extra: Pick<BotCallerGrant, "requireEnabled" | "preserveEnabled"> = {},
+    extra: Pick<BotCallerGrant, "requireEnabled" | "preserveEnabled" | "mayNotStart"> = {},
   ): BotCallerGrant => ({
     maxRuntimeMode: provenance.caller.limits.runtimeMode,
     maxInteractionMode: provenance.caller.limits.interactionMode,
@@ -842,6 +842,20 @@ const make = Effect.gen(function* () {
       });
     },
   );
+
+  /** Agents never start a banned model, so a run they ask for keeps to the primary instead. */
+  const runGrant = (provenance: CallerProvenance) =>
+    callerGrant(provenance, {
+      requireEnabled: true,
+      mayNotStart: (selection) => Effect.isFailure(refuseBanned(selection)),
+    });
+
+  /** For enabling work that later starts on its own, with either of the Bot's models. */
+  const refuseBannedBot = (bot: Pick<UltraBot, "modelSelection" | "fallbackModelSelection">) =>
+    Effect.andThen(
+      refuseBanned(bot.modelSelection),
+      bot.fallbackModelSelection ? refuseBanned(bot.fallbackModelSelection) : Effect.void,
+    );
 
   const buildLocalCandidates = Effect.fn("BotManagementService.buildLocalCandidates")(function* (
     scope: McpInvocationContext.McpInvocationScope,
@@ -1068,6 +1082,7 @@ const make = Effect.gen(function* () {
       instructions: bot.instructions,
       ...(bot.avatarDescription === undefined ? {} : { avatarDescription: bot.avatarDescription }),
       modelSelection: bot.modelSelection,
+      fallbackModelSelection: bot.fallbackModelSelection ?? null,
       runtimeMode: bot.runtimeMode,
       interactionMode: bot.interactionMode,
       threadMode: bot.threadMode,
@@ -1797,6 +1812,9 @@ const make = Effect.gen(function* () {
               undefined,
               input.modelSelection === undefined,
             );
+            if (input.fallbackModelSelection) {
+              yield* validateModelSelection(provenance.caller, input.fallbackModelSelection);
+            }
 
             const requestedRuntime = input.runtimeMode ?? "approval-required";
             const runtimeMode = yield* resolveRuntimeMode(
@@ -1857,6 +1875,9 @@ const make = Effect.gen(function* () {
               enabled: input.enabled ?? true,
               projectId,
               modelSelection,
+              ...(input.fallbackModelSelection
+                ? { fallbackModelSelection: input.fallbackModelSelection }
+                : {}),
               runtimeMode,
               interactionMode,
               threadMode: input.threadMode ?? "new_thread",
@@ -1950,6 +1971,19 @@ const make = Effect.gen(function* () {
             } else if (input.enabled === true) {
               yield* refuseBanned(nextModelSelection);
             }
+            const nextFallback =
+              input.fallbackModelSelection === undefined
+                ? existing.fallbackModelSelection
+                : input.fallbackModelSelection;
+            if (input.fallbackModelSelection) {
+              yield* validateModelSelection(
+                provenance.caller,
+                input.fallbackModelSelection,
+                existing.fallbackModelSelection ?? undefined,
+              );
+            } else if (input.enabled === true && nextFallback) {
+              yield* refuseBanned(nextFallback);
+            }
 
             const nextRuntimeMode = yield* resolveRuntimeMode(
               provenance.caller.limits.runtimeMode,
@@ -2021,6 +2055,7 @@ const make = Effect.gen(function* () {
               enabled: input.enabled ?? existing.enabled,
               projectId: nextProjectId,
               modelSelection: nextModelSelection,
+              ...(nextFallback ? { fallbackModelSelection: nextFallback } : {}),
               runtimeMode: nextRuntimeMode,
               interactionMode: nextInteractionMode,
               threadMode: input.threadMode ?? existing.threadMode,
@@ -2047,6 +2082,8 @@ const make = Effect.gen(function* () {
             if (input.enabled !== undefined) patchFields.add("enabled");
             if (input.projectId !== undefined) patchFields.add("projectId");
             if (input.modelSelection !== undefined) patchFields.add("modelSelection");
+            if (input.fallbackModelSelection !== undefined)
+              patchFields.add("fallbackModelSelection");
             if (input.runtimeMode !== undefined) patchFields.add("runtimeMode");
             if (input.interactionMode !== undefined) patchFields.add("interactionMode");
             if (input.threadMode !== undefined) patchFields.add("threadMode");
@@ -2111,7 +2148,7 @@ const make = Effect.gen(function* () {
             const botTriggers = listed.tasks.filter((task) => task.botId === existing.id);
             yield* assertBotWithinCallerLimits(provenance, existing, botTriggers);
             if (targetEnabled) {
-              yield* refuseBanned(existing.modelSelection);
+              yield* refuseBannedBot(existing);
               const policyDenial = managedRuntimeModeDenial(
                 serverSettings.managedPolicy,
                 existing.runtimeMode,
@@ -2215,7 +2252,7 @@ const make = Effect.gen(function* () {
                   id: bot.id,
                   assignment: input.assignment?.trim() ?? "",
                 },
-                { grant: callerGrant(provenance, { requireEnabled: true }) },
+                { grant: runGrant(provenance) },
               )
               .pipe(
                 Effect.mapError((error) =>
@@ -2320,7 +2357,7 @@ const make = Effect.gen(function* () {
               if (!input.schedule) {
                 return yield* fail("invalid_request", "Creating a trigger requires `schedule`.");
               }
-              if (input.enabled !== false) yield* refuseBanned(bot.modelSelection);
+              if (input.enabled !== false) yield* refuseBannedBot(bot);
               const title = input.triggerTitle ?? bot.name;
               const upsertInput: ScheduledTaskUpsertInput = {
                 ...(input.taskId === undefined ? {} : { id: input.taskId }),
@@ -2427,7 +2464,7 @@ const make = Effect.gen(function* () {
               );
             }
 
-            if (input.enabled === true) yield* refuseBanned(bot.modelSelection);
+            if (input.enabled === true) yield* refuseBannedBot(bot);
             const nextSchedule = input.schedule ?? existingTask.schedule;
 
             const upsertInput: ScheduledTaskUpsertInput = {
@@ -2573,7 +2610,7 @@ const make = Effect.gen(function* () {
       .botCommand(
         { type: "run", id: bot.id, assignment },
         {
-          grant: callerGrant(provenance, { requireEnabled: true }),
+          grant: runGrant(provenance),
           invoker: { threadId: scope.thread.threadId },
           requireMcpExposed: { expectedBotId: bot.id, expectedToolName: input.toolName },
           ...(provenance.caller.caller ? { invokerTitle: provenance.caller.caller.title } : {}),

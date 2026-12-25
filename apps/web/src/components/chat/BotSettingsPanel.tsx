@@ -8,6 +8,7 @@ import {
   botQuickSettingsStore,
   type BotQuickSettingsEdits,
 } from "@t3tools/client-runtime/bot-quick-settings";
+import { readBotFeatures } from "@t3tools/client-runtime/bot-editor";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -18,7 +19,7 @@ import {
   type RuntimeMode,
   type UltraBot,
 } from "@t3tools/contracts";
-import { createModelSelection } from "@t3tools/shared/model";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 import { Settings2Icon, XIcon } from "lucide-react";
@@ -32,7 +33,7 @@ import { useEnvironment } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
+import { SettingResetButton, SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
@@ -105,7 +106,12 @@ export function BotSettingsPanel(props: {
         </Button>
       </header>
       {bot ? (
-        <BotSettingsForm key={bot.id} environmentId={environmentId} bot={bot} />
+        <BotSettingsForm
+          key={bot.id}
+          environmentId={environmentId}
+          bot={bot}
+          offersFallback={readBotFeatures(tasksQuery.data).fallbackModel === true}
+        />
       ) : (
         <p role="status" className="p-4 text-sm text-muted-foreground">
           {notice ?? gt`Loading Bots…`}
@@ -132,7 +138,11 @@ function Field(props: {
   );
 }
 
-function BotSettingsForm(props: { readonly environmentId: EnvironmentId; readonly bot: UltraBot }) {
+function BotSettingsForm(props: {
+  readonly environmentId: EnvironmentId;
+  readonly bot: UltraBot;
+  readonly offersFallback: boolean;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const { environmentId, bot } = props;
@@ -159,7 +169,7 @@ function BotSettingsForm(props: { readonly environmentId: EnvironmentId; readonl
   const locked = saving || awaitingSave || !canOperate;
   const edit = <F extends keyof BotQuickSettingsEdits>(
     field: F,
-    value: NonNullable<BotQuickSettingsEdits[F]>,
+    value: Exclude<BotQuickSettingsEdits[F], undefined>,
   ) => {
     setError(null);
     botQuickSettingsStore.edit(key, field, value);
@@ -172,6 +182,8 @@ function BotSettingsForm(props: { readonly environmentId: EnvironmentId; readonl
     draft.modelSelection.instanceId,
     draft.modelSelection.model,
   );
+  // With no fallback chosen, the picker opens on the Bot's own model.
+  const shownFallback = draft.fallbackModelSelection ?? draft.modelSelection;
   const runtimeModes = (Object.keys(APPROVAL_LABELS) as RuntimeMode[]).filter(
     (mode) =>
       managedRuntimeModeDenial(environment?.serverConfig?.managedPolicy, mode) === undefined ||
@@ -275,6 +287,46 @@ function BotSettingsForm(props: { readonly environmentId: EnvironmentId; readonl
             }}
           />
         </Field>
+        {props.offersFallback || draft.fallbackModelSelection !== null ? (
+          <Field label={gt`Fallback model`} edited={dirty.includes("fallbackModelSelection")}>
+            <div className="flex items-center gap-1.5">
+              <ProviderModelPicker
+                environmentId={environmentId}
+                disabled={locked}
+                activeInstanceId={shownFallback.instanceId}
+                model={shownFallback.model}
+                lockedProvider={null}
+                instanceEntries={instanceEntries}
+                modelOptionsByInstance={getCustomModelOptionsByInstance(
+                  settings,
+                  providers,
+                  shownFallback.instanceId,
+                  shownFallback.model,
+                )}
+                isComposerOwned={false}
+                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                triggerAriaLabel={gt`Fallback model`}
+                {...(draft.fallbackModelSelection === null
+                  ? { triggerLabel: gt({ context: "no fallback model" })`None` }
+                  : {})}
+                onInstanceModelChange={(instanceId, model) =>
+                  edit(
+                    "fallbackModelSelection",
+                    pickModelSelection(draft.fallbackModelSelection, instanceId, model),
+                  )
+                }
+              />
+              {draft.fallbackModelSelection ? (
+                <SettingResetButton
+                  ariaLabel={gt`Clear fallback model`}
+                  tooltip={gt`Clear fallback model`}
+                  disabled={locked}
+                  onClick={() => edit("fallbackModelSelection", null)}
+                />
+              ) : null}
+            </div>
+          </Field>
+        ) : null}
         <Field
           id="bot-settings-approval"
           label={gt`Approval mode`}

@@ -330,6 +330,7 @@ function BotEditor(props: {
       threadId: null,
       modelSelection: nextModel,
       modelSelectionIsExplicit: false,
+      fallbackModelSelection: null,
       baseRef: "",
       checkoutPath: "",
       botSaveFailure: null,
@@ -348,6 +349,15 @@ function BotEditor(props: {
   const tasksData = AsyncResult.getOrElse(useAtomValue(tasksAtom(environmentId)), () => null);
   const bots = tasksData?.bots ?? [];
   const botFeatures = readBotFeatures(tasksData);
+  const fallbackSelection = draft.fallbackModelSelection ?? null;
+  const fallbackLabel =
+    fallbackSelection === null
+      ? m(msg({ context: "no fallback model" })`None`)
+      : (findModelOption(
+          config,
+          buildModelOptions(config, fallbackSelection, draft.projectId),
+          fallbackSelection,
+        )?.label ?? fallbackSelection.model);
   const isBot = draft.bot !== undefined;
   const triggerBotId = draft.task?.botId ?? draft.triggerBotId;
   const botBlocked = needsBotHostUpdate(config?.environment);
@@ -1608,6 +1618,45 @@ function BotEditor(props: {
                 })
               }
             />
+            {/* An older host drops the fallback without an error, so it is offered only where it is kept. */}
+            {botFeatures.fallbackModel || fallbackSelection !== null ? (
+              <ValueRow
+                key="fallback-model"
+                label={m(msg("Fallback model"))}
+                value={fallbackLabel}
+                chevron="right"
+                disabled={disabled}
+                onPress={() =>
+                  openModelPickerForDraft({
+                    environmentId,
+                    projectId: draft.projectId,
+                    selection: fallbackSelection,
+                    runtimeMode: effectiveRuntimeMode,
+                    onSelectModel: (selection) =>
+                      updateDraft((current) => ({
+                        ...current,
+                        fallbackModelSelection: withImplicitFastModeSelection(
+                          selection,
+                          config?.providers ?? [],
+                        ),
+                      })),
+                    onUpdateRuntimeMode: (runtimeMode) =>
+                      updateDraft((current) => ({ ...current, runtimeMode })),
+                  })
+                }
+              />
+            ) : null}
+            {fallbackSelection !== null ? (
+              <ActionRow
+                key="clear-fallback-model"
+                icon="xmark"
+                title={m(msg("Clear fallback model"))}
+                disabled={disabled}
+                onPress={() =>
+                  updateDraft((current) => ({ ...current, fallbackModelSelection: null }))
+                }
+              />
+            ) : null}
             <ValueRow
               key="permissions"
               label={m(msg("Approval mode"))}

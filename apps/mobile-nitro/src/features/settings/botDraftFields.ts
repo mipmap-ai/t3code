@@ -2,7 +2,11 @@ import type { BotEditorFields } from "@t3tools/client-runtime/bot-editor";
 import type { BotTriggerDraft } from "@t3tools/client-runtime/bot-trigger-draft";
 import type { UltraBot } from "@t3tools/contracts";
 
-import { botTriggerDraftSignature, type RemovedBotTrigger } from "./botFormHelpers.ts";
+import {
+  botTriggerDraftSignature,
+  modelSignature,
+  type RemovedBotTrigger,
+} from "./botFormHelpers.ts";
 import type { BotPendingTriggerChange } from "./bots/botChanges.logic.ts";
 
 /** What the shared editor draft carries only while it edits a Bot or one of its triggers. */
@@ -33,6 +37,7 @@ export function botDraftSignature(draft: BotDraftFields): ReadonlyArray<unknown>
     draft.mcpToolName?.trim() ?? "",
     draft.mcpToolDescription?.trim() ?? "",
     draft.avatarDescription?.trim() ?? "",
+    modelSignature(draft.fallbackModelSelection),
     (draft.botTriggers ?? []).map(botTriggerDraftSignature),
     (draft.removedBotTriggerIds ?? []).map((entry) => entry.id),
   ];

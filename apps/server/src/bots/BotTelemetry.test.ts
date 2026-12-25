@@ -46,6 +46,9 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
     const continuation = (threadId: string, sourceRunId: string, status: string) =>
       sql`INSERT INTO orchestration_v2_effect_outbox(effect_id, command_id, thread_id, effect_type, payload_json, status, available_at, created_at, updated_at)
         VALUES(${`effect:restart-continuation:${sourceRunId}`}, 'command', ${threadId}, 'provider-runtime.continue', '{}', ${status}, ${NOW}, ${NOW}, ${NOW})`;
+    const requested = (messageId: string, model: Record<string, string | null>) =>
+      sql`INSERT INTO ultra_bot_telemetry_events(event_id,schema_version,kind,occurred_at,recorded_at,bot_id,logical_bot_id,payload_json)
+        VALUES(${`bot.run.requested:${messageId}`}, 1, 'bot.run.requested', ${NOW}, ${NOW}, 'bot-restart', 'bot-restart', ${JSON.stringify(model)})`;
     const terminal = Effect.fnUntraced(function* () {
       const rows = yield* sql<{
         execution_id: string;
@@ -79,6 +82,12 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
     yield* request("message:stopped", "thread:stopped", "run-stopped");
     yield* run("run-stopped", "thread:stopped", 1, "interrupted", "2026-12-20T01:00:00.000Z", {});
     yield* request("message:timed-out", "thread:timed-out", "run-timed-out", 1);
+    yield* requested("message:timed-out", {
+      provider: "claudeAgent",
+      model: "claude-opus-5-5",
+      botModelRole: "secondary",
+      botFallbackReason: "usage_limited",
+    });
     yield* run("run-timed-out", "thread:timed-out", 1, "interrupted", NOW, {});
     yield* telemetry.sweepTerminalRuns();
     expect((yield* terminal()).map((row) => [row.execution_id, row.payload.outcome])).toEqual([
@@ -127,6 +136,12 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
 
     // A failed continuation that gets no retry ends the execution once the grace passes.
     yield* request("message:abandoned", "thread:abandoned", "run-a0");
+    yield* requested("message:abandoned", {
+      provider: "codex",
+      model: "gpt-6-sol",
+      botModelRole: "primary",
+      botFallbackReason: null,
+    });
     yield* run("run-a0", "thread:abandoned", 1, "interrupted", "2026-12-20T01:00:00.000Z", {});
     yield* continuation("thread:abandoned", "run-a0", "succeeded");
     yield* run("run-a1", "thread:abandoned", 2, "failed", NOW, {
@@ -139,7 +154,14 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
     const abandoned = (yield* terminal()).find((row) => row.execution_id === "message:abandoned");
     expect(abandoned).toMatchObject({
       run_id: "run-a0",
-      payload: { outcome: "failed", answeringRunId: "run-a1" },
+      payload: {
+        outcome: "failed",
+        answeringRunId: "run-a1",
+        provider: "codex",
+        model: "gpt-6-sol",
+        botModelRole: "primary",
+        botFallbackReason: null,
+      },
     });
     yield* telemetry.sweepTerminalRuns();
     yield* request("message:missing", "thread:missing", "");
@@ -156,10 +178,21 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
       { execution_id: "message:timed-out", outcome: "timed_out", thread_id: "thread:timed-out" },
     ]);
     expect(failures).toEqual(
-      ["timed_out", "failed", "never_started"].map((outcome) => ({
+      [
+        {
+          outcome: "timed_out",
+          provider: "claudeAgent",
+          model: "claude-opus-5-5",
+          botModelRole: "secondary",
+          botFallbackReason: "usage_limited",
+        },
+        { outcome: "failed", provider: "codex", model: "gpt-6-sol", botModelRole: "primary" },
+        // Requested before runs recorded their model.
+        { outcome: "never_started", provider: null, model: null, botModelRole: null },
+      ].map((facts) => ({
         event: "bot.run.failed",
         properties: {
-          outcome,
+          ...facts,
           botId: hashTelemetryId("bot-restart"),
           triggerId: null,
           triggerType: null,

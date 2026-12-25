@@ -94,6 +94,7 @@ import {
   orchestrationV2RunWorkStartedAt,
   RunId,
   MessageId,
+  ModelSelection,
   RuntimeRequestId,
   CheckpointScopeId,
   CheckpointId,
@@ -912,6 +913,20 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadBot: (
     threadId: ThreadId,
   ) => Effect.Effect<UltraBot | undefined, ProjectionStoreV2Error>;
+  /** What decides the model for a user's message to a Bot; undefined when no Bot owns the thread. */
+  readonly getBotMessageModel: (input: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+  }) => Effect.Effect<
+    | {
+        readonly bot: UltraBot;
+        readonly workspaceRoot: string | null;
+        /** Chosen when the Bot's own run was requested; a message typed into the thread has none. */
+        readonly requested: ModelSelection | null;
+      }
+    | undefined,
+    ProjectionStoreV2Error
+  >;
   /** A Bot the thread invoked as an MCP tool still owes it a completion message. */
   readonly hasPendingBotMcpRun: (
     threadId: ThreadId,
@@ -1763,6 +1778,7 @@ const shellIndexLineage = (row: {
 });
 
 const decodeBot = Schema.decodeEffect(Schema.fromJsonString(UltraBot));
+const decodeModelSelection = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.Number)));
 // Bucket sizes must match the `>> 10` / `>> 26` trigger shifts in 171_TimelineHistoryReadIndexes.ts.
@@ -8079,6 +8095,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    const getBotMessageModel: ProjectionStoreV2Shape["getBotMessageModel"] = Effect.fn(
+      "ProjectionStore.getBotMessageModel",
+    )(
+      function* ({ threadId, messageId }) {
+        const [row] = yield* sql<{
+          definition: string;
+          workspace_root: string | null;
+          requested: string | null;
+        }>`
+          SELECT b.definition, p.workspace_root,
+            CASE WHEN r.message_id IS NOT NULL THEN COALESCE(
+              json_extract(r.model_choice, '$.selection'),
+              json_extract(b.definition, '$.modelSelection')
+            ) END AS requested
+          FROM ultra_bot_chats c JOIN ultra_bots b ON b.id = c.bot_id
+          LEFT JOIN projection_projects p
+            ON p.project_id = json_extract(b.definition, '$.projectId')
+          LEFT JOIN ultra_bot_runs r ON r.message_id = ${messageId} AND r.thread_id = c.thread_id
+          WHERE c.thread_id = ${threadId}
+        `;
+        if (row === undefined) return undefined;
+        return {
+          bot: yield* decodeBot(row.definition),
+          workspaceRoot: row.workspace_root,
+          requested: row.requested === null ? null : yield* decodeModelSelection(row.requested),
+        };
+      },
+      (work, { threadId }) =>
+        work.pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause }))),
+    );
+
     // Matches delegatedTaskWillWake: an archived or deleted invoker is never woken.
     const hasPendingBotMcpRun: ProjectionStoreV2Shape["hasPendingBotMcpRun"] = (threadId) =>
       sql`
@@ -13595,6 +13642,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadShell: readOnReader(getThreadShell),
       isBotConversation: readOnReader(isBotConversation),
       getThreadBot: readOnReader(getThreadBot),
+      getBotMessageModel: readOnReader(getBotMessageModel),
       hasPendingBotMcpRun: readOnReader(hasPendingBotMcpRun),
       hasAnyMcpExposedBot: readOnReader(hasAnyMcpExposedBot),
       hasProviderThread: readOnReader(hasProviderThread),

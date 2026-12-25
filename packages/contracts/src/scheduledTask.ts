@@ -582,6 +582,11 @@ export const UltraBot = Schema.Struct({
   enabled: Schema.Boolean,
   projectId: ProjectId,
   modelSelection: ModelSelection,
+  /**
+   * Runs start here when `modelSelection` cannot run. A save that omits it keeps the stored one, so
+   * clients that predate it never drop it; `null` clears it and is stored as absent.
+   */
+  fallbackModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   threadMode: ScheduledTaskThreadMode,
@@ -807,6 +812,8 @@ export const ScheduledTaskListResult = Schema.Struct({
       messageRequests: Schema.optionalKey(Schema.Boolean),
       /** Avatar `prepare` renders a preview before anything is applied. Absent from older hosts. */
       avatarPrepare: Schema.optionalKey(Schema.Boolean),
+      /** Bots store and run a `fallbackModelSelection`. Absent from hosts that would drop it. */
+      fallbackModel: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   tasks: ForwardCompatibleArray(ScheduledTask),

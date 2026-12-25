@@ -85,6 +85,9 @@ describe("scheduledTaskDraft", () => {
       }),
     ).toBe(true);
     expect(hasScheduledTaskDraftChanges(initial, { ...initial, cloudMode: "any" })).toBe(true);
+    expect(
+      hasScheduledTaskDraftChanges(initial, { ...initial, fallbackModelSelection: selection }),
+    ).toBe(true);
     expect(toggleBotSkill(["review"], "REVIEW")).toEqual([]);
   });
 

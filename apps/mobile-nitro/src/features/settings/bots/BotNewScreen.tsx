@@ -155,6 +155,15 @@ function HostSettings(props: {
     host.modelSelection?.model ??
     m(msg("Choose model"));
   const cloud = candidate.host?.catalog?.botFeatures?.cloud === true;
+  const fallback = host.fallbackModelSelection ?? null;
+  const fallbackLabel =
+    fallback === null
+      ? m(msg({ context: "no fallback model" })`None`)
+      : (findModelOption(
+          candidate.config,
+          buildModelOptions(candidate.config, fallback, host.projectId),
+          fallback,
+        )?.label ?? fallback.model);
   return (
     <GroupedSection
       title={candidate.label}
@@ -189,6 +198,30 @@ function HostSettings(props: {
           })
         }
       />
+      {candidate.host?.catalog?.botFeatures?.fallbackModel ? (
+        <BotValueRow
+          title={m(msg("Fallback model"))}
+          value={fallbackLabel}
+          chevron
+          onPress={() =>
+            openModelPickerForDraft({
+              environmentId: host.environmentId,
+              projectId: host.projectId,
+              selection: fallback,
+              runtimeMode: host.runtimeMode,
+              onSelectModel: (fallbackModelSelection) => update({ fallbackModelSelection }),
+              onUpdateRuntimeMode: (runtimeMode) => update({ runtimeMode }),
+            })
+          }
+        />
+      ) : null}
+      {fallback !== null ? (
+        <ActionRow
+          icon="xmark"
+          title={m(msg("Clear fallback model"))}
+          onPress={() => update({ fallbackModelSelection: undefined })}
+        />
+      ) : null}
       {cloud ? (
         <BotMenuRow
           title={m(msg("Run mode"))}

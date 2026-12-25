@@ -1,10 +1,10 @@
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { LegendList } from "@legendapp/list/react-native";
-import { useNavigation } from "@react-navigation/native";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
-import { trimAsciiWhitespace } from "@t3tools/contracts";
+import { trimAsciiWhitespace, type ModelSelection } from "@t3tools/contracts";
 import { refSearchMatches } from "@t3tools/shared/git";
 import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
@@ -25,6 +25,7 @@ import { BranchPickerScreen } from "../threads/NewTaskContextPickerScreens";
 import { ThreadSettingsPickerScreen } from "../threads/ThreadSettingsSheet";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { useScheduledTaskDestinationLabel, useScheduledTaskEditor } from "./scheduled-task-editor";
+import type { ScheduledTaskRoutes } from "./SettingsScheduledTasksRouteScreen";
 
 function MissingTaskDraft() {
   const gt = useGT();
@@ -37,17 +38,25 @@ function MissingTaskDraft() {
   );
 }
 
-export function ScheduledTaskModelPickerRouteScreen() {
+export function ScheduledTaskModelPickerRouteScreen({
+  route,
+}: StaticScreenProps<ScheduledTaskRoutes["SettingsScheduledTaskModel"]>) {
+  const fallback = route.params?.fallback === true;
   const navigation = useNavigation();
   const { editor, setEditor } = useScheduledTaskEditor();
   const config = useEnvironmentServerConfig(editor?.environmentId ?? null);
-  const selectedModel = editor?.draft.modelSelection ?? null;
+  const selectedModel =
+    (fallback ? editor?.draft.fallbackModelSelection : editor?.draft.modelSelection) ?? null;
   const projectId = editor?.draft.projectId ?? null;
   const models = useMemo(
     () => buildModelOptions(config, selectedModel, undefined, projectId),
     [config, selectedModel, projectId],
   );
   const providerGroups = useMemo(() => groupByProvider(models), [models]);
+  const picked = (selection: ModelSelection) =>
+    fallback
+      ? { fallbackModelSelection: selection }
+      : { modelSelection: selection, modelSelectionIsExplicit: true };
 
   if (!editor) return <MissingTaskDraft />;
 
@@ -71,26 +80,24 @@ export function ScheduledTaskModelPickerRouteScreen() {
                 ...current,
                 draft: {
                   ...current.draft,
-                  modelSelection: option.selection,
-                  modelSelectionIsExplicit: true,
+                  ...picked(option.selection),
                 },
               }
             : current,
         )
       }
       onUpdateOptionSelections={(options) =>
-        setEditor((current) =>
-          current?.draft.modelSelection
+        setEditor((current) => {
+          const selection = fallback
+            ? current?.draft.fallbackModelSelection
+            : current?.draft.modelSelection;
+          return current && selection
             ? {
                 ...current,
-                draft: {
-                  ...current.draft,
-                  modelSelection: { ...current.draft.modelSelection, options },
-                  modelSelectionIsExplicit: true,
-                },
+                draft: { ...current.draft, ...picked({ ...selection, options }) },
               }
-            : current,
-        )
+            : current;
+        })
       }
       runtimeMode={editor.draft.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) =>

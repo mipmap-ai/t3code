@@ -107,7 +107,14 @@ export function useBotStepDescription() {
       case "createBot":
         return {
           title: gt`Create ${{ name: step.bot.name }}`,
-          detail: step.bot.modelSelection.model,
+          detail: [
+            step.bot.modelSelection.model,
+            step.bot.fallbackModelSelection
+              ? gt`Fallback model: ${{ model: step.bot.fallbackModelSelection.model }}`
+              : null,
+          ]
+            .filter((part): part is string => part !== null)
+            .join(" · "),
         };
       case "deleteBot":
         return {
