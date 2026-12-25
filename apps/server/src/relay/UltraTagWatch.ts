@@ -36,9 +36,24 @@ export function watchedActivity(
   return {
     active: active.length,
     attention: active.filter((row) => row.priority === 0).length,
-    done: rows.length - active.length,
+    // Finished threads age out, which would make an idle state look new each time.
+    done: active.length ? rows.length - active.length : 0,
     rows: active.slice(0, 4),
   };
+}
+
+/** How to post this state for a phone, or null while the relay already knows it. */
+export function watchMode(
+  state: { readonly active: number },
+  start: boolean,
+  last: { readonly signature: string; readonly time: number } | undefined,
+  next: { readonly signature: string; readonly time: number },
+) {
+  const unchanged = last?.signature === next.signature;
+  if (unchanged && ((start && !state.active) || next.time - last.time < 120_000)) return null;
+  if (!start) return "update";
+  // A repeated start could open a second card, so an unchanged or idle state is only reported.
+  return state.active && !unchanged ? "start" : "report";
 }
 
 export function watchPreview(state: ReturnType<typeof watchedActivity>, previews: boolean) {
