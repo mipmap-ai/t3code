@@ -1566,7 +1566,7 @@ it.effect("a task naming another driver there never runs its model on the parent
 it.effect("an auto task goes to the machine with room once, however often it is sent", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { thread, a } = yield* setupDelegation();
+      const { thread, b, a } = yield* setupDelegation();
       const delegateAuto = (clientRequestId: string) =>
         a
           .call("delegate_task", {
@@ -1600,9 +1600,12 @@ it.effect("an auto task goes to the machine with room once, however often it is 
         startFromOrigin: true,
       });
 
-      // The box fills up. The retry is still that task; new work stays on the laptop.
+      const launched = yield* Ref.get(thread.launched);
+      // The box fills up and is linked anew. The retry is still that task; new work stays on the laptop.
+      yield* linkTo(a.links, b, "full-access");
       yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
       expect((yield* delegateAuto("suite-anywhere")).taskId).toBe(placed.taskId);
+      expect(yield* Ref.get(thread.launched)).toBe(launched);
       const next = yield* a.remote.place(
         parentScope,
         { task: "Another suite.", target: { environmentId: AUTO_ENVIRONMENT } },

@@ -10,7 +10,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Semaphore from "effect/Semaphore";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -111,7 +111,7 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
   // A retry must reach the machine its first attempt went to, or the task would run twice.
   // Recorded tasks are read from the thread; this covers a launch not recorded yet.
   const remembered = new Map<string, Placement>();
-  const oneAtATime = yield* Semaphore.make(1);
+  const oneAtATime = yield* KeyedLock.make<string>();
 
   const readHere = Effect.fn("AutoPlacement.readHere")(function* (environmentId: EnvironmentId) {
     const [resources, pressure] = yield* Effect.all([deps.host.read, deps.host.readPressure], {
@@ -151,7 +151,7 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
             Effect.map(Option.getOrUndefined),
             Effect.orElseSucceed(() => undefined),
             Effect.map((read) =>
-              read?.machine === undefined
+              read?.machine === undefined || read.takesAutoTasks === undefined
                 ? []
                 : [{ ...read.machine, environmentId, alwaysOn: read.alwaysOn }],
             ),
@@ -192,7 +192,8 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
       if (accepted !== undefined) {
         return { target: { ...local, ...accepted }, runtimeMode: task.runtimeMode };
       }
-      settling.splice(settling.indexOf(hold), 1);
+      const held = settling.indexOf(hold);
+      if (held !== -1) settling.splice(held, 1);
     }
     return { target: local };
   });
@@ -222,8 +223,9 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
     });
     if (request.clientRequestId === undefined) return yield* placeNew;
     const key = `${scope.requestNamespace}\n${request.clientRequestId}`;
-    // One at a time, so the same request sent twice at once is placed once.
-    return yield* oneAtATime.withPermits(1)(
+    // One at a time per request, so one sent twice at once is placed once.
+    return yield* oneAtATime.withLock(
+      key,
       Effect.gen(function* () {
         const earlier = remembered.get(key);
         if (earlier !== undefined) return earlier;

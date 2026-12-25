@@ -316,6 +316,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         ...(descriptor.alwaysOn === undefined ? {} : { alwaysOn: descriptor.alwaysOn }),
         ...(descriptor.patches === undefined ? {} : { patches: descriptor.patches }),
         preferences: preferences(current),
+        takesAutoTasks: true as const,
         machine: yield* machine,
       };
     }),

@@ -78,6 +78,8 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
     alwaysOn: ExecutionEnvironmentDescriptor.fields.alwaysOn,
     patches: ExecutionEnvironmentDescriptor.fields.patches,
     preferences: Schema.Struct(PreferenceFields),
+    /** Absent from older servers, which may refuse the worktree such a task starts in. */
+    takesAutoTasks: Schema.optionalKey(Schema.Literal(true)),
     /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
   }),

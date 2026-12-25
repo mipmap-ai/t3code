@@ -354,28 +354,21 @@ const make = Effect.gen(function* () {
     }),
   });
 
-  /** The target of a task this request already started, so a repeat reaches the same one. */
-  const recordedTarget = Effect.fn("RemoteDelegation.recordedTarget")(function* (
+  /** The task this request already started, here or on another machine. */
+  const recordedTask = Effect.fn("RemoteDelegation.recordedTask")(function* (
     scope: ThreadScope,
     key: string,
+    operations: ReadonlyArray<"delegate-task" | "remote-delegate">,
   ) {
-    if (yield* threads.hasReceipt(delegationCommandId(scope, "delegate-task", key))) return {};
-    const { task } = yield* readTask(
-      scope.thread.threadId,
+    const subagentIds = operations.map((operation) =>
       IdAllocator.derive.delegatedTaskNode({
-        commandId: delegationCommandId(scope, "remote-delegate", key),
+        commandId: delegationCommandId(scope, operation, key),
       }),
-    ).pipe(Effect.mapError(parentNotFound));
-    if (task?.remoteChild === undefined) return undefined;
-    return {
-      environmentId: task.remoteChild.environmentId,
-      ...(task.modelSelection === undefined
-        ? {}
-        : {
-            providerInstanceId: task.modelSelection.instanceId,
-            model: task.modelSelection.model,
-          }),
-    };
+    );
+    const { subagents } = yield* threads
+      .getThreadRecords(scope.thread.threadId, ["subagents"], { subagentIds })
+      .pipe(Effect.mapError(parentNotFound));
+    return subagents[0];
   });
 
   const place: RemoteDelegation["Service"]["place"] = Effect.fn("RemoteDelegation.place")(
@@ -388,7 +381,18 @@ const make = Effect.gen(function* () {
           recorded:
             input.clientRequestId === undefined
               ? Effect.undefined
-              : recordedTarget(scope, input.clientRequestId),
+              : recordedTask(scope, input.clientRequestId, [
+                  "delegate-task",
+                  "remote-delegate",
+                ]).pipe(
+                  Effect.map((task) =>
+                    task === undefined
+                      ? undefined
+                      : task.remoteChild === undefined
+                        ? {}
+                        : { environmentId: task.remoteChild.environmentId },
+                  ),
+                ),
           // Work kept alive past its turn can still delegate, but only here.
           task: Effect.flatMap(readParent(scope), (parent) =>
             delegatingRun(scope, parent.runs) === undefined ? Effect.undefined : here,
@@ -408,6 +412,11 @@ const make = Effect.gen(function* () {
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
+      if (input.clientRequestId !== undefined) {
+        // Launching again would start a second thread if the machine was linked anew since.
+        const recorded = yield* recordedTask(scope, input.clientRequestId, ["remote-delegate"]);
+        if (recorded !== undefined) return { taskId: recorded.id };
+      }
       const parent = yield* readParent(scope);
       const parentRun = delegatingRun(scope, parent.runs);
       if (parentRun === undefined) {
