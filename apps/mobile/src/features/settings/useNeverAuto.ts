@@ -17,7 +17,7 @@ import { useState } from "react";
 import * as Dialog from "../../components/ui/Dialog";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentScope } from "../../state/session";
+import { useEnvironmentScopeDenied } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 /** One machine's Never auto switch, saved on the machine or, for an older server, on this device. */
@@ -25,7 +25,7 @@ export function useNeverAuto(environmentId: EnvironmentId, connected: boolean) {
   const gt = useGT();
   const m = useMessages();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canWriteSettings = !useEnvironmentScopeDenied(environmentId, AuthSettingsWriteScope);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, "never auto update");

@@ -18,14 +18,14 @@ import { useState } from "react";
 import { useMessages } from "../../i18n/messages.ts";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScopeDenied } from "../../state/server.ts";
 import { alert } from "../../ui/uikit.ts";
 
 /** One machine's Never auto switch, saved on the machine or, for an older server, on this device. */
 export function useNeverAuto(environmentId: EnvironmentId, connected: boolean) {
   const m = useMessages();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
-  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canWriteSettings = !useEnvironmentScopeDenied(environmentId, AuthSettingsWriteScope);
   const excludedHere = useAtomValue(preferencesAtom, (p) =>
     p.newThreadAutoExcludedEnvironments.includes(environmentId),
   );

@@ -18,7 +18,7 @@ import {
   useUpdateEnvironmentSettings,
 } from "~/hooks/useSettings";
 import type { EnvironmentPresentation } from "~/state/environments";
-import { useEnvironmentScope } from "~/state/session";
+import { useEnvironmentScopeDenied } from "~/state/session";
 import {
   environmentsExcludedHere,
   newThreadEnvironmentRule,
@@ -53,7 +53,7 @@ export function NewThreadMachineRow({
   const m = useMessages();
   const { environmentId, serverConfig } = environment;
   const settingsHydrated = useClientSettingsHydrated();
-  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canWriteSettings = !useEnvironmentScopeDenied(environmentId, AuthSettingsWriteScope);
   const updateMachineSettings = useUpdateEnvironmentSettings(environmentId);
   const [sent, setSent] = useState<SentNeverAuto<RuleChoice> | null>(null);
   const saving = pendingNeverAuto(sent, serverConfig);
