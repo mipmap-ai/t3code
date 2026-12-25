@@ -73,7 +73,7 @@ function freeRoom(load: MachineLoad, settling: number) {
  * Where a task may go, best first, ending with this machine: only linked machines that beat it
  * come before it. A linked machine that is stalling already is never one of them.
  */
-export function rankMachines(
+function rankMachines(
   here: MachineLoad,
   linked: ReadonlyArray<MachineLoad>,
   settling: (id: EnvironmentId) => number,
