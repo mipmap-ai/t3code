@@ -224,6 +224,32 @@ function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
   return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
 }
 
+const coordinatorIsWaking = (
+  child: OrchestrationV2ThreadShell,
+  parent: OrchestrationV2ThreadShell | undefined,
+) => {
+  const askedAt = child.pendingRuntimeRequest?.createdAt;
+  return parent !== undefined && askedAt !== undefined && wakeIsPending(parent, askedAt);
+};
+
+/**
+ * Whether a side chat, subagent or delegated task asks the user directly, by the same rules that
+ * flag its ancestors. False while a coordinator above it can still answer the question itself.
+ * `ancestors` runs from its parent up to the thread the user sees listed.
+ */
+export function childAsksUser(
+  child: OrchestrationV2ThreadShell,
+  ancestors: ReadonlyArray<OrchestrationV2ThreadShell>,
+): boolean {
+  if (child.lineage.sideChat === true) return sideChatRequest(child) !== null;
+  const request = rolledUpRequest(child, subagentRequest(child));
+  if (request !== "user_input") return request !== null;
+  if (ancestors.length === 0 || ancestors.some(isChildRunLive)) return false;
+  return (
+    child.lineage.relationshipToParent !== "subagent" || !coordinatorIsWaking(child, ancestors[0])
+  );
+}
+
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
   subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
 
@@ -272,15 +298,7 @@ export function pendingSubagentRequestsByThread(
     const request = rolledUpRequest(child, subagentRequest(child));
     if (request === null) continue;
     const parent = parentId === null ? undefined : threadOf(parentId);
-    const askedAt = child.pendingRuntimeRequest?.createdAt;
-    if (
-      request === "user_input" &&
-      parent !== undefined &&
-      askedAt !== undefined &&
-      wakeIsPending(parent, askedAt)
-    ) {
-      continue;
-    }
+    if (request === "user_input" && coordinatorIsWaking(child, parent)) continue;
     flag(parentId, request, new Set([child.id]));
   }
   for (const task of delegated) flag(task.parentThreadId, task.request, new Set());

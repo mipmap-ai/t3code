@@ -1,0 +1,41 @@
+{
+  "1fc71196d0bec92b": [
+    "Pergunta ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "321de757f3cb7b62": "Sua própria resposta",
+  "38f796092bf8ccab": "Fechar",
+  "3f3d43d4d8f7c4c6": "Nada está aguardando você",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aguardando você"],
+        "other": [["count"], " aguardando você"]
+      }
+    ]
+  ],
+  "47c77a112e5698f7": "Ou digite sua própria resposta",
+  "4aa21a5ca1af5b03": ["Enviado para ", ["title"]],
+  "4b90ad11b84053d7": "Depois",
+  "4cef2634da3d5f73": "Não foi possível enviar sua resposta. Tente novamente.",
+  "782e8b817a3f5a64": "Carregando a pergunta…",
+  "7ba7c1447d41ae5e": "As perguntas e aprovações das suas threads aparecem aqui.",
+  "82fcc134a197c722": "Pular",
+  "98d64b53fda81abb": "Voltar",
+  "ac897e11071548cd": "Enviar",
+  "b42f22eecd4a8dd2": "Próxima",
+  "da1fcc6086c5661b": "Responda a este item na thread dele.",
+  "da3798c874adead1": ["Recomendado. ", ["description"]],
+  "dd31d135d000310a": ["Enviando para ", ["title"]],
+  "f0974c4ebb196184": "Digite sua resposta"
+}

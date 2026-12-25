@@ -1,0 +1,62 @@
+{
+  "0b8ebb2d7116b139": "Tudo em dia",
+  "1cf25107c7b29313": [
+    "Enviando para ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1fc71196d0bec92b": [
+    "Pergunta ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "26ea1bc60a71e117": "Aguardando você",
+  "289f176226b4cf95": "Mostrar o que está aguardando você",
+  "321de757f3cb7b62": "Sua própria resposta",
+  "3442571a8101a589": "Aguardando você: alternar",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aguardando você"],
+        "other": [["count"], " aguardando você"]
+      }
+    ]
+  ],
+  "45dc2bb8b4ddfe52": "Abrir escolhas",
+  "47c77a112e5698f7": "Ou digite sua própria resposta",
+  "4b90ad11b84053d7": "Depois",
+  "4cef2634da3d5f73": "Não foi possível enviar sua resposta. Tente novamente.",
+  "782e8b817a3f5a64": "Carregando a pergunta…",
+  "82fcc134a197c722": "Pular",
+  "933c4daa7a25d05f": [
+    "Enviado para ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98d64b53fda81abb": "Voltar",
+  "9c7c2e4be405184b": "aguardando você perguntas aprovações responder lista contagem",
+  "9e9c02e28cd05462": "As perguntas e aprovações das suas threads aparecem aqui.",
+  "a71644a6669b6de1": "Mostra quantas threads aguardam sua resposta e permite responder a todas em uma única lista. Quando desativado, as perguntas e aprovações continuam disponíveis em suas threads.",
+  "ac897e11071548cd": "Enviar",
+  "b2452755c3ba979b": "Fechar a lista de pendências",
+  "b42f22eecd4a8dd2": "Próxima",
+  "be69e9b96d98a7cd": "Nada está aguardando você",
+  "c23447ebb769e0d1": "Redefinir “Aguardando você” para o padrão",
+  "c9f6fab93f8e9c38": "Respostas",
+  "da1fcc6086c5661b": "Responda a este item na thread dele.",
+  "da3798c874adead1": ["Recomendado. ", ["description"]],
+  "f510356291976f4f": "Desfazer"
+}

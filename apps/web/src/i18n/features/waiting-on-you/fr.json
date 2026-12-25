@@ -1,0 +1,62 @@
+{
+  "0b8ebb2d7116b139": "Tout est à jour",
+  "1cf25107c7b29313": [
+    "Envoi à ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1fc71196d0bec92b": [
+    "Question ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "26ea1bc60a71e117": "En attente de votre réponse",
+  "289f176226b4cf95": "Afficher ce qui attend votre réponse",
+  "321de757f3cb7b62": "Votre propre réponse",
+  "3442571a8101a589": "En attente de votre réponse : afficher ou masquer",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " en attente de votre réponse"],
+        "other": [["count"], " en attente de votre réponse"]
+      }
+    ]
+  ],
+  "45dc2bb8b4ddfe52": "Ouvrir les choix",
+  "47c77a112e5698f7": "Ou saisissez votre propre réponse",
+  "4b90ad11b84053d7": "Plus tard",
+  "4cef2634da3d5f73": "Votre réponse n’a pas pu être envoyée. Réessayez.",
+  "782e8b817a3f5a64": "Chargement de la question…",
+  "82fcc134a197c722": "Passer",
+  "933c4daa7a25d05f": [
+    "Envoyé à ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98d64b53fda81abb": "Précédent",
+  "9c7c2e4be405184b": "en attente de votre réponse questions approbations répondre liste nombre",
+  "9e9c02e28cd05462": "Les questions et les approbations de vos fils s’affichent ici.",
+  "a71644a6669b6de1": "Affiche le nombre de fils qui attendent votre réponse et permet d’y répondre depuis une seule liste. Si cette option est désactivée, les questions et les approbations restent disponibles dans leurs fils.",
+  "ac897e11071548cd": "Envoyer",
+  "b2452755c3ba979b": "Fermer la liste d’attente",
+  "b42f22eecd4a8dd2": "Suivant",
+  "be69e9b96d98a7cd": "Rien n’attend votre réponse",
+  "c23447ebb769e0d1": "Réinitialiser « En attente de votre réponse » à la valeur par défaut",
+  "c9f6fab93f8e9c38": "Réponses",
+  "da1fcc6086c5661b": "Répondez à cette demande dans son fil.",
+  "da3798c874adead1": ["Recommandé. ", ["description"]],
+  "f510356291976f4f": "Annuler"
+}

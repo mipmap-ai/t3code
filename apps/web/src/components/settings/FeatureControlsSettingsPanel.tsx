@@ -145,6 +145,14 @@ export function FeatureControlsSettingsPanel() {
           description={gt`Show the in-app notification bell and record local inbox alerts. Existing inbox items are preserved when off. OS and toast notifications stay controlled in General settings.`}
         />
         <FeatureToggleRow
+          searchId="feature-waiting-on-you"
+          featureKey="waitingOnYou"
+          checked={controls.waitingOnYou}
+          ariaLabel={gt`Waiting on you`}
+          resetAriaLabel={gt`Reset Waiting on you to default`}
+          description={gt`Show how many threads wait on your answer, and answer them from one list. Questions and approvals stay available in their threads when off.`}
+        />
+        <FeatureToggleRow
           searchId="feature-supernova-workspace"
           featureKey="supernovaWorkspace"
           checked={controls.supernovaWorkspace}

@@ -1,0 +1,41 @@
+{
+  "1fc71196d0bec92b": [
+    "Frage ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "321de757f3cb7b62": "Eigene Antwort",
+  "38f796092bf8ccab": "Schließen",
+  "3f3d43d4d8f7c4c6": "Nichts wartet auf dich",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " wartet auf dich"],
+        "other": [["count"], " warten auf dich"]
+      }
+    ]
+  ],
+  "47c77a112e5698f7": "Oder gib eine eigene Antwort ein",
+  "4aa21a5ca1af5b03": ["An ", ["title"], " gesendet"],
+  "4b90ad11b84053d7": "Später",
+  "4cef2634da3d5f73": "Deine Antwort konnte nicht gesendet werden. Versuch es noch einmal.",
+  "782e8b817a3f5a64": "Frage wird geladen…",
+  "7ba7c1447d41ae5e": "Fragen und Genehmigungen aus deinen Threads erscheinen hier.",
+  "82fcc134a197c722": "Überspringen",
+  "98d64b53fda81abb": "Zurück",
+  "ac897e11071548cd": "Senden",
+  "b42f22eecd4a8dd2": "Weiter",
+  "da1fcc6086c5661b": "Beantworte das im zugehörigen Thread.",
+  "da3798c874adead1": ["Empfohlen. ", ["description"]],
+  "dd31d135d000310a": ["Wird an ", ["title"], " gesendet"],
+  "f0974c4ebb196184": "Gib deine Antwort ein"
+}

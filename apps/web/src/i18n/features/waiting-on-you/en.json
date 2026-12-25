@@ -1,0 +1,62 @@
+{
+  "0b8ebb2d7116b139": "All clear",
+  "1cf25107c7b29313": [
+    "Sending to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1fc71196d0bec92b": [
+    "Question ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "26ea1bc60a71e117": "Waiting on you",
+  "289f176226b4cf95": "Show what is waiting on you",
+  "321de757f3cb7b62": "Your own answer",
+  "3442571a8101a589": "Waiting on you: Toggle",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " waiting on you"],
+        "other": [["count"], " waiting on you"]
+      }
+    ]
+  ],
+  "45dc2bb8b4ddfe52": "Open picks",
+  "47c77a112e5698f7": "Or type your own answer",
+  "4b90ad11b84053d7": "Later",
+  "4cef2634da3d5f73": "Your answer could not be sent. Try again.",
+  "782e8b817a3f5a64": "Loading the question…",
+  "82fcc134a197c722": "Skip",
+  "933c4daa7a25d05f": [
+    "Sent to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98d64b53fda81abb": "Back",
+  "9c7c2e4be405184b": "waiting on you questions approvals answer list count",
+  "9e9c02e28cd05462": "Questions and approvals from your threads show up here.",
+  "a71644a6669b6de1": "Show how many threads wait on your answer, and answer them from one list. Questions and approvals stay available in their threads when off.",
+  "ac897e11071548cd": "Send",
+  "b2452755c3ba979b": "Close the waiting list",
+  "b42f22eecd4a8dd2": "Next",
+  "be69e9b96d98a7cd": "Nothing is waiting on you",
+  "c23447ebb769e0d1": "Reset Waiting on you to default",
+  "c9f6fab93f8e9c38": "Answers",
+  "da1fcc6086c5661b": "Answer this one in its thread.",
+  "da3798c874adead1": ["Recommended. ", ["description"]],
+  "f510356291976f4f": "Undo"
+}

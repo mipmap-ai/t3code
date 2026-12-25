@@ -69,6 +69,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { toggleWaitingOnYouFromKey, WaitingOnYou } from "./waitingOnYou/WaitingOnYou";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
 
@@ -309,6 +310,14 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
     registerNavigationHistoryCommands(router),
     registerWorkspaceFocusCommands(router),
     registerPullRequestsEscapeCommand(router),
+    registerCommands(
+      { "waitingOnYou.toggle": toggleWaitingOnYouFromKey },
+      {
+        capture: true,
+        when: (event) => !isKeybindingCaptureTarget(event),
+        context: () => readRoutePanelsOpen(router),
+      },
+    ),
     registerMenuAction("open-settings", () => {
       if (!/^\/settings(\/|$)/.test(router.state.location.pathname))
         void router.navigate({ to: "/settings" });
@@ -418,7 +427,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
             side="bottom"
           />
           {!isSidebarVisible ? (
-            <div className="pointer-events-auto">
+            <div className="pointer-events-auto flex items-center">
               <NotificationCenterButton />
             </div>
           ) : null}
@@ -488,7 +497,7 @@ export function AppSidebarLayout({
         className={cn(
           "h-dvh! min-h-0!",
           showSidebar &&
-            "data-[sidebar-state=collapsed]:[--workspace-titlebar-content-left:calc(var(--workspace-controls-left)+2*var(--workspace-titlebar-control-size)+0.25rem+var(--workspace-titlebar-control-gap))]! max-md:[--workspace-titlebar-content-left:calc(var(--workspace-controls-left)+2*var(--workspace-titlebar-control-size)+0.25rem+var(--workspace-titlebar-control-gap))]!",
+            "data-[sidebar-state=collapsed]:[--workspace-titlebar-content-left:calc(var(--workspace-controls-left)+2*var(--workspace-titlebar-control-size)+0.25rem+var(--waiting-on-you-width,0px)+var(--workspace-titlebar-control-gap))]! max-md:[--workspace-titlebar-content-left:calc(var(--workspace-controls-left)+2*var(--workspace-titlebar-control-size)+0.25rem+var(--waiting-on-you-width,0px)+var(--workspace-titlebar-control-gap))]!",
         )}
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         data-window-fullscreen={isWindowFullscreen ? "" : undefined}
@@ -523,6 +532,7 @@ export function AppSidebarLayout({
           </>
         ) : null}
         {children}
+        {showSidebar ? <WaitingOnYou /> : null}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
         <SidebarControl showSidebar={showSidebar} />

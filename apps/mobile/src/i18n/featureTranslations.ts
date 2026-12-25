@@ -145,6 +145,21 @@ const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
     },
   },
   {
+    feature: "waiting-on-you",
+    load: {
+      de: () => require("./features/waiting-on-you/de.json"),
+      es: () => require("./features/waiting-on-you/es.json"),
+      fr: () => require("./features/waiting-on-you/fr.json"),
+      ja: () => require("./features/waiting-on-you/ja.json"),
+      ko: () => require("./features/waiting-on-you/ko.json"),
+      pl: () => require("./features/waiting-on-you/pl.json"),
+      "pt-BR": () => require("./features/waiting-on-you/pt-BR.json"),
+      ru: () => require("./features/waiting-on-you/ru.json"),
+      sv: () => require("./features/waiting-on-you/sv.json"),
+      zh: () => require("./features/waiting-on-you/zh.json"),
+    },
+  },
+  {
     feature: "picks",
     load: {
       de: () => require("./features/picks/de.json"),

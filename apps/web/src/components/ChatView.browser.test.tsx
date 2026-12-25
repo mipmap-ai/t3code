@@ -22,6 +22,7 @@ import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import "~/components/waitingOnYou/WaitingOnYouView";
 import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -33,11 +34,14 @@ import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
+  askedQuestion,
+  askingThread,
   dispatchedCommands,
   installFakeEnvironment,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../test/fakeEnvironment";
 import { act, render, stubGlobal } from "../../test/render";
 
@@ -1278,4 +1282,101 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   );
   // The focused surface (a terminal, when one has focus) must not also receive the F2.
   expect(focusedKeys).toEqual([]);
+});
+
+async function openWaitingApp(threads: ReadonlyArray<FakeThread>, path: string) {
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const environment = installFakeEnvironment(threads, { acceptCommands: true });
+  const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
+  await router.load();
+  // AppRoot brings its own router.
+  const app = await render(<AppRoot router={router} />, { router: false });
+  return {
+    [Symbol.asyncDispose]: async () => {
+      await app[Symbol.asyncDispose]();
+      environment[Symbol.dispose]();
+    },
+  };
+}
+
+const answersSent = () =>
+  dispatchedCommands().flatMap((command) =>
+    command.type === "runtime-request.respond"
+      ? [{ threadId: command.threadId, answers: command.answers }]
+      : [],
+  );
+
+it("answers every waiting thread from the drawer, and an undone answer is never sent", async () => {
+  await page.viewport(1280, 800);
+  const cache = askingThread("waiting-cache", 1, [
+    askedQuestion("store", "Where should sessions live?", ["Redis (Recommended)", "Memory"]),
+  ]);
+  const release = askingThread("waiting-release", 2, [
+    askedQuestion("branch", "Which branch ships?", ["main", "next"]),
+    askedQuestion("notes", "What should the notes say?", []),
+  ]);
+  const other = threadWithHistory("waiting-other", 1);
+  await using _app = await openWaitingApp(
+    [cache, release, other],
+    `/${ENVIRONMENT_ID}/${other.id}`,
+  );
+
+  await page.getByRole("button", { name: "2 waiting on you" }).click();
+  const list = page.getByRole("region", { name: "Waiting on you" });
+  await expect.element(list).toHaveFocus();
+  await expect.element(list.getByText("Where should sessions live?")).toBeVisible();
+
+  await list.getByRole("button", { name: "Redis" }).click();
+  await expect.element(page.getByRole("button", { name: "1 waiting on you" })).toBeVisible();
+  await list.getByRole("button", { name: "Undo" }).click();
+  await expect.element(page.getByRole("button", { name: "2 waiting on you" })).toBeVisible();
+  expect(answersSent()).toEqual([]);
+
+  await list.getByRole("button", { name: "Redis" }).click();
+  await list.getByRole("button", { name: "next" }).click();
+  await expect.element(list.getByText("What should the notes say?")).toBeVisible();
+  await list.getByRole("textbox", { name: "Your own answer" }).fill("Faster sign-in");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(list.getByText("Nothing is waiting on you")).toBeVisible();
+
+  // Closing the list sends what it still holds.
+  await list.getByRole("button", { name: "Close the waiting list" }).click();
+  await expect.element(list).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: /waiting on you/ }))
+    .not.toBeInTheDocument();
+  await vi.waitFor(() =>
+    expect(answersSent()).toEqual([
+      { threadId: cache.id, answers: { store: "Redis (Recommended)" } },
+      { threadId: release.id, answers: { branch: "next", notes: "Faster sign-in" } },
+    ]),
+  );
+});
+
+it("shows one question at a time on a phone, and Later brings up the next", async () => {
+  // Layers decide what a tap reaches. Last in the file, as the styles stay for later tests.
+  await import("~/index.css");
+  await page.viewport(390, 800);
+  const first = askingThread("phone-first", 1, [
+    askedQuestion("a", "First question?", ["Yes", "No"]),
+  ]);
+  const second = askingThread("phone-second", 2, [
+    askedQuestion("b", "Second question?", ["Yes", "No"]),
+  ]);
+  const other = threadWithHistory("phone-other", 1);
+  await using _app = await openWaitingApp([first, second, other], `/${ENVIRONMENT_ID}/${other.id}`);
+
+  await page.getByRole("button", { name: "2 waiting on you" }).click();
+  const sheet = page.getByRole("dialog", { name: "Waiting on you" });
+  await expect.element(sheet.getByText("First question?")).toBeVisible();
+  await expect.element(sheet.getByText("Second question?")).not.toBeInTheDocument();
+  await sheet.getByRole("button", { name: "Later" }).click();
+  await expect.element(sheet.getByText("Second question?")).toBeVisible();
+  await expect.element(sheet.getByText("First question?")).not.toBeInTheDocument();
+  await sheet.getByRole("button", { name: "Close" }).click();
+  await expect.element(sheet).not.toBeInTheDocument();
+  expect(answersSent()).toEqual([]);
 });

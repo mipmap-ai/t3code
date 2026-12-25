@@ -1,0 +1,41 @@
+{
+  "1fc71196d0bec92b": [
+    "Question ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "321de757f3cb7b62": "Votre propre réponse",
+  "38f796092bf8ccab": "Fermer",
+  "3f3d43d4d8f7c4c6": "Rien n’attend votre réponse",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " en attente de votre réponse"],
+        "other": [["count"], " en attente de votre réponse"]
+      }
+    ]
+  ],
+  "47c77a112e5698f7": "Ou saisissez votre propre réponse",
+  "4aa21a5ca1af5b03": ["Envoyé à ", ["title"]],
+  "4b90ad11b84053d7": "Plus tard",
+  "4cef2634da3d5f73": "Votre réponse n’a pas pu être envoyée. Réessayez.",
+  "782e8b817a3f5a64": "Chargement de la question…",
+  "7ba7c1447d41ae5e": "Les questions et les approbations de vos fils s’affichent ici.",
+  "82fcc134a197c722": "Passer",
+  "98d64b53fda81abb": "Précédent",
+  "ac897e11071548cd": "Envoyer",
+  "b42f22eecd4a8dd2": "Suivant",
+  "da1fcc6086c5661b": "Répondez à cette demande dans son fil.",
+  "da3798c874adead1": ["Recommandé. ", ["description"]],
+  "dd31d135d000310a": ["Envoi à ", ["title"]],
+  "f0974c4ebb196184": "Saisissez votre réponse"
+}

@@ -1,0 +1,41 @@
+{
+  "1fc71196d0bec92b": [
+    "Fråga ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "321de757f3cb7b62": "Ditt eget svar",
+  "38f796092bf8ccab": "Stäng",
+  "3f3d43d4d8f7c4c6": "Inget väntar på dig",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " väntar på dig"],
+        "other": [["count"], " väntar på dig"]
+      }
+    ]
+  ],
+  "47c77a112e5698f7": "Eller skriv ett eget svar",
+  "4aa21a5ca1af5b03": ["Skickat till ", ["title"]],
+  "4b90ad11b84053d7": "Senare",
+  "4cef2634da3d5f73": "Ditt svar kunde inte skickas. Försök igen.",
+  "782e8b817a3f5a64": "Läser in frågan…",
+  "7ba7c1447d41ae5e": "Frågor och godkännanden från dina trådar visas här.",
+  "82fcc134a197c722": "Hoppa över",
+  "98d64b53fda81abb": "Bakåt",
+  "ac897e11071548cd": "Skicka",
+  "b42f22eecd4a8dd2": "Nästa",
+  "da1fcc6086c5661b": "Svara på den här i dess tråd.",
+  "da3798c874adead1": ["Rekommenderad. ", ["description"]],
+  "dd31d135d000310a": ["Skickar till ", ["title"]],
+  "f0974c4ebb196184": "Skriv ditt svar"
+}
