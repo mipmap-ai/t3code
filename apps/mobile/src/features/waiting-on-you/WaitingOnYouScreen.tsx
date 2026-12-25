@@ -93,7 +93,7 @@ export function WaitingOnYouScreen() {
             <View className="w-full gap-4 self-center" style={{ maxWidth: DECK_WIDTH }}>
               <WaitingCard entry={current} />
               {next === undefined ? null : (
-                <View className="items-center">
+                <View className="flex-row justify-center">
                   <Button
                     tone="text"
                     label={gt({ context: "button, puts this question off" })`Later`}

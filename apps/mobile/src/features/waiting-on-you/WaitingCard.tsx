@@ -105,7 +105,7 @@ function WaitingMeta({
       </View>
       <Pressable
         accessibilityRole="link"
-        hitSlop={8}
+        hitSlop={11}
         className="self-start py-1 active:opacity-70"
         onPress={() => openWaitingEntry(entry)}
       >
