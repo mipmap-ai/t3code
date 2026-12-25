@@ -927,6 +927,7 @@ export function NewTaskFlowProvider(
             targetSettings: destinationConfig?.settings,
             targetProjectId: destination.id,
             targetUsage: { sources: destinationConfig?.usageLimitSources ?? [], now: Date.now() },
+            keepPreferred: autoTarget === undefined,
           });
     if (
       threadContextsOutsideEnvironment({

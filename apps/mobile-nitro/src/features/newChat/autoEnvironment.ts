@@ -132,6 +132,7 @@ export async function resolveAutoEnvironmentTarget(
     targetSettings: targetConfig?.settings,
     targetProjectId: target.id,
     targetUsage: { sources: targetConfig?.usageLimitSources ?? [], now: Date.now() },
+    keepPreferred: target.environmentId === environmentId,
   });
   if (target.environmentId === environmentId) {
     return { project: target, modelSelection, baseBranch: source.baseBranch };

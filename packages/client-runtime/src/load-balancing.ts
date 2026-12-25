@@ -326,6 +326,8 @@ export function resolveBalancedModelSelection(input: {
   readonly targetSettings?: ServerSettings | null | undefined;
   readonly targetProjectId: ProjectId | null;
   readonly targetUsage: BalancedUsage;
+  /** The run stays on the machine the selection was made on. */
+  readonly keepPreferred?: boolean | undefined;
 }): ModelSelection {
   const sourceDriver =
     input.source?.providers.find((provider) => provider.instanceId === input.selection.instanceId)
@@ -339,6 +341,7 @@ export function resolveBalancedModelSelection(input: {
     driver: sourceDriver,
     model: input.selection.model,
     usage: input.targetUsage,
+    keepPreferred: input.keepPreferred,
   });
   if (!matched || matched.instanceId === input.selection.instanceId) return input.selection;
   return { ...input.selection, instanceId: matched.instanceId };
