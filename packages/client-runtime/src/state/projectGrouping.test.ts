@@ -1,15 +1,21 @@
 import {
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   SourceControlProviderKind,
   UsageLimitSourceId,
+  type AuthSessionState,
   type ServerConfig,
   type ServerProvider,
   type ServerProviderAuth,
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { mSource, type M } from "gt-i18n";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -22,6 +28,12 @@ import {
   pickBalancedProject,
   resolveBalancedModelSelection,
 } from "../load-balancing.ts";
+import {
+  isNeverAuto,
+  neverAutoEnvironments,
+  neverAutoSaveTarget,
+  startNeverAutoMigration,
+} from "../neverAuto.ts";
 import {
   buildProjectGroups,
   derivePhysicalProjectKey,
@@ -237,6 +249,111 @@ describe("load balancing shared project machines", () => {
     expect(await pick(own)).toBe(there);
     expect(await pick(own, spare)).toBeNull();
   });
+
+  /** An older server has no capability, and its settings decode without a choice. */
+  const machine = (neverAuto: boolean | null, older = false) =>
+    ({
+      environment: { capabilities: older ? {} : { neverAuto: true } },
+      settings: { ...DEFAULT_SERVER_SETTINGS, neverAuto },
+    }) as unknown as ServerConfig;
+
+  it("follows a machine's own Never auto, and this client's exclusion only until it has one", () => {
+    expect(isNeverAuto(machine(true), false)).toBe(true);
+    expect(isNeverAuto(machine(false), true)).toBe(false);
+    for (const undecided of [machine(null), machine(null, true), null]) {
+      expect(isNeverAuto(undecided, true)).toBe(true);
+      expect(isNeverAuto(undecided, false)).toBe(false);
+    }
+    const [on, off, unloaded, open] = ["on", "off", "unloaded", "open"].map((id) =>
+      EnvironmentId.make(id),
+    ) as [EnvironmentId, EnvironmentId, EnvironmentId, EnvironmentId];
+    const configs = new Map([
+      [on, machine(true)],
+      [off, machine(false)],
+      [open, machine(null)],
+    ]);
+    expect(neverAutoEnvironments(configs, [off, unloaded])).toEqual(new Set([unloaded, on]));
+  });
+
+  it("saves Never auto on the machine unless it is only this client's to change", () => {
+    const target = (
+      config: ServerConfig | null,
+      client: { offline?: true; limited?: true; excludedHere?: true } = {},
+    ) =>
+      neverAutoSaveTarget({
+        config,
+        connected: !client.offline,
+        canWriteSettings: !client.limited,
+        excludedHere: client.excludedHere === true,
+      });
+    expect(target(machine(null))).toBe("machine");
+    expect(target(machine(null), { offline: true })).toBe("disconnected");
+    expect(target(null)).toBe("disconnected");
+    expect(target(machine(null, true), { offline: true, limited: true })).toBe("client");
+    expect(target(machine(null), { limited: true })).toBe("forbidden");
+    expect(target(machine(true), { limited: true, excludedHere: true })).toBe("forbidden");
+    expect(target(machine(null), { limited: true, excludedHere: true })).toBe("client");
+  });
+
+  const session = (scope: string) =>
+    AsyncResult.success({ authenticated: true, scopes: [scope] } as unknown as AuthSessionState);
+  const migrateNeverAuto = (excludedHere: ReadonlyArray<EnvironmentId>) => {
+    const current = Atom.make<ReadonlyMap<EnvironmentId, ServerConfig>>(new Map());
+    const opened = Atom.make<ServerConfig | null>(null);
+    const access = Atom.make<AsyncResult.AsyncResult<AuthSessionState>>(AsyncResult.initial());
+    const save = vi.fn((_registry: unknown, _input: unknown) => Effect.fail("refused"));
+    const registry = AtomRegistry.make();
+    const stop = startNeverAutoMigration(registry, {
+      excludedHereAtom: Atom.make(excludedHere),
+      serverConfigsAtom: current,
+      initialConfigValueAtom: () => opened,
+      sessionStateAtom: () => access,
+      updateSettings: { label: "save", run: save },
+    });
+    return {
+      saves: () => save.mock.calls.map(([, input]) => input),
+      show: (config: ServerConfig) => registry.set(current, new Map([[environmentId, config]])),
+      open: (config: ServerConfig | null) => registry.set(opened, config),
+      grant: (scope: string) => registry.set(access, session(scope)),
+      stop,
+    };
+  };
+
+  it("hands this client's exclusion to the machine once per connection, even if that fails", () => {
+    const client = migrateNeverAuto([environmentId]);
+    // Before the connection opens, the value comes from the cache.
+    client.show(machine(null));
+    client.grant(AuthSettingsWriteScope);
+    expect(client.saves()).toEqual([]);
+    client.open(machine(null));
+    const save = { environmentId, input: { patch: { neverAuto: true } } };
+    expect(client.saves()).toEqual([save]);
+    client.show(machine(null));
+    client.grant(AuthSettingsWriteScope);
+    expect(client.saves()).toEqual([save]);
+    client.open(null);
+    client.open(machine(null));
+    expect(client.saves()).toEqual([save, save]);
+    client.stop();
+  });
+
+  it.each([
+    { name: "someone chose since it connected", current: machine(false), opened: machine(null) },
+    { name: "someone chose before it reconnected", current: machine(null), opened: machine(false) },
+    { name: "the server is older", current: machine(null, true), opened: machine(null, true) },
+    { name: "it may not change settings", scope: AuthOrchestrationReadScope },
+    { name: "it never excluded the machine", excludedHere: [] },
+  ])(
+    "leaves the machine's Never auto alone when $name",
+    ({ current = machine(null), opened = machine(null), scope, excludedHere }) => {
+      const client = migrateNeverAuto(excludedHere ?? [environmentId]);
+      client.grant(scope ?? AuthSettingsWriteScope);
+      client.show(current);
+      client.open(opened);
+      expect(client.saves()).toEqual([]);
+      client.stop();
+    },
+  );
 
   it("does not wait out a machine that hangs once another one has answered", async () => {
     vi.useFakeTimers();
