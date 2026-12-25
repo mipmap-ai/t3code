@@ -17,6 +17,7 @@ import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import type * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as HostResources from "../resourceTelemetry/HostResources.ts";
+import type * as ServerSettings from "../serverSettings.ts";
 import type * as PeerForwarding from "./PeerForwarding.ts";
 
 /** `target.environmentId` of a task that may run on whichever machine has the most room. */
@@ -71,12 +72,15 @@ function freeRoom(load: MachineLoad, settling: number) {
 
 /**
  * Where a task may go, best first, ending with this machine: only linked machines that beat it
- * come before it. A linked machine that is stalling already is never one of them.
+ * come before it, or all of them when this one is set to Never auto. A linked machine that is
+ * stalling already is never one of them, nor is one set to Never auto (it reports no
+ * `takesAutoTasks`).
  */
 function rankMachines(
   here: MachineLoad,
   linked: ReadonlyArray<MachineLoad>,
   settling: (id: EnvironmentId) => number,
+  hereNeverAuto: boolean,
 ): ReadonlyArray<EnvironmentId> {
   const rank = (load: MachineLoad) => ({
     id: load.environmentId,
@@ -89,7 +93,9 @@ function rankMachines(
     .filter(
       ({ pressure, room }) =>
         pressure < PRESSURE_RANK.severe &&
-        (pressure < own.pressure || (pressure === own.pressure && room > own.room)),
+        (hereNeverAuto ||
+          pressure < own.pressure ||
+          (pressure === own.pressure && room > own.room)),
     )
     .sort((left, right) => left.pressure - right.pressure || right.room - left.room)
     .map(({ id }) => id)
@@ -103,6 +109,7 @@ function rankMachines(
 export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
   readonly host: HostResources.HostResources["Service"];
   readonly environment: ServerEnvironment.ServerEnvironment["Service"];
+  readonly settings: ServerSettings.ServerSettingsService["Service"];
   readonly forwarding: PeerForwarding.PeerForwarding["Service"];
   /** The target as that machine would run it, or a failure when it cannot take the task. */
   readonly accept: (
@@ -177,12 +184,17 @@ export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
     const linked = yield* readLinked(scope, task.runtimeMode);
     if (linked.length === 0) return { target: local };
     const here = yield* readHere(scope.environmentId);
+    const neverAuto = yield* deps.settings.getSettings.pipe(
+      Effect.map((settings) => settings.neverAuto === true),
+      Effect.orElseSucceed(() => false),
+    );
     const now = yield* Clock.currentTimeMillis;
     while (settling.length > 0 && settling[0]!.until <= now) settling.shift();
     const ranked = rankMachines(
       here,
       linked,
       (id) => settling.filter(({ environmentId }) => environmentId === id).length,
+      neverAuto,
     );
     for (const environmentId of ranked) {
       // Held before asking, so tasks delegated together spread out.

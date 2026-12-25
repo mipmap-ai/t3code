@@ -213,7 +213,7 @@ export interface Preferences {
   readonly useLastProjectForNewThreads?: boolean;
   /** New threads start on Auto, which picks the least-loaded machine at send time. */
   readonly newThreadAutoEnvironment?: boolean;
-  /** Machines Auto never picks, chosen on this device. */
+  /** This device's own Never auto choices; a machine that stores the setting overrides them. */
   readonly newThreadAutoExcludedEnvironments?: ReadonlyArray<EnvironmentId>;
   readonly lastThreadProject?: typeof ThreadProject.Type;
   readonly modelFavorites?: ReadonlyArray<{

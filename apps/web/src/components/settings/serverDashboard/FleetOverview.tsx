@@ -213,7 +213,11 @@ export function FleetOverview({
     newThreadLastEnvironment: current.newThreadLastEnvironment,
   }));
   // Starting on the last-used machine still falls back to Auto when that machine cannot take it.
-  const balancingEnabled = resolveNewThreadStart(settings).kind !== "project";
+  const balancingEnabled =
+    resolveNewThreadStart(
+      settings,
+      (id) => environments.find((environment) => environment.environmentId === id)?.serverConfig,
+    ).kind !== "project";
   const { id, title } = useSearchableSetting()("fleet-overview");
   if (environments.length === 0) return null;
   return (
@@ -228,7 +232,11 @@ export function FleetOverview({
           environment={environment}
           visible={visible}
           balancingEnabled={balancingEnabled}
-          excluded={isExcludedFromAuto(settings, environment.environmentId)}
+          excluded={isExcludedFromAuto(
+            settings,
+            environment.environmentId,
+            environment.serverConfig,
+          )}
         />
       ))}
     </SettingsSection>

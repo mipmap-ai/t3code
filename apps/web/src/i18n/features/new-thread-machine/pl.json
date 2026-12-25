@@ -1,4 +1,5 @@
 {
+  "009ebac69530e544": "Połącz się z tym środowiskiem, aby zmienić ustawienie „Nigdy automatycznie”.",
   "295650e65c5773dc": "Nowe wątki zaczynają się na",
   "3e1a3a62ec89be47": "Nigdy automatycznie",
   "57d8044d716d2202": "Ostatnio używana",
@@ -15,7 +16,9 @@
     "”."
   ],
   "a2f64d906fbbdbb7": [["environment"], ": automatyczne równoważenie"],
+  "b460b7ab11af75a7": "„Nigdy automatycznie” sprawia, że Automatyczne równoważenie nie wybiera danej maszyny na żadnym z Twoich urządzeń.",
   "cbb7ff4a503c6de0": "Automatyczne równoważenie uruchamia nowe wątki we wspólnych projektach na maszynie z największą ilością wolnego CPU i pamięci, ocenianą na podstawie bieżącego odczytu i obciążenia z ostatniej godziny. Ostatnio używana uruchamia je na maszynie wybranej ostatnio. Własne ustawienie maszyny obowiązuje, gdy była ona ostatnim wyborem.",
+  "d7e4ad7fa0701897": "„Nigdy automatycznie” działa tylko na tym urządzeniu.",
   "db6a81ac6d091489": [["environment"], ": ostatnio używana"],
   "eb4e9d6290a7faaf": [
     "Auto wybrało maszynę ",

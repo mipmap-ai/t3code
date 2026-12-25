@@ -1,4 +1,5 @@
 {
+  "009ebac69530e544": "Connect to this environment to change Never auto.",
   "295650e65c5773dc": "New threads start on",
   "3e1a3a62ec89be47": "Never auto",
   "57d8044d716d2202": "Last used",
@@ -15,7 +16,9 @@
     "\"."
   ],
   "a2f64d906fbbdbb7": [["environment"], " auto balance"],
+  "b460b7ab11af75a7": "Never auto keeps Auto balance from choosing a machine, on all your devices.",
   "cbb7ff4a503c6de0": "Auto balance starts new threads in shared projects on the machine with the most free CPU and memory, judged by its live reading and its load over the last hour. Last used starts them on the machine you picked last. A machine's own choice applies when it was your last pick.",
+  "d7e4ad7fa0701897": "Never auto applies on this device only.",
   "db6a81ac6d091489": [["environment"], " last used"],
   "eb4e9d6290a7faaf": [
     "Auto picked ",

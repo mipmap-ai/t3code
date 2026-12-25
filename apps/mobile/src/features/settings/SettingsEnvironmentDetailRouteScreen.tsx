@@ -25,7 +25,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { environmentSession, useEnvironmentScope, readEnvironmentScope } from "../../state/session";
@@ -44,6 +43,7 @@ import {
   supportsEnvironmentUpdate,
 } from "./environment-maintenance";
 import { environmentReleaseCheckAtom, releaseCheckValue } from "./environmentUpdateCheck";
+import { useNeverAuto } from "./useNeverAuto";
 
 export function SettingsEnvironmentDetailRouteScreen({
   route,
@@ -77,11 +77,6 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const updateServer = useAtomCommand(serverEnvironment.updateServer);
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
-  const savePreferences = useAtomCommand(saveMobilePreferences);
-  const preferences = useAtomValue(mobilePreferencesAtom);
-  const neverAuto =
-    AsyncResult.isSuccess(preferences) &&
-    preferences.value.newThreadAutoExcludedEnvironments?.includes(environmentId) === true;
   const [connectionExpanded, setConnectionExpanded] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef(false);
@@ -97,6 +92,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const release = releaseCheckValue(releaseCheck);
 
   const connected = environment?.isEnabled === true && environment.connectionState === "connected";
+  const neverAuto = useNeverAuto(environmentId, connected);
+  const offersNeverAuto = connections.connectedEnvironments.length > 1;
   const allowed =
     !AsyncResult.isFailure(sessionResult) && canMaintainEnvironment(session, connected);
   const running = updateState.status === "running";
@@ -118,15 +115,6 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const supportUrl = managedPolicy?.supportUrl;
   // The server refuses checks and installs; say so instead of offering them.
   const updatesDenial = managedUpdatesDenial(managedPolicy, messages);
-
-  function setNeverAuto(value: boolean) {
-    void savePreferences({
-      transform: ({ newThreadAutoExcludedEnvironments: excluded = [] }) => {
-        const others = excluded.filter((id) => id !== environmentId);
-        return { newThreadAutoExcludedEnvironments: value ? [...others, environmentId] : others };
-      },
-    });
-  }
 
   async function run(label: string, action: () => Promise<void>) {
     if (pendingRef.current) return;
@@ -235,7 +223,10 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
           </Text>
         ) : (
           <>
-            <SettingsSection title={gt`Connection`}>
+            <SettingsSection
+              title={gt`Connection`}
+              footer={offersNeverAuto ? neverAuto.blockedReason : undefined}
+            >
               <ConnectionEnvironmentRow
                 environment={environment}
                 expanded={connectionExpanded}
@@ -255,13 +246,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                   void connections.onSetEnvironmentPinned(environmentId, pinned)
                 }
               />
-              {connections.connectedEnvironments.length > 1 ? (
+              {offersNeverAuto ? (
                 <SettingsSwitchRow
                   icon="bolt.circle"
                   label={gt`Never auto`}
-                  subtitle={gt`Auto never picks this environment for threads you start on this device. You can still choose it yourself.`}
-                  value={neverAuto}
-                  onValueChange={setNeverAuto}
+                  subtitle={neverAuto.subtitle}
+                  value={neverAuto.value}
+                  disabled={neverAuto.disabled}
+                  onValueChange={(value) => void neverAuto.change(value)}
                 />
               ) : null}
             </SettingsSection>
