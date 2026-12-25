@@ -180,6 +180,8 @@ export const DeviceSummary = Schema.Struct({
   version: Schema.String,
   booted: Schema.Boolean,
   physical: Schema.Boolean,
+  /** Since when nothing has used this running device, which an agent started. Older servers omit it. */
+  leftRunningSince: Schema.optional(Schema.String),
 });
 export type DeviceSummary = typeof DeviceSummary.Type;
 

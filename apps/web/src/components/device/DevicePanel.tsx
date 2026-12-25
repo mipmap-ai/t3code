@@ -412,7 +412,7 @@ export function DevicePanel(props: {
                                     {state.hosts.find((host) => host.id === device.hostId)?.label}
                                   </span>
                                   <span className="shrink-0">
-                                    {`· ${device.version} ${device.physical ? `· ${gt({ context: "physical device, not a simulator" })`Physical`} ` : ""}· ${device.booted ? gt({ context: "device state" })`Running` : gt({ context: "device state" })`Stopped`}`}
+                                    {`· ${device.version} ${device.physical ? `· ${gt({ context: "physical device, not a simulator" })`Physical`} ` : ""}· ${device.leftRunningSince ? gt({ context: "state of a device an agent started and no longer uses" })`Left running` : device.booted ? gt({ context: "device state" })`Running` : gt({ context: "device state" })`Stopped`}`}
                                   </span>
                                 </span>
                               </div>

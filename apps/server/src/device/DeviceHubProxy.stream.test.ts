@@ -97,9 +97,22 @@ it.effect("preserves binary input and admission frames through the real socket p
     });
 
     const host = makeTestDeviceHost(`http://127.0.0.1:${address.port}`);
+    const viewed: string[] = [];
+    let viewerGone = false;
+    const viewerLeft = Promise.withResolvers<void>();
+    void viewerLeft.promise.then(() => (viewerGone = true));
     const layerDevices = Layer.effect(
       DeviceService.DeviceService,
-      DeviceService.makeWithHosts(new Map([[host.id, host]])),
+      DeviceService.makeWithHosts(new Map([[host.id, host]])).pipe(
+        Effect.map((service) => ({
+          ...service,
+          useDevice: (input: Parameters<typeof service.useDevice>[0]) =>
+            Effect.acquireRelease(
+              Effect.sync(() => void viewed.push(input.deviceId)),
+              () => Effect.sync(viewerLeft.resolve),
+            ),
+        })),
+      ),
     ).pipe(
       Layer.provide(ServerSettings.layerTest({ enableDeviceSupport: true })),
       Layer.provide(NodeCrypto.layer),
@@ -142,12 +155,14 @@ it.effect("preserves binary input and admission frames through the real socket p
     });
     yield* Effect.promise(() => received.promise);
     expect(frames).toEqual([[0x83], [0x03, 1], [0x03, 2]]);
+    // An open stream keeps its device from counting as left running.
+    expect({ viewed, viewerGone }).toEqual({ viewed: ["test"], viewerGone: false });
 
     const closed = new Promise<void>((resolve) =>
       client.addEventListener("close", () => resolve(), { once: true }),
     );
     yield* sessions.revoke(session.sessionId);
-    yield* Effect.promise(() => Promise.all([closed, upstreamClosed.promise]));
+    yield* Effect.promise(() => Promise.all([closed, upstreamClosed.promise, viewerLeft.promise]));
   }),
 );
 
