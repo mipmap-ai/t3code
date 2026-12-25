@@ -183,6 +183,7 @@ import {
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import { AUTO_ENVIRONMENT } from "../peer/AutoPlacement.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
@@ -3535,7 +3536,15 @@ const make = Effect.gen(function* () {
         },
       };
     }),
-    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, asked) {
+      let input = asked;
+      if (asked.target?.environmentId === AUTO_ENVIRONMENT) {
+        yield* requireCapability(callerScope);
+        input = yield* remoteDelegation.place(
+          yield* requireThreadScope(callerScope, "delegate_task"),
+          asked,
+        );
+      }
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined

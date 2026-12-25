@@ -3,6 +3,8 @@ import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  CALM_HOST_PRESSURE,
+  type HostPressureLevel,
   type AuthMcpClientAccess,
   CommandId,
   EventId,
@@ -71,6 +73,12 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
+import * as McpSignIn from "../mcpApps/McpSignIn.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import { AUTO_ENVIRONMENT } from "./AutoPlacement.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -104,6 +112,11 @@ interface TimelineEntry {
   readonly type: "assistant_message" | "error";
 }
 
+interface BoxLoad {
+  readonly cpuUtilization: number;
+  readonly memory: HostPressureLevel;
+}
+
 interface BoxThread {
   readonly timeline: Ref.Ref<ReadonlyArray<TimelineEntry> | null>;
   readonly pageSize: Ref.Ref<number>;
@@ -116,6 +129,7 @@ interface BoxThread {
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
+  readonly workspace: Ref.Ref<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>;
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
@@ -157,6 +171,11 @@ interface BoxThread {
   readonly queuedStarted: Deferred.Deferred<void>;
   /** Runs as the launch there is answered, before the laptop hears back. */
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
+  /** What the box's machine has free. */
+  readonly machine: Ref.Ref<{
+    readonly cpuUtilization: number;
+    readonly memory: HostPressureLevel;
+  }>;
   /** Once set, the box's thread calls go to this real orchestration. */
   readonly real: Ref.Ref<ThreadManagement.ThreadManagementService["Service"] | null>;
 }
@@ -173,6 +192,7 @@ const makeBoxThread = Effect.gen(function* () {
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
+    workspace: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
@@ -197,6 +217,7 @@ const makeBoxThread = Effect.gen(function* () {
     sent: yield* Ref.make<ReadonlyArray<string>>([]),
     queuedStarted: yield* Deferred.make<void>(),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
+    machine: yield* Ref.make<BoxLoad>({ cpuUtilization: 0.1, memory: "none" }),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
   } satisfies BoxThread;
 });
@@ -233,6 +254,16 @@ const boxProjects: ReadonlyArray<Project> = [
     deletedAt: null,
   },
 ];
+
+const laptopLoad = {
+  sampledAt: 0,
+  cpuUtilization: 0.5,
+  cpuCount: 8,
+  availableMemoryBytes: 2e9,
+  totalMemoryBytes: 16e9,
+  diskFreeBytes: null,
+  diskTotalBytes: null,
+};
 
 const serveBox = (thread: BoxThread) => {
   return servePeer(box, boxToolkitLayer(thread));
@@ -690,6 +721,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
     Effect.map(ThreadLaunch.ThreadLaunchService, (real) =>
       ThreadLaunch.ThreadLaunchService.of({
         ...real,
+        checkWorktreeBase: () => Effect.void,
         launch: (input) =>
           Ref.get(thread.runless).pipe(
             Effect.flatMap((runless) =>
@@ -697,6 +729,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
                 Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
                 Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
                 Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
+                Effect.andThen(Ref.set(thread.workspace, input.workspaceStrategy)),
                 Effect.andThen(
                   Ref.set(thread.launchedWith, {
                     modelSelection: input.modelSelection,
@@ -754,10 +787,47 @@ const boxToolkitLayer = (thread: BoxThread) => {
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerThreadToolkit,
     McpHttpServer.layerProjectRegistration,
+    McpHttpServer.layerEnvironmentToolkit,
   ).pipe(
+    Layer.provide(
+      Layer.succeed(
+        HostResources.HostResources,
+        HostResources.HostResources.of({
+          read: Ref.get(thread.machine).pipe(
+            Effect.map(({ cpuUtilization }) => ({
+              ...laptopLoad,
+              cpuUtilization,
+              availableMemoryBytes: 12e9,
+            })),
+          ),
+          pressure: Stream.never,
+          readPressure: Ref.get(thread.machine).pipe(
+            Effect.map(({ memory }) => ({ ...CALM_HOST_PRESSURE, memory })),
+          ),
+        }),
+      ),
+    ),
+    Layer.provide(
+      McpSignIn.layer.pipe(
+        Layer.provide(McpSignInNotices.layer),
+        Layer.provide(McpProviderSessions.layer),
+      ),
+    ),
     Layer.provide(DocumentText.layer),
     Layer.provide(layerBoxThreads),
     Layer.provide(layerBoxLaunches),
+    Layer.provide(
+      Layer.effect(
+        GitVcsDriver.GitVcsDriver,
+        Effect.map(GitVcsDriver.GitVcsDriver, (real) =>
+          GitVcsDriver.GitVcsDriver.of({
+            ...real,
+            resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+            resolveDefaultBranchName: () => Effect.succeed("main"),
+          }),
+        ),
+      ),
+    ),
     Layer.provide(
       Layer.effect(
         ManagedProjectFolders.ManagedProjectFolders,
@@ -898,6 +968,7 @@ const makeLaptop = (
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
+          Layer.provide(McpToolkitSupport.layerHostResources(laptopLoad)),
           Layer.provide(
             Layer.effect(
               ThreadManagement.ThreadManagementService,
@@ -972,7 +1043,7 @@ const makeLaptop = (
 const parentThreadId = ThreadId.make("thread:laptop-parent");
 const parentRunId = RunId.make("run:laptop-parent");
 const parentRootNode = NodeId.make("node:laptop-parent:root");
-const parentScope: McpInvocationContext.McpInvocationScope = {
+const parentScope: McpInvocationContext.McpThreadInvocationScope = {
   environmentId: laptop.environmentId,
   requestNamespace: "provider-session:laptop-parent",
   thread: {
@@ -1466,6 +1537,57 @@ it.effect("a task naming another driver there never runs its model on the parent
       expect((yield* Ref.get(thread.launchedWith))?.modelSelection.instanceId).toBe(
         boxClaude.instanceId,
       );
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("an auto task goes to the machine with room, and its retry follows it there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      const delegateAuto = a
+        .call("delegate_task", {
+          task: "Run the suite wherever there is room.",
+          target: {
+            environmentId: "auto",
+            driverKind: "claudeAgent",
+            model: "claude-sonnet-4-6",
+          },
+          clientRequestId: "suite-anywhere",
+        })
+        .pipe(
+          Effect.map((result) => {
+            expect(result.isError, JSON.stringify(result.content)).toBe(false);
+            return result.structuredContent as { taskId: NodeId };
+          }),
+        );
+
+      const placed = yield* delegateAuto;
+      expect(placed).toMatchObject({ remoteChild: { environmentId: box.environmentId } });
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toMatchObject({
+        instanceId: boxClaude.instanceId,
+        model: "claude-sonnet-4-6",
+      });
+
+      // Not the box's own checkout, which someone may be using.
+      expect(yield* Ref.get(thread.workspace)).toMatchObject({
+        type: "worktree",
+        baseRef: "origin/main",
+        startFromOrigin: true,
+      });
+
+      // The box fills up. The retry is still that task; new work stays on the laptop.
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
+      expect((yield* delegateAuto).taskId).toBe(placed.taskId);
+      const next = yield* a.remote.place(parentScope, {
+        task: "Another suite.",
+        target: {
+          environmentId: AUTO_ENVIRONMENT,
+          driverKind: boxClaude.driver,
+          model: "claude-sonnet-4-6",
+        },
+      });
+      expect(next.target).toEqual({ driverKind: boxClaude.driver, model: "claude-sonnet-4-6" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
