@@ -2801,7 +2801,10 @@ const withThreadThere = <E>(
       readonly waitStarted: (ms: number) => Effect.Effect<void>;
       /** A `t3_thread_wait` on a thread there that times out. */
       readonly timedOutWait: (threadId: ThreadId) => Effect.Effect<OrchestratorMcpThreadWaitResult>;
-      readonly wakeMessage: Effect.Effect<string, Orchestrator.OrchestratorV2Error>;
+      /** Ends the caller's turn, as `next` tells it to. */
+      readonly endTurn: Effect.Effect<void>;
+      /** The text of the message that started the caller's only new turn. */
+      readonly wokenBy: Effect.Effect<string, Orchestrator.OrchestratorV2Error>;
     },
   ) => Effect.Effect<void, E, Scope.Scope>,
 ) =>
@@ -2833,19 +2836,43 @@ const withThreadThere = <E>(
             expect(result.isError, JSON.stringify(result.content)).toBe(false);
             return result.structuredContent as OrchestratorMcpThreadWaitResult;
           }).pipe(Effect.orDie),
-        wakeMessage: env.a.orchestrator
-          .streamStoredEventsFrom({
-            threadId: parentThreadId,
-            afterSequence: 0,
-            eventType: "message.updated",
-          })
-          .pipe(
-            Stream.runHead,
-            Effect.map((stored) => {
-              const event = Option.getOrThrow(stored).event;
-              return event.type === "message.updated" ? event.payload.text : "";
-            }),
-          ),
+        endTurn: Effect.gen(function* () {
+          const { runs } = yield* env.a.orchestrator.getThreadProjection(parentThreadId);
+          const run = runs.find((candidate) => candidate.id === parentRunId)!;
+          const now = yield* DateTime.now;
+          yield* env.a.sink.write({
+            commandId: CommandId.make("command:end-waiting-turn"),
+            events: [
+              {
+                id: EventId.make("event:end-waiting-turn"),
+                type: "run.updated",
+                threadId: parentThreadId,
+                runId: parentRunId,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: { ...run, status: "completed", completedAt: now },
+              },
+            ],
+          });
+        }).pipe(Effect.orDie),
+        wokenBy: Effect.gen(function* () {
+          const stored = yield* env.a.orchestrator
+            .streamStoredEventsFrom({
+              threadId: parentThreadId,
+              afterSequence: 0,
+              eventType: "message.updated",
+            })
+            .pipe(Stream.runHead);
+          const { event } = Option.getOrThrow(stored);
+          if (event.type !== "message.updated") throw new Error("Not a message");
+          const { runs } = yield* env.a.orchestrator.getThreadProjection(parentThreadId);
+          expect(
+            runs
+              .filter((run) => run.id !== parentRunId)
+              .map(({ status, userMessageId }) => ({ status, userMessageId })),
+          ).toEqual([{ status: "starting", userMessageId: event.payload.id }]);
+          return event.payload.text;
+        }),
       });
     }).pipe(
       Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
@@ -2862,10 +2889,11 @@ const withThreadThere = <E>(
 it.effect(
   "a timed-out wait on a thread there wakes the caller, though the box slept meanwhile",
   () =>
-    withThreadThere(({ thread, a, b, retries, waitStarted, timedOutWait, wakeMessage }) =>
+    withThreadThere(({ thread, a, b, retries, waitStarted, timedOutWait, endTurn, wokenBy }) =>
       Effect.gen(function* () {
         const waited = yield* timedOutWait(boxThreadId);
         expect(waited).toMatchObject({ timedOut: true, next: ORCHESTRATOR_MCP_THREAD_WAIT_NEXT });
+        yield* endTurn;
 
         yield* waitStarted(FOLLOWER_WAIT_MS);
         yield* Ref.set(b.descriptor, descriptorOf("environment-elsewhere", "Elsewhere"));
@@ -2876,7 +2904,7 @@ it.effect(
         yield* Ref.set(b.descriptor, box);
         yield* Queue.offer(retries.retry, undefined);
 
-        expect(yield* wakeMessage).toBe(
+        expect(yield* wokenBy).toBe(
           `Thread ${boxThreadId} in Box, which you waited for, ended: run run:box is completed. Read it with t3_thread_read, threadId ${boxThreadId} and environmentId ${box.environmentId}.`,
         );
         const { messages } = yield* a.orchestrator.getThreadProjection(parentThreadId);
@@ -2886,14 +2914,15 @@ it.effect(
 );
 
 it.effect("revoking the link wakes the caller of a wait on a thread there", () =>
-  withThreadThere(({ b, waitStarted, timedOutWait, wakeMessage }) =>
+  withThreadThere(({ b, waitStarted, timedOutWait, endTurn, wokenBy }) =>
     Effect.gen(function* () {
       yield* timedOutWait(boxThreadId);
+      yield* endTurn;
       yield* waitStarted(FOLLOWER_WAIT_MS);
       const [session] = yield* b.linkedSessions;
       yield* b.auth.revokeSession(session!.sessionId);
       yield* TestClock.adjust(FOLLOWER_WAIT_MS);
-      expect(yield* wakeMessage).toBe(
+      expect(yield* wokenBy).toBe(
         `Waiting for run run:box of Thread ${boxThreadId} in Box ended without its result: The linked environment no longer accepts this link. It may have been revoked there; link it again. If the thread can still be reached, read it with t3_thread_read, threadId ${boxThreadId} and environmentId ${box.environmentId}.`,
       );
     }),

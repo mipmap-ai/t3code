@@ -229,6 +229,16 @@ const makeServer = (database: Context.Context<SqlClient.SqlClient>) =>
       messages: orchestrator
         .getThreadProjection(caller)
         .pipe(Effect.map((projection) => projection.messages)),
+      /** The caller's turns after its seeded one. */
+      newTurns: orchestrator
+        .getThreadProjection(caller)
+        .pipe(
+          Effect.map(({ runs }) =>
+            runs
+              .filter((run) => run.id !== runOf(caller))
+              .map(({ status, userMessageId }) => ({ status, userMessageId })),
+          ),
+        ),
     };
   });
 
@@ -286,9 +296,11 @@ it.effect.each(["completed", "failed", "interrupted"] as const)(
         expect((yield* wait(server)).next).toBe(ORCHESTRATOR_MCP_THREAD_WAIT_NEXT);
         expect(yield* server.store.list).toHaveLength(1);
 
+        yield* server.runUpdated(caller, "completed");
         yield* server.runUpdated(target, status);
         const message = yield* server.wakeMessage();
         expect(message.text).toBe(endedText(target, status));
+        expect(yield* server.newTurns).toEqual([{ status: "starting", userMessageId: message.id }]);
         expect(message.notification?.outcome).toBe(status === "interrupted" ? "cancelled" : status);
       }),
     ),
@@ -373,9 +385,12 @@ it.effect("a wake left open by a restart is followed by the next server", () =>
       }),
     );
     const after = yield* makeServer(database);
+    yield* after.runUpdated(caller, "completed");
     yield* after.runUpdated(target, "completed");
     yield* after.wakes.start();
-    expect((yield* after.wakeMessage()).text).toBe(endedText(target, "completed"));
+    const message = yield* after.wakeMessage();
+    expect(message.text).toBe(endedText(target, "completed"));
+    expect(yield* after.newTurns).toEqual([{ status: "starting", userMessageId: message.id }]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

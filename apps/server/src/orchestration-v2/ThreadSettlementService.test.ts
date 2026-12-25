@@ -610,6 +610,11 @@ it.effect("a thread waiting to be woken by another's run is not settled for inac
     const terminalsClosed = yield* Queue.unbounded<string>();
     yield* Effect.gen(function* () {
       for (const threadId of [waiting, idle]) yield* createThread(threadId);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const isSettled = (threadId: ThreadId) =>
+        orchestrator
+          .getThreadProjection(threadId)
+          .pipe(Effect.map(({ thread }) => thread.settledAt !== null));
       const wakes = yield* ThreadWaitWakeStore.ThreadWaitWakeStore;
       yield* wakes.add({
         id: "wake",
@@ -626,10 +631,15 @@ it.effect("a thread waiting to be woken by another's run is not settled for inac
       const settlement = yield* ThreadSettlementService.make;
       yield* settlement.start();
       expect(yield* Queue.take(terminalsClosed)).toBe(idle);
+      yield* settlement.drain;
+      expect(yield* isSettled(idle)).toBe(true);
+      expect(yield* isSettled(waiting)).toBe(false);
 
       yield* wakes.remove("wake");
       yield* TestClock.adjust("1 day");
       expect(yield* Queue.take(terminalsClosed)).toBe(waiting);
+      yield* settlement.drain;
+      expect(yield* isSettled(waiting)).toBe(true);
     }).pipe(
       Effect.scoped,
       Effect.provide(
