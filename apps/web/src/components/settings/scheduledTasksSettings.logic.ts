@@ -27,7 +27,6 @@ import {
   type WebhookDedupeDraft,
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
-import { formatBotEventDelay } from "@t3tools/client-runtime/bot-trigger-draft";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { weekdayShortLabel as sharedWeekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -45,6 +44,7 @@ import {
   formatTimeOfDay,
 } from "../../timestampFormat";
 
+import { botEventScheduleLabel } from "./bots/botEventSchedule";
 import type { ResolvedSettingsScope } from "./settingsScope";
 
 /** Abbreviated weekday name, 0 = Sunday. */
@@ -61,15 +61,7 @@ export function scheduleLabel(
   locale: string = getLocale(),
 ): string {
   if (schedule.type === "webhook") return resolve(msg("On webhook"));
-  if (schedule.type === "event") {
-    const delaySeconds = schedule.delaySeconds ?? 0;
-    if (delaySeconds > 0) {
-      return resolve(
-        msg`On event (${{ event: schedule.event }} · +${{ delay: formatBotEventDelay(delaySeconds, resolve) }})`,
-      );
-    }
-    return resolve(msg`On event (${{ event: schedule.event }})`);
-  }
+  if (schedule.type === "event") return botEventScheduleLabel(schedule, resolve);
   if (schedule.type === "once") {
     return resolve(
       msg`Once, ${{ time: formatDateTimeTimestamp(schedule.runAt, timestampFormat) }}`,
@@ -139,10 +131,6 @@ export type ScheduleMode = "fixed" | "once" | "interval" | "webhook";
 export type WorkspaceMode = "root" | "worktree" | "existing_worktree";
 
 export interface DraftState extends WebhookDedupeDraft {
-  readonly bot?: import("@t3tools/contracts").UltraBot | null;
-  readonly triggerBotId?: string;
-  readonly limit?: string;
-  readonly scheduling?: import("@t3tools/contracts").UltraBot["scheduling"];
   readonly editingId: string | null;
   readonly title: string;
   readonly prompt: string;

@@ -1691,13 +1691,16 @@ export default function ChatView(props: ChatViewProps) {
     newThreadEnvironmentRules: settings.newThreadEnvironmentRules,
     newThreadLastEnvironment: settings.newThreadLastEnvironment,
   }));
-  const newThreadStart = resolveNewThreadStart(newThreadSettings);
+  const configOf = (environmentId: string) =>
+    environmentById.get(environmentId as EnvironmentId)?.serverConfig;
+  const newThreadStart = resolveNewThreadStart(newThreadSettings, configOf);
   const operableEnvironments = useEnvironmentsWithScope(
     logicalProjectEnvironments,
     AuthOrchestrationOperateScope,
   );
   const excludedEnvironmentIds = logicalProjectEnvironments.flatMap(({ environmentId }) =>
-    isExcludedFromAuto(newThreadSettings, environmentId) || !operableEnvironments.has(environmentId)
+    isExcludedFromAuto(newThreadSettings, environmentId, configOf(environmentId)) ||
+    !operableEnvironments.has(environmentId)
       ? [environmentId]
       : [],
   );

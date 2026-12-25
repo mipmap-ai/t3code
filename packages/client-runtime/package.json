@@ -136,6 +136,10 @@
       "types": "./src/load-balancing.ts",
       "default": "./src/load-balancing.ts"
     },
+    "./never-auto": {
+      "types": "./src/neverAuto.ts",
+      "default": "./src/neverAuto.ts"
+    },
     "./project-favicon-cache": {
       "types": "./src/projectFaviconCache.ts",
       "default": "./src/projectFaviconCache.ts"
