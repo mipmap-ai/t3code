@@ -55,6 +55,20 @@ const GiB = 1024 ** 3;
 export const defaultConcurrency = (cores: number, availableBytes: number) =>
   Math.max(1, Math.min(Math.floor(cores / 2), Math.floor(availableBytes / (6 * GiB))));
 
+// availableMemory() on macOS leaves out the file cache, which would starve a large Mac. These counts
+// add it back but not memory other programs hold, unlike `kern.memorystatus_level`.
+const DARWIN_MEMORY_COUNTS = [
+  "hw.pagesize",
+  "vm.page_free_count",
+  "vm.page_pageable_external_count",
+  "vm.page_purgeable_count",
+];
+const darwinAvailableBytes = (sysctlOutput: string) => {
+  const [pageSize = 0, ...pages] = sysctlOutput.trim().split("\n").map(Number);
+  const bytes = pageSize * pages.reduce((sum, count) => sum + count, 0);
+  return pages.length === 3 && Number.isFinite(bytes) ? bytes : NodeOS.totalmem();
+};
+
 export type Outcome = "pass" | "FAIL" | "TIMEOUT";
 
 // Matches ANSI CSI sequences so diagnostic detection works when FORCE_COLOR=1.
@@ -392,17 +406,26 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const root = yield* path.fromFileUrl(new URL("..", import.meta.url));
   const inRoot = (file: string) => path.join(root, file);
 
-  // macOS counts its file cache as used, so available memory there would
-  // starve a large Mac. Elsewhere availableMemory() honors a cgroup limit.
   const platform = yield* HostProcess.Platform;
-  const concurrency = Option.getOrElse(
-    yield* override("concurrency", input.concurrency, "CHECK_CHANGED_CONCURRENCY"),
-    () =>
-      defaultConcurrency(
-        NodeOS.availableParallelism(),
-        platform === "darwin" ? NodeOS.totalmem() : process.availableMemory(),
-      ),
+  const concurrencyOverride = yield* override(
+    "concurrency",
+    input.concurrency,
+    "CHECK_CHANGED_CONCURRENCY",
   );
+  const concurrency = Option.isSome(concurrencyOverride)
+    ? concurrencyOverride.value
+    : defaultConcurrency(
+        NodeOS.availableParallelism(),
+        platform === "darwin"
+          ? yield* spawner
+              .string(ChildProcess.make("/usr/sbin/sysctl", ["-n", ...DARWIN_MEMORY_COUNTS]))
+              .pipe(
+                Effect.timeout("2 seconds"),
+                Effect.orElseSucceed(() => ""),
+                Effect.map(darwinAvailableBytes),
+              )
+          : process.availableMemory(),
+      );
   const timeoutSeconds = Option.getOrElse(
     yield* override("timeout", input.timeout, "CHECK_CHANGED_TIMEOUT"),
     () => 900,
