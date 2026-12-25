@@ -3539,11 +3539,26 @@ const make = Effect.gen(function* () {
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, asked) {
       let input = asked;
       if (asked.target?.environmentId === AUTO_ENVIRONMENT) {
-        yield* requireCapability(callerScope);
-        input = yield* remoteDelegation.place(
-          yield* requireThreadScope(callerScope, "delegate_task"),
-          asked,
-        );
+        const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+        const { environmentId: _auto, ...target } = asked.target;
+        const here = Effect.gen(function* () {
+          const resolved = yield* resolveTargetRechecking({
+            parent,
+            target,
+            providers: yield* loadProviders,
+            cwd: yield* parentWorkspaceCwd(parent),
+          });
+          return {
+            providerInstanceId: resolved.modelSelection.instanceId,
+            model: resolved.modelSelection.model,
+            runtimeMode: yield* resolveRuntimeMode(
+              parent.thread.runtimeMode,
+              asked.runtimeMode,
+              resolved,
+            ),
+          };
+        });
+        input = yield* remoteDelegation.place(scope, asked, here);
       }
       const title = firstLineTitle(input.title);
       const environmentId =

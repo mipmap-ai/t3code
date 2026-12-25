@@ -723,20 +723,25 @@ const boxToolkitLayer = (thread: BoxThread) => {
         ...real,
         checkWorktreeBase: () => Effect.void,
         launch: (input) =>
-          Ref.get(thread.runless).pipe(
-            Effect.flatMap((runless) =>
-              Ref.set(thread.launched, input.threadId!).pipe(
-                Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
-                Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
-                Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
-                Effect.andThen(Ref.set(thread.workspace, input.workspaceStrategy)),
-                Effect.andThen(
-                  Ref.set(thread.launchedWith, {
-                    modelSelection: input.modelSelection,
-                    runtimeMode: input.runtimeMode,
-                    interactionMode: input.interactionMode,
-                  }),
-                ),
+          Effect.all([Ref.get(thread.runless), Ref.get(thread.launched)]).pipe(
+            Effect.flatMap(([runless, launched]) =>
+              // As on a real server, a repeated launch changes nothing.
+              (launched === input.threadId
+                ? Effect.void
+                : Ref.set(thread.launched, input.threadId!).pipe(
+                    Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
+                    Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
+                    Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
+                    Effect.andThen(Ref.set(thread.workspace, input.workspaceStrategy)),
+                    Effect.andThen(
+                      Ref.set(thread.launchedWith, {
+                        modelSelection: input.modelSelection,
+                        runtimeMode: input.runtimeMode,
+                        interactionMode: input.interactionMode,
+                      }),
+                    ),
+                  )
+              ).pipe(
                 Effect.andThen(Effect.flatten(Ref.get(thread.afterLaunch))),
                 Effect.as({
                   threadId: input.threadId!,
@@ -836,8 +841,8 @@ const boxToolkitLayer = (thread: BoxThread) => {
         ),
       ),
     ),
-    Layer.provide(ProviderRegistryMock.layer([boxClaude])),
-    Layer.provide(ProviderAdapterRegistry.layerFromAdapters([boxClaudeAdapter])),
+    Layer.provide(ProviderRegistryMock.layer([boxClaude, sharedCodex])),
+    Layer.provide(ProviderAdapterRegistry.layerFromAdapters([boxClaudeAdapter, adapter])),
     Layer.provide(
       Layer.effect(
         ProjectService.ProjectService,
@@ -877,7 +882,22 @@ const mcpClient = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
-/** The box's only provider: a Claude instance, under its own id. */
+/** On both machines, under the same id. */
+const sharedCodex: ServerProvider = {
+  instanceId,
+  driver,
+  enabled: true,
+  installed: true,
+  version: "test",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-09-13T00:00:00.000Z",
+  models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+};
+
+/** A Claude instance only the box has. */
 const boxClaude: ServerProvider = {
   instanceId: ProviderInstanceId.make("claude-box"),
   driver: ProviderDriverKind.make("claudeAgent"),
@@ -1008,6 +1028,8 @@ const makeLaptop = (
           ),
         ),
       ),
+      Layer.provide(ProviderRegistryMock.layer([sharedCodex])),
+      Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
       Layer.provide(FetchHttpClient.layer),
       Layer.provide(Layer.succeedContext(linking)),
@@ -1541,34 +1563,36 @@ it.effect("a task naming another driver there never runs its model on the parent
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("an auto task goes to the machine with room, and its retry follows it there", () =>
+it.effect("an auto task goes to the machine with room once, however often it is sent", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { thread, a } = yield* setupDelegation();
-      const delegateAuto = a
-        .call("delegate_task", {
-          task: "Run the suite wherever there is room.",
-          target: {
-            environmentId: "auto",
-            driverKind: "claudeAgent",
-            model: "claude-sonnet-4-6",
-          },
-          clientRequestId: "suite-anywhere",
-        })
-        .pipe(
-          Effect.map((result) => {
-            expect(result.isError, JSON.stringify(result.content)).toBe(false);
-            return result.structuredContent as { taskId: NodeId };
-          }),
-        );
+      const delegateAuto = (clientRequestId: string) =>
+        a
+          .call("delegate_task", {
+            task: "Run the suite wherever there is room.",
+            target: { environmentId: "auto" },
+            clientRequestId,
+          })
+          .pipe(
+            Effect.map((result) => {
+              expect(result.isError, JSON.stringify(result.content)).toBe(false);
+              return result.structuredContent as { taskId: NodeId };
+            }),
+          );
 
-      const placed = yield* delegateAuto;
+      // Two at once, with room on the box for one: the second must not count the first as other work.
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0.85, memory: "none" });
+      const [placed, repeated] = yield* Effect.all(
+        [delegateAuto("suite-anywhere"), delegateAuto("suite-anywhere")],
+        { concurrency: "unbounded" },
+      );
       expect(placed).toMatchObject({ remoteChild: { environmentId: box.environmentId } });
-      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toMatchObject({
-        instanceId: boxClaude.instanceId,
-        model: "claude-sonnet-4-6",
+      expect(repeated.taskId).toBe(placed.taskId);
+      expect(yield* Ref.get(thread.launchedWith)).toMatchObject({
+        modelSelection,
+        runtimeMode: "full-access",
       });
-
       // Not the box's own checkout, which someone may be using.
       expect(yield* Ref.get(thread.workspace)).toMatchObject({
         type: "worktree",
@@ -1578,16 +1602,17 @@ it.effect("an auto task goes to the machine with room, and its retry follows it 
 
       // The box fills up. The retry is still that task; new work stays on the laptop.
       yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
-      expect((yield* delegateAuto).taskId).toBe(placed.taskId);
-      const next = yield* a.remote.place(parentScope, {
-        task: "Another suite.",
-        target: {
-          environmentId: AUTO_ENVIRONMENT,
-          driverKind: boxClaude.driver,
-          model: "claude-sonnet-4-6",
-        },
-      });
-      expect(next.target).toEqual({ driverKind: boxClaude.driver, model: "claude-sonnet-4-6" });
+      expect((yield* delegateAuto("suite-anywhere")).taskId).toBe(placed.taskId);
+      const next = yield* a.remote.place(
+        parentScope,
+        { task: "Another suite.", target: { environmentId: AUTO_ENVIRONMENT } },
+        Effect.succeed({
+          providerInstanceId: instanceId,
+          model: modelSelection.model,
+          runtimeMode: "full-access",
+        }),
+      );
+      expect(next.target).toEqual({});
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

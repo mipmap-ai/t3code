@@ -15,6 +15,7 @@ import {
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadTimelineItem,
   type OrchestrationV2RemoteTaskChild,
+  type OrchestrationV2Run,
   type OrchestrationV2Subagent,
   type ProjectId,
   type ProviderInstanceId,
@@ -44,10 +45,12 @@ import {
   resolveRuntimeMode,
   taskPrompt,
   withoutAgentModePicks,
+  runtimeModeRank,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -98,10 +101,11 @@ const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 export class RemoteDelegation extends Context.Service<
   RemoteDelegation,
   {
-    /** The input with an `auto` target resolved to one machine, or as it came. */
+    /** The input with its `auto` target resolved to one machine. `here` is what it would run as here. */
     readonly place: (
       scope: ThreadScope,
       input: OrchestratorMcpDelegateTaskInput,
+      here: Effect.Effect<AutoPlacement.TaskHere, OrchestratorMcpFailure>,
     ) => Effect.Effect<OrchestratorMcpDelegateTaskInput, OrchestratorMcpFailure>;
     readonly delegate: (
       scope: ThreadScope,
@@ -167,6 +171,28 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "thread_not_found" ||
   error.code === "run_not_found";
 
+/** As the local `delegate_task` derives it, so both sides recognize a repeated request. */
+const delegationCommandId = (
+  scope: ThreadScope,
+  operation: "delegate-task" | "remote-delegate",
+  key: string,
+) =>
+  CommandId.make(
+    `command:mcp:${encodeURIComponent(scope.requestNamespace)}:${operation}:${encodeURIComponent(key)}`,
+  );
+
+/** The caller's active run, which owns the tasks it delegates to other machines. */
+const delegatingRun = (scope: ThreadScope, runs: ReadonlyArray<OrchestrationV2Run>) => {
+  const run = runs
+    .filter(ThreadManagement.isActiveRun)
+    .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+  return run === undefined ||
+    run.rootNodeId === null ||
+    run.providerInstanceId !== scope.thread.providerInstanceId
+    ? undefined
+    : { ...run, rootNodeId: run.rootNodeId };
+};
+
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
   const forwarding = yield* PeerForwarding.PeerForwarding;
@@ -192,17 +218,15 @@ const make = Effect.gen(function* () {
       .getThreadRecords(parentThreadId, ["subagents"], { subagentIds: [taskId] })
       .pipe(Effect.map(({ thread, subagents }) => ({ thread, task: subagents[0] })));
 
+  // An MCP wire failure has no cause field; any failed read is reported as thread not found.
+  const parentNotFound = () =>
+    new OrchestratorMcpFailure({
+      code: "thread_not_found",
+      message: "The calling thread was not found.",
+    });
+
   const readParent = (scope: ThreadScope) =>
-    threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
-      Effect.mapError(
-        () =>
-          // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; any failed read is reported as thread not found
-          new OrchestratorMcpFailure({
-            code: "thread_not_found",
-            message: "The calling thread was not found.",
-          }),
-      ),
-    );
+    threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(Effect.mapError(parentNotFound));
 
   /** The peer's project with this thread's repository, or the one the caller named. */
   const resolveRemoteProject = Effect.fn("RemoteDelegation.resolveRemoteProject")(function* (
@@ -292,65 +316,92 @@ const make = Effect.gen(function* () {
     return chosen.providerInstanceId;
   });
 
-  const placeAuto = AutoPlacement.make({
+  const placeAuto = yield* AutoPlacement.make({
     host: yield* HostResources.HostResources,
     forwarding,
-    accept: Effect.fn("RemoteDelegation.acceptAuto")(function* (scope, target) {
-      const { thread } = yield* readParent(scope);
-      const inherited = thread.modelSelection;
-      const providerInstanceId =
-        target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(scope, target.environmentId, {
-              driverKind: target.driverKind,
-              providerInstanceId: target.providerInstanceId,
-              inheritedInstanceId: inherited.instanceId,
-            });
-      const model =
-        target.model ?? (providerInstanceId === inherited.instanceId ? inherited.model : undefined);
-      const { providers } = yield* forwarding.call(
-        scope,
-        RemoteCapabilitiesTool,
-        target.environmentId,
-        model === undefined ? {} : { search: model },
-      );
-      const runsThere = providers.some(
+    accept: Effect.fn("RemoteDelegation.acceptAuto")(function* (scope, environmentId, task) {
+      const { providerInstanceId, model, runtimeMode } = task;
+      const [{ thread }, installed, there] = yield* Effect.all([
+        readParent(scope),
+        providerRegistry.getProviders,
+        forwarding.call(scope, RemoteCapabilitiesTool, environmentId, { search: model }),
+      ]);
+      const driver = installed.find(({ instanceId }) => instanceId === providerInstanceId)?.driver;
+      const offered = there.providers.find(
         (provider) =>
           provider.providerInstanceId === providerInstanceId &&
+          provider.driverKind === driver &&
           provider.canRunChildTask &&
           provider.models.some(({ id }) => id === model),
       );
-      if (model === undefined || !runsThere) {
+      if (
+        offered === undefined ||
+        offered.runtimeModes?.includes(runtimeMode) === false ||
+        runtimeModeRank(there.runtimeMode) < runtimeModeRank(runtimeMode)
+      ) {
         return yield* new OrchestratorMcpFailure({
           code: "provider_unavailable",
-          message: "That environment does not offer this provider and model.",
+          message: "That environment does not offer this provider, model and mode.",
         });
       }
       const projectId = yield* resolveRemoteProject(
         scope,
-        target.environmentId,
+        environmentId,
         thread.projectId,
         undefined,
       );
-      return { ...target, providerInstanceId, model, projectId };
+      return { environmentId, providerInstanceId, model, projectId };
     }),
   });
 
+  /** The target of a task this request already started, so a repeat reaches the same one. */
+  const recordedTarget = Effect.fn("RemoteDelegation.recordedTarget")(function* (
+    scope: ThreadScope,
+    key: string,
+  ) {
+    if (yield* threads.hasReceipt(delegationCommandId(scope, "delegate-task", key))) return {};
+    const { task } = yield* readTask(
+      scope.thread.threadId,
+      IdAllocator.derive.delegatedTaskNode({
+        commandId: delegationCommandId(scope, "remote-delegate", key),
+      }),
+    ).pipe(Effect.mapError(parentNotFound));
+    if (task?.remoteChild === undefined) return undefined;
+    return {
+      environmentId: task.remoteChild.environmentId,
+      ...(task.modelSelection === undefined
+        ? {}
+        : {
+            providerInstanceId: task.modelSelection.instanceId,
+            model: task.modelSelection.model,
+          }),
+    };
+  });
+
   const place: RemoteDelegation["Service"]["place"] = Effect.fn("RemoteDelegation.place")(
-    function* (scope, input) {
-      const { target } = input;
-      if (target?.environmentId !== AutoPlacement.AUTO_ENVIRONMENT) return input;
-      const { thread } = yield* readParent(scope);
-      const runtimeMode =
-        input.runtimeMode === undefined || input.runtimeMode === "inherit"
-          ? thread.runtimeMode
-          : input.runtimeMode;
-      const chosen = yield* placeAuto(scope, target, runtimeMode, input.clientRequestId);
+    function* (scope, input, here) {
+      const { target, runtimeMode }: AutoPlacement.Placement = yield* placeAuto(
+        scope,
+        input.target ?? {},
+        {
+          clientRequestId: input.clientRequestId,
+          recorded:
+            input.clientRequestId === undefined
+              ? Effect.undefined
+              : recordedTarget(scope, input.clientRequestId),
+          // Work kept alive past its turn can still delegate, but only here.
+          task: Effect.flatMap(readParent(scope), (parent) =>
+            delegatingRun(scope, parent.runs) === undefined ? Effect.undefined : here,
+          ),
+        },
+      );
       return {
         ...input,
-        target: chosen,
+        target,
+        // Named, so a narrower default there cannot leave the task waiting for approvals.
+        ...(runtimeMode === undefined ? {} : { runtimeMode }),
         // Nobody picked that machine's own checkout, which may be on any branch and in use.
-        ...(chosen.environmentId === undefined ? {} : { isolation: "worktree" as const }),
+        ...(target.environmentId === undefined ? {} : { isolation: "worktree" as const }),
       };
     },
   );
@@ -358,14 +409,8 @@ const make = Effect.gen(function* () {
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
       const parent = yield* readParent(scope);
-      const parentRun = parent.runs
-        .filter(ThreadManagement.isActiveRun)
-        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
-      if (
-        parentRun === undefined ||
-        parentRun.rootNodeId === null ||
-        parentRun.providerInstanceId !== scope.thread.providerInstanceId
-      ) {
+      const parentRun = delegatingRun(scope, parent.runs);
+      if (parentRun === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "parent_not_active",
           message: "Delegated tasks require an active run owned by this MCP provider session.",
@@ -476,9 +521,7 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
+      const commandId = delegationCommandId(scope, "remote-delegate", key);
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
         threadId: launched.threadId,

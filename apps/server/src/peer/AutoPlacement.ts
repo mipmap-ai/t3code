@@ -4,11 +4,13 @@ import {
   type HostPressureLevel,
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
+  type ProviderInstanceId,
   type RuntimeMode,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -30,6 +32,18 @@ const MAX_REMEMBERED_REQUESTS = 500;
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
 type Target = NonNullable<OrchestratorMcpDelegateTaskInput["target"]>;
 export type RemoteTarget = Target & { readonly environmentId: EnvironmentId };
+
+/** The provider, model and mode the task would have here. Another machine must offer the same. */
+export interface TaskHere {
+  readonly providerInstanceId: ProviderInstanceId;
+  readonly model: string;
+  readonly runtimeMode: RuntimeMode;
+}
+
+export interface Placement {
+  readonly target: Target;
+  readonly runtimeMode?: RuntimeMode;
+}
 
 export interface MachineLoad {
   readonly environmentId: EnvironmentId;
@@ -83,18 +97,21 @@ export function rankMachines(
  * Resolves `auto` before a task is delegated. It only chooses: once a machine is chosen, the
  * delegation succeeds or fails there, since a launch that failed late may still have started.
  */
-export const make = (deps: {
+export const make = Effect.fn("AutoPlacement.make")(function* (deps: {
   readonly host: HostResources.HostResources["Service"];
   readonly forwarding: PeerForwarding.PeerForwarding["Service"];
   /** The target as that machine would run it, or a failure when it cannot take the task. */
   readonly accept: (
     scope: ThreadScope,
-    target: RemoteTarget,
+    environmentId: EnvironmentId,
+    task: TaskHere,
   ) => Effect.Effect<RemoteTarget, OrchestratorMcpFailure>;
-}) => {
+}) {
   const settling: Array<{ readonly environmentId: EnvironmentId; readonly until: number }> = [];
   // A retry must reach the machine its first attempt went to, or the task would run twice.
-  const remembered = new Map<string, Target>();
+  // Recorded tasks are read from the thread; this covers a launch not recorded yet.
+  const remembered = new Map<string, Placement>();
+  const oneAtATime = yield* Semaphore.make(1);
 
   const readHere = Effect.fn("AutoPlacement.readHere")(function* (environmentId: EnvironmentId) {
     const [resources, pressure] = yield* Effect.all([deps.host.read, deps.host.readPressure], {
@@ -146,13 +163,11 @@ export const make = (deps: {
 
   const choose = Effect.fn("AutoPlacement.choose")(function* (
     scope: ThreadScope,
-    target: Target,
-    runtimeMode: RuntimeMode,
+    local: Target,
+    task: TaskHere,
   ) {
-    const { environmentId: _auto, ...rest } = target;
-    const local: Target = rest;
-    const linked = yield* readLinked(scope, runtimeMode);
-    if (linked.length === 0) return local;
+    const linked = yield* readLinked(scope, task.runtimeMode);
+    if (linked.length === 0) return { target: local };
     const here = yield* readHere(scope.environmentId);
     const now = yield* Clock.currentTimeMillis;
     while (settling.length > 0 && settling[0]!.until <= now) settling.shift();
@@ -165,8 +180,8 @@ export const make = (deps: {
       // Held before asking, so tasks delegated together spread out.
       const hold = { environmentId, until: now + SETTLING_MS };
       settling.push(hold);
-      if (environmentId === scope.environmentId) return local;
-      const accepted = yield* deps.accept(scope, { ...local, environmentId }).pipe(
+      if (environmentId === scope.environmentId) return { target: local };
+      const accepted = yield* deps.accept(scope, environmentId, task).pipe(
         Effect.timeoutOption(ACCEPT_TIMEOUT),
         Effect.map(Option.getOrUndefined),
         Effect.tapError((refusal) =>
@@ -174,18 +189,26 @@ export const make = (deps: {
         ),
         Effect.orElseSucceed(() => undefined),
       );
-      if (accepted !== undefined) return accepted;
+      if (accepted !== undefined) {
+        return { target: { ...local, ...accepted }, runtimeMode: task.runtimeMode };
+      }
       settling.splice(settling.indexOf(hold), 1);
     }
-    return local;
+    return { target: local };
   });
 
   return Effect.fn("AutoPlacement.place")(function* (
     scope: ThreadScope,
     target: Target,
-    runtimeMode: RuntimeMode,
-    clientRequestId: string | undefined,
+    request: {
+      readonly clientRequestId: string | undefined;
+      /** Where a task with this request id was started already. */
+      readonly recorded: Effect.Effect<Target | undefined, OrchestratorMcpFailure>;
+      /** Undefined when only this machine may run it. */
+      readonly task: Effect.Effect<TaskHere | undefined, OrchestratorMcpFailure>;
+    },
   ) {
+    const { environmentId: _auto, ...local } = target;
     if (target.projectId !== undefined) {
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
@@ -193,17 +216,26 @@ export const make = (deps: {
           'environmentId "auto" finds this project\'s repository on each machine. Omit target.projectId, or name the environment.',
       });
     }
-    const key =
-      clientRequestId === undefined ? undefined : `${scope.requestNamespace}\n${clientRequestId}`;
-    const earlier = key === undefined ? undefined : remembered.get(key);
-    if (earlier !== undefined) return earlier;
-    const chosen = yield* choose(scope, target, runtimeMode);
-    if (key !== undefined) {
-      remembered.set(key, chosen);
-      if (remembered.size > MAX_REMEMBERED_REQUESTS) {
-        remembered.delete(remembered.keys().next().value!);
-      }
-    }
-    return chosen;
+    const placeNew = Effect.gen(function* () {
+      const task = yield* request.task;
+      return task === undefined ? { target: local } : yield* choose(scope, local, task);
+    });
+    if (request.clientRequestId === undefined) return yield* placeNew;
+    const key = `${scope.requestNamespace}\n${request.clientRequestId}`;
+    // One at a time, so the same request sent twice at once is placed once.
+    return yield* oneAtATime.withPermits(1)(
+      Effect.gen(function* () {
+        const earlier = remembered.get(key);
+        if (earlier !== undefined) return earlier;
+        const recorded = yield* request.recorded;
+        const placement: Placement =
+          recorded === undefined ? yield* placeNew : { target: { ...local, ...recorded } };
+        remembered.set(key, placement);
+        if (remembered.size > MAX_REMEMBERED_REQUESTS) {
+          remembered.delete(remembered.keys().next().value!);
+        }
+        return placement;
+      }),
+    );
   });
-};
+});
