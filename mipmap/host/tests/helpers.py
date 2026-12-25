@@ -176,3 +176,4 @@ class FastConfig(sup.Config):
     crash_window = 60.0
     crash_limit = 3
     restart_backoff = 0.0
+    defer_backoff = 0.0
