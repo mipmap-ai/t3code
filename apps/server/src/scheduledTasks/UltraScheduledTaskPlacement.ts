@@ -366,7 +366,7 @@ const make = Effect.gen(function* () {
         AND NOT EXISTS (
           SELECT 1 FROM scheduled_task_webhook_pending pending
           WHERE pending.task_id = ultra_scheduled_task_placements.task_id
-            AND pending.state IN ('pending', 'dispatching', 'running')
+            AND pending.state IN ('pending', 'dispatching', 'running', 'failed', 'unconfirmed')
             AND (${taskId} || ':webhook:' || pending.delivery_id) = ultra_scheduled_task_placements.fire_key
         )
         AND rowid NOT IN (

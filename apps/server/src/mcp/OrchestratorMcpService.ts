@@ -158,6 +158,7 @@ import {
   type McpInvocationScope,
   type McpThreadInvocationScope,
   requireThreadScope,
+  stableRequestCallerIdentity,
   threadLinkFor,
 } from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
@@ -4279,26 +4280,52 @@ const make = Effect.gen(function* () {
         input.statuses === undefined || input.statuses.length === 0
           ? null
           : new Set(input.statuses);
-      const threadId =
-        input.clientRequestId === undefined
-          ? undefined
-          : ThreadId.make(
-              yield* launchCommandId(scope.requestNamespace, input.clientRequestId).pipe(
-                Effect.provideService(Digest.Digest, digest),
-              ),
-            );
-      const projectThreads = yield* threadManagement
-        .listProjectThreads({
-          threadId,
-          projectId: projectId ?? undefined,
-          includeSubagents: input.includeSubagents !== false,
-          ...(input.includeHidden === true ? { includeHidden: true } : {}),
-          // The index can rule out inactive threads. Shells still determine the exact status.
-          liveCandidatesOnly:
-            statuses !== null &&
-            [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status)),
-        })
-        .pipe(Effect.mapError(listFailure));
+      const listFor = (threadId: ThreadId | undefined) =>
+        threadManagement
+          .listProjectThreads({
+            threadId,
+            projectId: projectId ?? undefined,
+            includeSubagents: input.includeSubagents !== false,
+            ...(input.includeHidden === true ? { includeHidden: true } : {}),
+            // The index can rule out inactive threads. Shells still determine the exact status.
+            liveCandidatesOnly:
+              statuses !== null &&
+              [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status)),
+          })
+          .pipe(Effect.mapError(listFailure));
+      let projectThreads: ReadonlyArray<
+        Effect.Success<ReturnType<typeof threadManagement.listProjectThreads>>[number]
+      >;
+      if (input.clientRequestId === undefined) {
+        projectThreads = yield* listFor(undefined);
+      } else {
+        const sessionThreadId = ThreadId.make(
+          yield* launchCommandId(scope.requestNamespace, input.clientRequestId).pipe(
+            Effect.provideService(Digest.Digest, digest),
+          ),
+        );
+        const stableIdentity = stableRequestCallerIdentity(scope);
+        if (stableIdentity === scope.requestNamespace) {
+          projectThreads = yield* listFor(sessionThreadId);
+        } else {
+          // Auto launches use the stable caller identity; keep ordinary launches per-session.
+          const autoThreadId = ThreadId.make(
+            yield* launchCommandId(stableIdentity, input.clientRequestId).pipe(
+              Effect.provideService(Digest.Digest, digest),
+            ),
+          );
+          const [sessionThreads, autoThreads] = yield* Effect.all([
+            listFor(sessionThreadId),
+            listFor(autoThreadId),
+          ]);
+          projectThreads =
+            autoThreads.length === 0
+              ? sessionThreads
+              : sessionThreads.length === 0
+                ? autoThreads
+                : [...sessionThreads, ...autoThreads];
+        }
+      }
       const nowMs = yield* Clock.currentTimeMillis;
       const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
       const candidates = projectThreads

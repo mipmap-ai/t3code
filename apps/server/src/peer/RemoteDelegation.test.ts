@@ -1871,6 +1871,45 @@ it.effect("an auto launch goes to the machine with room once, however often it i
       const next = yield* launchAuto(a, "fix-logout");
       expect(next.environment).toEqual({ environmentId: laptop.environmentId, label: "Laptop" });
       expect(yield* Ref.get(a.launchedHere)).toEqual([next.threadId]);
+
+      // t3_thread_list finds the local Auto launch by clientRequestId in the same session and
+      // after provider session replacement, while ordinary launches stay per-session.
+      const listIds = (
+        clientRequestId: string,
+        scope: McpInvocationContext.McpInvocationScope = parentScope,
+      ) =>
+        a.call("t3_thread_list", { clientRequestId }, scope).pipe(
+          Effect.map((result) => {
+            expect(result.isError, JSON.stringify(result.content)).toBe(false);
+            return (
+              result.structuredContent as {
+                readonly threads: ReadonlyArray<{ threadId: ThreadId }>;
+              }
+            ).threads.map((item) => item.threadId);
+          }),
+        );
+      const otherSessionScope: McpInvocationContext.McpInvocationScope = {
+        ...parentScope,
+        requestNamespace: "other-session",
+        thread: { ...parentScope.thread, providerSessionId: "other-session" },
+      };
+      expect(yield* listIds("fix-logout")).toEqual([next.threadId]);
+      expect(yield* listIds("fix-logout", otherSessionScope)).toEqual([next.threadId]);
+
+      const ordinaryRes = yield* a.call(
+        "t3_thread_launch",
+        {
+          title: "Ordinary launch",
+          message: "Work locally.",
+          workspaceStrategy: { type: "worktree" },
+          clientRequestId: "ordinary-only",
+        },
+        parentScope,
+      );
+      expect(ordinaryRes.isError, JSON.stringify(ordinaryRes.content)).toBe(false);
+      const ordinaryId = (ordinaryRes.structuredContent as { threadId: ThreadId }).threadId;
+      expect(yield* listIds("ordinary-only")).toEqual([ordinaryId]);
+      expect(yield* listIds("ordinary-only", otherSessionScope)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1907,55 +1946,106 @@ it.effect("an auto launch whose answer is lost never starts a second thread", ()
 );
 
 it.effect("an auto launch remembers its machine across a server restart", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const thread = yield* makeBoxThread;
-      const b = yield* serveBox(thread);
-      const offers = yield* SubscriptionRef.make<
-        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-      >([]);
-      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
-
-      const first = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const before = yield* makeLaptop(database, offers, linking);
-          yield* seedParent(before);
-          yield* linkTo(before.links, b, "full-access");
-          yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0.1, memory: "none" });
-          return yield* launchAuto(before, "survive-restart");
-        }),
-      );
-      expect(first.environment).toEqual({ environmentId: box.environmentId, label: "Box" });
-
-      // After restart with a replacement provider session, even if Box is now overloaded,
-      // the same thread + clientRequestId replays on Box without duplicating locally.
-      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
-      const afterRestart = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const restarted = yield* makeLaptop(database, offers, linking);
-          const replacedSessionScope: McpInvocationContext.McpInvocationScope = {
-            ...parentScope,
-            requestNamespace: "session-after-restart",
-            thread: {
-              ...parentScope.thread,
-              providerSessionId: "session-after-restart",
-            },
+  Effect.gen(function* () {
+    const nativeFetch = yield* FetchHttpClient.Fetch;
+    const forwardedRequestIds: Array<{ readonly tool: string; readonly clientRequestId: string }> =
+      [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : "";
+      if (body.includes('"tools/call"')) {
+        try {
+          const parsed = JSON.parse(body) as {
+            params?: { name?: string; arguments?: { clientRequestId?: string } };
           };
-          const replayed = yield* launchAuto(
-            restarted,
-            "survive-restart",
-            {},
-            replacedSessionScope,
-          );
-          expect(yield* Ref.get(restarted.launchedHere)).toEqual([]);
-          return replayed;
-        }),
-      );
-      expect(afterRestart.threadId).toBe(first.threadId);
-      expect(afterRestart.environment).toEqual({ environmentId: box.environmentId, label: "Box" });
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+          const tool = parsed.params?.name;
+          const clientRequestId = parsed.params?.arguments?.clientRequestId;
+          if (typeof tool === "string" && typeof clientRequestId === "string") {
+            forwardedRequestIds.push({ tool, clientRequestId });
+          }
+        } catch {
+          // Ignore non-JSON request bodies.
+        }
+      }
+      return nativeFetch(input, init);
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+
+        const first = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers, linking);
+            yield* seedParent(before);
+            yield* linkTo(before.links, b, "full-access");
+            yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0.1, memory: "none" });
+            return yield* launchAuto(before, "survive-restart");
+          }),
+        );
+        expect(first.environment).toEqual({ environmentId: box.environmentId, label: "Box" });
+
+        // After restart with a replacement provider session, even if Box is now overloaded,
+        // the same thread + clientRequestId replays on Box without duplicating locally, and
+        // remote t3_thread_list falls back to the same forwarded stable clientRequestId.
+        yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
+        const afterRestart = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const restarted = yield* makeLaptop(database, offers, linking);
+            const replacedSessionScope: McpInvocationContext.McpInvocationScope = {
+              ...parentScope,
+              requestNamespace: "session-after-restart",
+              thread: {
+                ...parentScope.thread,
+                providerSessionId: "session-after-restart",
+              },
+            };
+            const replayed = yield* launchAuto(
+              restarted,
+              "survive-restart",
+              {},
+              replacedSessionScope,
+            );
+            expect(yield* Ref.get(restarted.launchedHere)).toEqual([]);
+            const remoteList = yield* restarted.call(
+              "t3_thread_list",
+              {
+                environmentId: box.environmentId,
+                projectId: boxProject,
+                clientRequestId: "survive-restart",
+              },
+              replacedSessionScope,
+            );
+            expect(remoteList.isError, JSON.stringify(remoteList.content)).toBe(false);
+            return replayed;
+          }),
+        );
+        expect(afterRestart.threadId).toBe(first.threadId);
+        expect(afterRestart.environment).toEqual({
+          environmentId: box.environmentId,
+          label: "Box",
+        });
+        const launchIds = forwardedRequestIds
+          .filter((entry) => entry.tool === "t3_thread_launch")
+          .map((entry) => entry.clientRequestId);
+        const listIds = forwardedRequestIds
+          .filter((entry) => entry.tool === "t3_thread_list")
+          .map((entry) => entry.clientRequestId);
+        expect(launchIds.length).toBe(2);
+        expect(launchIds[0]).toBe(launchIds[1]);
+        expect(listIds.length).toBe(2);
+        expect(listIds[0]).not.toBe(launchIds[0]);
+        expect(listIds[1]).toBe(launchIds[0]);
+      }),
+    ).pipe(
+      Effect.provide(NodeHttpServer.layerTest),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+  }),
 );
 
 it.effect("an auto launch that no other machine can do right starts here", () =>

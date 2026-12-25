@@ -2483,7 +2483,10 @@ it.effect(
         const ran = yield* service.runNow({ id });
         assert.isNull(ran.threadId);
         assert.equal(ran.task.lastRunStatus, "failed");
-        assert.include(ran.task.lastRunError ?? "", '"Studio" may have started the thread');
+        assert.equal(
+          ran.task.lastRunError,
+          '"Studio" may have started the thread, but did not confirm it. Connection dropped after sending.',
+        );
         assert.deepEqual(ran.task.lastRunElsewhere, {
           environmentId: STUDIO_ENV_ID,
           label: "Studio",
@@ -2650,7 +2653,10 @@ it.effect(
         const service = yield* ScheduledTaskService.ScheduledTaskService;
         const recovered = yield* service.find(interruptedId);
         assert.equal(recovered?.lastRunStatus, "failed");
-        assert.include(recovered?.lastRunError ?? "", '"Studio" may have started the thread');
+        assert.equal(
+          recovered?.lastRunError,
+          'Run was interrupted by a server restart; "Studio" may have started the thread.',
+        );
         assert.isNull(recovered?.nextRunAt);
         assert.deepEqual(recovered?.lastRunElsewhere, {
           environmentId: STUDIO_ENV_ID,
@@ -3081,9 +3087,62 @@ it.effect(
           runtimeMode: "full-access",
           interactionMode: "default",
         })).task;
-        // Also seed a persisted 'unconfirmed' pending row ahead of the replay (due_at: -1) so the
-        // per-task recovery worker drains it deterministically before replaying deliveryId: it
-        // must mark the delivery failed and delete the pending row while keeping its replay key.
+        // Seed a skipped remote pending row (due_at: -2) and an unconfirmed pending row
+        // (due_at: -1) ahead of the replay (due_at: 0) so recovery drains all three in order
+        // before doneReplay completes, keeping replay keys for both remote deliveries.
+        const skippedRemoteDelivery = "delivery-skipped-remote-recovery";
+        yield* sql`INSERT INTO scheduled_task_webhook_deliveries ${sql.insert({
+          delivery_id: skippedRemoteDelivery,
+          task_id: hereToAutoId,
+          received_at: startedAt,
+          method: "POST",
+          query: "",
+          headers_json: "{}",
+          body: "{}",
+          body_bytes: 2,
+          body_truncated: 0,
+          outcome: "accepted",
+          signature_verified: 0,
+          missing_fields_json: "[]",
+          rendered_prompt: "Run remotely before task change.",
+          error: null,
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_replay_keys ${sql.insert({
+          task_id: hereToAutoId,
+          replay_key: "evt-skipped-remote-recovery",
+          delivery_id: skippedRemoteDelivery,
+          expires_at: 9_999_999_999_999,
+        })}`;
+        yield* sql`INSERT INTO ultra_scheduled_task_placements ${sql.insert({
+          fire_key: `${hereToAutoId}:webhook:${skippedRemoteDelivery}`,
+          task_id: hereToAutoId,
+          started_at: startedAt,
+          placement_json: JSON.stringify({
+            environmentId: STUDIO_ENV_ID,
+            label: "Studio",
+            launch: {},
+          }),
+          environment_id: STUDIO_ENV_ID,
+          label: "Studio",
+          thread_id: null,
+          created_at: startedAt,
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_pending ${sql.insert({
+          delivery_id: skippedRemoteDelivery,
+          task_id: hereToAutoId,
+          coalesce_key: "",
+          due_at: -2,
+          state: "running",
+          task_json: JSON.stringify({ ...updated, createdAt: "2020-01-01T00:00:00.000Z" }),
+          request_json: JSON.stringify({
+            method: "POST",
+            path: `/api/hooks/${hereToAutoId}`,
+            query: "",
+            headers: {},
+            bodyText: "{}",
+          }),
+          delivery_ids_json: JSON.stringify([skippedRemoteDelivery]),
+        })}`;
         const unconfirmedPendingDelivery = "delivery-unconfirmed-recovery";
         yield* sql`INSERT INTO scheduled_task_webhook_deliveries ${sql.insert({
           delivery_id: unconfirmedPendingDelivery,
@@ -3157,29 +3216,39 @@ it.effect(
 
         const pendingAfter = yield* sql<{ readonly delivery_id: string }>`
           SELECT delivery_id FROM scheduled_task_webhook_pending
-          WHERE delivery_id = ${unconfirmedPendingDelivery}
+          WHERE delivery_id IN (${skippedRemoteDelivery}, ${unconfirmedPendingDelivery})
         `;
         assert.deepEqual(pendingAfter, []);
-        const deliveryAfter = yield* sql<{
+        const deliveriesAfter = yield* sql<{
+          readonly delivery_id: string;
           readonly outcome: string;
           readonly error: string | null;
         }>`
-          SELECT outcome, error FROM scheduled_task_webhook_deliveries
-          WHERE delivery_id = ${unconfirmedPendingDelivery}
+          SELECT delivery_id, outcome, error FROM scheduled_task_webhook_deliveries
+          WHERE delivery_id IN (${skippedRemoteDelivery}, ${unconfirmedPendingDelivery})
+          ORDER BY delivery_id
         `;
-        assert.deepEqual(deliveryAfter, [
+        assert.deepEqual(deliveriesAfter, [
           {
+            delivery_id: skippedRemoteDelivery,
+            outcome: "dispatch_failed",
+            error: "The task was replaced before this delivery ran.",
+          },
+          {
+            delivery_id: unconfirmedPendingDelivery,
             outcome: "dispatch_failed",
             error: "A linked machine may have started the run without confirming it.",
           },
         ]);
-        const keptReplay = yield* sql<{ readonly delivery_id: string }>`
+        const keptReplays = yield* sql<{ readonly delivery_id: string }>`
           SELECT delivery_id FROM scheduled_task_webhook_replay_keys
-          WHERE task_id = ${hereToAutoId} AND delivery_id = ${unconfirmedPendingDelivery}
+          WHERE task_id = ${hereToAutoId}
+            AND delivery_id IN (${skippedRemoteDelivery}, ${unconfirmedPendingDelivery})
+          ORDER BY delivery_id
         `;
         assert.deepEqual(
-          keptReplay.map((row) => row.delivery_id),
-          [unconfirmedPendingDelivery],
+          keptReplays.map((row) => row.delivery_id),
+          [skippedRemoteDelivery, unconfirmedPendingDelivery],
         );
       }).pipe(Effect.provide(makeTrackingLayer()));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
