@@ -1870,7 +1870,12 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
       readonly [
         string | null,
         ReadonlyArray<ServerProvider>,
-        { readonly grant?: BotCallerGrant; readonly checking?: true }?,
+        {
+          readonly grant?: BotCallerGrant;
+          readonly checking?: true;
+          /** What telemetry calls a primary that is not in the provider's own list. */
+          readonly label?: string;
+        }?,
       ]
     > = [
       [null, [makeProvider(MODEL), ready]],
@@ -1890,11 +1895,15 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
       ["model_unavailable", [makeProvider(other), ready]],
       ["model_unavailable", [makeProvider(other, { driver: antigravity }), ready]],
       // Antigravity still runs a saved model that names a listed family plus its effort.
-      [null, [makeProvider({ ...MODEL, model: "gpt" }, { driver: antigravity }), ready]],
+      [
+        null,
+        [makeProvider({ ...MODEL, model: "gpt" }, { driver: antigravity }), ready],
+        { label: "custom:antigravity" },
+      ],
       // Only the Bot's own folder counts, not one that another project uses.
       ["model_unavailable", [offeredIn("/elsewhere"), ready]],
-      [null, [offeredIn("/repo"), ready]],
-      [null, [offeredIn("/repo", { modelsPending: true }), ready]],
+      [null, [offeredIn("/repo"), ready], { label: "custom:codex" }],
+      [null, [offeredIn("/repo", { modelsPending: true }), ready], { label: "custom:codex" }],
       // An agent that was checked and is not set up cannot start; one still being checked might.
       [
         "provider_unavailable",
@@ -1924,14 +1933,21 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
         SELECT e.kind, e.payload_json FROM ultra_bot_telemetry_events e
         JOIN ultra_bot_runs r ON r.message_id = e.execution_id
         WHERE r.thread_id = ${run.threadId!} ORDER BY e.kind`;
-      expect(facts.map(({ kind }) => kind)).toEqual(["bot.run.dispatched", "bot.run.requested"]);
-      for (const { payload_json } of facts) {
-        expect(JSON.parse(payload_json)).toMatchObject({
-          botModelRole: reason ? "secondary" : "primary",
-          botFallbackReason: reason,
-          ...(reason ? { provider: "claudeAgent", model: "claude-test" } : {}),
-        });
-      }
+      const payload = {
+        origin: "manual",
+        triggerType: null,
+        threadMode: "new_thread",
+        dispatch: "local",
+        limitMinutes: null,
+        provider: reason ? "claudeAgent" : snapshot[0]?.driver,
+        model: reason ? FALLBACK.model : (options?.label ?? MODEL.model),
+        botModelRole: reason ? "secondary" : "primary",
+        botFallbackReason: reason,
+      };
+      expect(facts.map(({ kind, payload_json }) => [kind, JSON.parse(payload_json)])).toEqual([
+        ["bot.run.dispatched", payload],
+        ["bot.run.requested", payload],
+      ]);
     }
 
     // The Bot's own model can be banned after an agent's request was checked.
