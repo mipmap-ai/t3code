@@ -1,20 +1,8 @@
 // Journey: verifies Settings -> Features real UI navigation, switch independence,
 // persistence across reload, per-row and full reset, and visible UI effects.
 //   T3_PATCHER_APP=<built .app> T3_PATCHER_EVIDENCE=<dir> node patcher/journeys/feature-controls.mjs
+import { FEATURE_CONTROL_KEYS } from "../../apps/web/src/featureControls.ts";
 import { FIXTURE_THREAD_TITLE, STEP_TIMEOUT_MS, journey, waitForAppReady } from "./support.mjs";
-
-const FEATURE_CONTROL_KEYS = [
-  "turnBookmarks",
-  "threadTags",
-  "workTimestamps",
-  "stickySectionHeaders",
-  "musicVisualizer",
-  "duplicateView",
-  "notificationCenter",
-  "supernovaWorkspace",
-  "modelEvalsSidebarPill",
-  "environmentPatchDetails",
-];
 
 const FIXTURE_MESSAGE_TEXT = "The release opens and shows this thread.";
 
@@ -125,7 +113,7 @@ await journey("feature-controls", async ({ page, screenshot }, step) => {
   await settleAnimations(page);
   console.log(await screenshot("01-baseline-features-enabled"));
 
-  step("navigating to Settings -> Features and verifying all 10 switches default to on");
+  step("navigating to Settings -> Features and verifying every switch defaults to on");
   let settingsModal = await openFeatureControlsSettings(page);
   await assertSwitchStates(settingsModal, []);
   const restoreButton = settingsModal.getByTestId("feature-controls-restore-defaults");
@@ -147,7 +135,7 @@ await journey("feature-controls", async ({ page, screenshot }, step) => {
   await assertVisibleEffects(page, { notificationBell: false, turnBookmarks: true });
   console.log(await screenshot("03-notification-center-disabled"));
 
-  step("disabling Turn bookmarks too while leaving the remaining 8 controls enabled");
+  step("disabling Turn bookmarks too while leaving every other control enabled");
   settingsModal = await openFeatureControlsSettings(page);
   await settingsModal.getByTestId("feature-control-turnBookmarks").click();
   await waitForSwitchState(settingsModal, "turnBookmarks", "false");
