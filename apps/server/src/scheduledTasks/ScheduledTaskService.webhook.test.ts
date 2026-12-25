@@ -380,7 +380,7 @@ it.effect("a paused Bot rejects its enabled webhook before accepting a delivery"
         enabled: true,
         projectId: input.projectId,
         modelSelection: input.modelSelection,
-        runtimeMode: input.runtimeMode,
+        runtimeMode: "approval-required",
         interactionMode: input.interactionMode,
         threadMode: "new_thread",
         scheduling: "disabled",

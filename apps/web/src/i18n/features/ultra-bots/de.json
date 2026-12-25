@@ -190,6 +190,7 @@
     ]
   ],
   "292ebeeb987c6e26": "Check the values and links for each environment. Nothing is sent until you save.",
+  "2977badf9a4f8d62": "Ausführungen haben kein Zeitlimit, eine hängende Ausführung läuft also weiter.",
   "2a30fc2634766ea1": "Unterhaltung",
   "2a4493703494d253": "Choose a name for the selection",
   "2a78c76b604aea2e": ["Option ", ["option"]],
@@ -281,6 +282,7 @@
   "3c1b66a2c683daa3": "Senden",
   "3cae8b4a321c231e": "Bot already created here",
   "3d799f1cb8173d21": [["minutes"], " min"],
+  "3d807eae3d799100": ["Vorschläge zur Einrichtung (", ["count"], ")"],
   "3dba95f47b7b042d": "Wait for the current run to finish before removing a running installation.",
   "3dc9ee6662345ff1": "Not saved: the Bot changed here since you reviewed it.",
   "3e54efe2e02a9e7f": ["Settings for ", ["host"]],
@@ -317,6 +319,7 @@
   "45c0a00826b19263": "Not saved: this trigger changed here since you reviewed it.",
   "45f67a46dbf2e66f": "Discard edits to change environments",
   "468b5a742d557f4e": "Anfrage öffnen",
+  "46bbc03bf0c58dda": "Bots mit Vollzugriff brauchen einen signierten Webhook.",
   "46dd64bc4fee4c02": "New trigger",
   "47730888ffe991e8": "Not sent: outside the current filter or no longer available.",
   "4777197397a5a07e": "Checking environments…",
@@ -366,6 +369,7 @@
   "555ea6d69a34e024": "Auslöser speichern",
   "557302853a6fc25b": ["Show all ", ["count"]],
   "55c16b90d148827c": "Runs",
+  "55f30c6ea0ff5532": "Dieser Bot beobachtet Pull Requests, aber seine Threads werden nach jeder fehlerfreien Ausführung erledigt.",
   "56188ea9832417d0": "Leave out",
   "5640bc9dce82037b": "Bot entfernen",
   "56627fc5dd5f0511": "Auslöser an · wartet, bis der Bot aktiviert ist",
@@ -389,6 +393,7 @@
     ["hosts"],
     "."
   ],
+  "5c6755dde7226a99": "Bots mit Vollzugriff brauchen einen signierten Webhook. Aktiviere die Signatur.",
   "5d583f6d42e06f69": "Selected environments differ. Choose a value to apply.",
   "5d9b67f37fd89154": "Stop tracking",
   "5deb5d4912914908": "Bots pages",
@@ -515,6 +520,7 @@
   "7f8fc58d638874cb": "Bots konnten nicht geladen werden",
   "7fc20652c8a3643c": ["Reconnect ", ["label"], " to see its triggers."],
   "8009e8a7a07c3320": "On webhook request",
+  "83334c97c9346401": "Dieser Bot hat Vollzugriff, aber sehr kurze Anweisungen.",
   "8343d3dd0ea25745": "Loading Bots…",
   "83baf1fb1bc1d844": "Der Host konnte die Animation nicht dekodieren. Aktualisiere Avatar Studio und versuche es erneut.",
   "83c314849514cc25": "Git remote ref updated (git.remote_ref.updated)",
@@ -621,6 +627,7 @@
   "9ef8455e6cf766c3": "Advanced webhook options",
   "9f2e0f83aed74622": ["Update trigger “", ["title"], "”"],
   "9f6c1ba570cac103": ["Future edits can update ", ["hosts"], " together."],
+  "9f8bf673095479fa": "Jeder mit der Webhook-URL kann diesen Bot starten.",
   "9f9f66d7abb8f2fd": "Der Host wurde während der Animation neu gestartet. Sie ist möglicherweise schon bezahlt. Prüfe daher Avatar Studio, bevor du es erneut versuchst, oder verwende das Standbild.",
   "a04b8b387470c87a": [["host"], " doesn't offer the chosen ", ["option"], " for ", ["model"], "."],
   "a069b8e067b76254": "Wartet auf dich",
@@ -691,6 +698,7 @@
       }
     ]
   ],
+  "b179f97f1ac804c7": "Jeder mit der Webhook-URL kann diesen Bot starten.",
   "b1911d854064236a": "Bot health",
   "b225e6eadc557b19": "Cloudflare dispatch is not configured on this host. Switch to Local or configure Cloudflare on the host.",
   "b22aea36c83f8279": "Use for this step",

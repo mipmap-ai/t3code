@@ -187,6 +187,32 @@ def _terminate_process_group(pgid: int, grace_seconds: float = 0.5) -> None:
         pass
 
 
+def _wait_with_heartbeat(
+    proc: subprocess.Popen[bytes],
+    *,
+    name: str,
+    log_path: Path,
+    timeout_seconds: float,
+    heartbeat_seconds: float | None,
+) -> int:
+    if heartbeat_seconds is None or heartbeat_seconds <= 0:
+        return proc.wait(timeout=timeout_seconds)
+    started = time.monotonic()
+    while True:
+        remaining = max(0.0, timeout_seconds - (time.monotonic() - started))
+        try:
+            return proc.wait(timeout=min(remaining, heartbeat_seconds))
+        except subprocess.TimeoutExpired:
+            if remaining <= heartbeat_seconds:
+                raise
+        # Size only: the log can hold private values, and CI output is shared.
+        print(
+            f"Still running {name}: {time.monotonic() - started:.0f}s elapsed, "
+            f"{log_path.stat().st_size} log bytes",
+            flush=True,
+        )
+
+
 def _run_shell_command(
     *,
     repo_root: Path,
@@ -195,6 +221,7 @@ def _run_shell_command(
     log_path: Path,
     evidence_dir: Path,
     timeout_seconds: float,
+    heartbeat_seconds: float | None = None,
 ) -> dict[str, Any]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started_at = _utc_now_iso()
@@ -212,7 +239,13 @@ def _run_shell_command(
         )
         pgid = proc.pid
         try:
-            returncode = proc.wait(timeout=timeout_seconds)
+            returncode = _wait_with_heartbeat(
+                proc,
+                name=command.name,
+                log_path=log_path,
+                timeout_seconds=timeout_seconds,
+                heartbeat_seconds=heartbeat_seconds,
+            )
         except subprocess.TimeoutExpired:
             timed_out = True
             _terminate_process_group(pgid)

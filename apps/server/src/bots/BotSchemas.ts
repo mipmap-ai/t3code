@@ -153,6 +153,10 @@ const BotDetailsSchema = Schema.Struct({
   limitMinutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
   notifications: Schema.optional(BotNotificationPolicySchema),
   triggers: Schema.Array(BotTriggerInspectSchema),
+  // Linked hosts from before readiness checks leave this out.
+  readinessWarnings: Schema.optional(
+    Schema.Array(Schema.Struct({ code: Schema.String, message: Schema.String })),
+  ),
   canManage: Schema.Boolean,
 });
 export type BotDetailsSchema = typeof BotDetailsSchema.Type;
