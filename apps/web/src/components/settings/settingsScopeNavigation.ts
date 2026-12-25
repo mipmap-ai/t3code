@@ -78,7 +78,9 @@ export function redirectSettingsEntry(
 ) {
   const pathname = location.pathname.replace(/\/+$/, "");
   if (pathname === "/settings") {
-    throw redirect({ to: lastSettingsPath(storage), replace: true });
+    // An old anchor link is resolved from General, not from the section viewed last.
+    const to = location.hash ? "/settings/general" : lastSettingsPath(storage);
+    throw redirect({ to, hash: true, replace: true });
   }
   const moved = movedSettingsPath(pathname, location.hash);
   if (moved) throw redirect({ to: moved, search: true, hash: true, replace: true });

@@ -63,6 +63,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
+  atomCommandFailureMessage,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
@@ -101,7 +102,7 @@ import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
-import { useLocale, useMessages } from "../../i18n/messages.ts";
+import { m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
 import { useIsFocused } from "../../lib/screenState.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { environmentCatalog, environmentPresentations } from "../../state/environments.ts";
@@ -235,7 +236,7 @@ const tasksAtom = (environmentId: EnvironmentId) =>
 /** apps/mobile's failure alert: interrupted commands stay quiet. */
 function alertFailure(title: string, result: AtomCommandResult<unknown, unknown>): void {
   if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-    void showAlert(title, String(squashAtomCommandFailure(result)));
+    void showAlert(title, atomCommandFailureMessage(result, mNow));
   }
 }
 

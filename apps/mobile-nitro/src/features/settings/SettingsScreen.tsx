@@ -94,6 +94,7 @@ function settingsSections(input: {
   readonly accountLabel: string;
   readonly accountLoaded: boolean;
   readonly noServerTargets: boolean;
+  readonly hasAgentFeedback: boolean;
   readonly m: MessageResolver;
 }): ReadonlyArray<SettingsListSection> {
   const m = input.m;
@@ -382,6 +383,9 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`provider updates`,
             msg({ context: "settings search keyword" })`restart`,
             msg({ context: "settings search keyword" })`manage environments`,
+            ...(input.hasAgentFeedback
+              ? [msg({ context: "settings search keyword" })`agent feedback`]
+              : []),
             msg({ context: "settings search keyword" })`keep awake`,
           ],
           open: serverPage("maintenance"),
@@ -398,7 +402,6 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`linked environments`,
             msg({ context: "settings search keyword" })`fast worktree checkout`,
             msg({ context: "settings search keyword" })`background compaction`,
-            msg({ context: "settings search keyword" })`agent feedback`,
           ],
           open: openPage("Labs"),
         },
@@ -464,7 +467,7 @@ export function SettingsScreen() {
       ? m(msg("Sign in"))
       : (account.email ?? m(msg("Signed in")));
   const environmentCount = catalog.entries.size;
-  const noServerTargets = environmentMenu.noServerTargets;
+  const { noServerTargets, hasAgentFeedback } = environmentMenu;
   const allSections = useMemo(
     () =>
       settingsSections({
@@ -473,9 +476,18 @@ export function SettingsScreen() {
         accountLabel,
         accountLoaded,
         noServerTargets,
+        hasAgentFeedback,
         m,
       }),
-    [overflowTabs, environmentCount, accountLabel, accountLoaded, noServerTargets, m],
+    [
+      overflowTabs,
+      environmentCount,
+      accountLabel,
+      accountLoaded,
+      noServerTargets,
+      hasAgentFeedback,
+      m,
+    ],
   );
   const sections = useMemo(
     () => (query.trim() === "" ? allSections : filterSettingsSections(allSections, query, m)),

@@ -91,6 +91,7 @@ const threadFamilyRead = {
 const state = vi.hoisted(() => ({
   connected: true,
   secondaryConnected: true,
+  pendingPhase: null as "connecting" | "connected" | null,
   tasksLoaded: true,
   taskError: null as string | null,
   taskErrorByEnv: null as Map<string, string> | null,
@@ -146,6 +147,7 @@ function taskList(id: string) {
 function setup() {
   state.connected = true;
   state.secondaryConnected = true;
+  state.pendingPhase = null;
   state.tasksLoaded = true;
   state.taskError = null;
   state.taskErrorByEnv = null;
@@ -277,7 +279,7 @@ function environment() {
     environmentId,
     label: "Laptop",
     entry: { enabled: true, target: { _tag: "PrimaryConnectionTarget" } },
-    connection: { phase: state.connected ? "connected" : "disconnected" },
+    connection: { phase: state.pendingPhase ?? (state.connected ? "connected" : "disconnected") },
     serverConfig: state.connected
       ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
       : null,
@@ -2820,6 +2822,27 @@ describe("ScheduledTasksSettings", () => {
       }),
     );
   });
+
+  it("shows loading instead of disconnected while a machine's config is pending", async () => {
+    setup();
+    state.connected = false;
+    await using screen = await render(<ScheduledTasksSettings />);
+    for (const phase of ["connecting", "connected"] as const) {
+      state.pendingPhase = phase;
+      await screen.rerender(<ScheduledTasksSettings key={phase} />);
+      await expect
+        .element(screen.getByRole("status", { name: "Loading scheduled tasks…" }))
+        .toBeVisible();
+      await expect.element(screen.getByText("Environment disconnected")).not.toBeInTheDocument();
+    }
+    state.secondary = true;
+    await screen.rerender(<ScheduledTasksSettings key="multi" />);
+    await expect.element(screen.getByText(/Not connected/)).not.toBeInTheDocument();
+    state.pendingPhase = null;
+    await screen.rerender(<ScheduledTasksSettings key="disconnected" />);
+    await expect.element(screen.getByText(/Not connected: Laptop/)).toBeVisible();
+  });
+
   it("creates on a permitted secondary and reacts to permission changes", async () => {
     setup();
     state.secondary = true;

@@ -130,6 +130,7 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { EnvironmentRow, useEnvironmentTransportLabel } from "./EnvironmentRow";
 import { SettingsGroup } from "./SettingsGroup";
 import { settingsScopeEnvironmentLabel, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
+import { isConfigPending } from "./scopedSettings";
 import {
   WEBHOOK_SIGNATURE_DEFAULTS,
   changeDraftProject,
@@ -550,6 +551,7 @@ function ScheduledTaskEnvironmentList({
     return {
       environment,
       connected: index >= 0,
+      pending: isConfigPending(environment),
       timeZone: data?.timeZone,
       hasAnyTask: data?.tasks.some((task) => !task.botId) ?? false,
       scopedTasks,
@@ -562,7 +564,9 @@ function ScheduledTaskEnvironmentList({
 
   const loaded = states.filter((state) => state.connected && state.error === null && state.tasks);
   const populated = loaded.filter((state) => state.tasks && state.tasks.length > 0);
-  const loading = states.some((state) => state.connected && state.error === null && !state.tasks);
+  const loading = states.some(
+    (state) => (state.connected || state.pending) && state.error === null && !state.tasks,
+  );
   // Until one machine has tasks to show, rows stand in for the list instead of a status line.
   const placeholder = loading && populated.length === 0;
   const summaries: Record<string, string[]> = {
@@ -571,9 +575,9 @@ function ScheduledTaskEnvironmentList({
     "Could not load scheduled tasks:": [],
     "No tasks on": [],
   };
-  for (const { environment, connected, tasks, error } of states) {
+  for (const { environment, connected, pending, tasks, error } of states) {
     const label = settingsScopeEnvironmentLabel(environment, environments);
-    if (!connected) {
+    if (!connected && !pending) {
       summaries["Not connected:"]!.push(
         `${label} (${connectionStatusTitle(environment.connection, messages)})`,
       );
@@ -728,7 +732,9 @@ function ScheduledTaskEnvironmentSection({
           />
         }
       >
-        {!connected ? (
+        {isConfigPending(environment) ? (
+          <ScheduledTaskRowsSkeleton />
+        ) : !connected ? (
           <SettingsRow
             title={gt`Environment disconnected`}
             description={gt`Reconnect ${{ label: environment.label }} to view its scheduled tasks.`}

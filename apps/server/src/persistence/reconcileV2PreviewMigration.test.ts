@@ -154,6 +154,12 @@ describe("V2 preview upgrade", () => {
         [173, "ThreadMessageCjkSearch"],
         [174, "ProviderThreadNativeIdIndex"],
         [175, "UltraTaskRevisionSendMode"],
+        [176, "ProviderTurnUsageIndex"],
+        [177, "PendingMergeBackTransferIndex"],
+        [178, "RemoteDelegatedTaskIndex"],
+        [179, "TurnPlanningIndexes"],
+        [180, "LiveWindowReadIndexes"],
+        [181, "TaskFolderBaseBranch"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
