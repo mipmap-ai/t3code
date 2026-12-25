@@ -8105,7 +8105,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           requested: string | null;
         }>`
           SELECT b.definition, p.workspace_root,
-            json_extract(r.model_choice, '$.selection') AS requested
+            CASE WHEN r.message_id IS NOT NULL THEN COALESCE(
+              json_extract(r.model_choice, '$.selection'),
+              json_extract(b.definition, '$.modelSelection')
+            ) END AS requested
           FROM ultra_bot_chats c JOIN ultra_bots b ON b.id = c.bot_id
           LEFT JOIN projection_projects p
             ON p.project_id = json_extract(b.definition, '$.projectId')

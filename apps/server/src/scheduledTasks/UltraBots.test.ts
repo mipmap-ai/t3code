@@ -1848,13 +1848,13 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
     const ready = makeProvider(FALLBACK);
     const other = { ...MODEL, model: "another" };
     /** A primary whose own list lacks the model, which only this folder's scan offers. */
-    const offeredIn = (cwd: string) =>
+    const offeredIn = (cwd: string, scan: { readonly modelsPending?: true } = {}) =>
       makeProvider(other, {
         workspaceSnapshots: [
           {
             cwd,
             checkedAt: "2026-06-01T12:00:00.000Z",
-            models: makeProvider(MODEL).models,
+            ...(scan.modelsPending ? scan : { models: makeProvider(MODEL).models }),
             slashCommands: [],
             skills: [],
           },
@@ -1864,7 +1864,7 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
     const withheld: BotCallerGrant = {
       maxRuntimeMode: "full-access",
       maxInteractionMode: "default",
-      mayNotStart: () => Effect.succeed(true),
+      mayNotStart: ({ model }) => Effect.succeed(model === FALLBACK.model),
     };
     const cases: ReadonlyArray<
       readonly [
@@ -1894,6 +1894,7 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
       // Only the Bot's own folder counts, not one that another project uses.
       ["model_unavailable", [offeredIn("/elsewhere"), ready]],
       [null, [offeredIn("/repo"), ready]],
+      [null, [offeredIn("/repo", { modelsPending: true }), ready]],
       // An agent that was checked and is not set up cannot start; one still being checked might.
       [
         "provider_unavailable",
@@ -1932,6 +1933,16 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
         });
       }
     }
+
+    // The Bot's own model can be banned after an agent's request was checked.
+    const started = launched.length;
+    const refused = yield* bots
+      .command({ type: "run", id: bot.id, assignment: "Go" }, noopResume, {
+        grant: { ...withheld, mayNotStart: ({ model }) => Effect.succeed(model === MODEL.model) },
+      })
+      .pipe(Effect.flip);
+    expect(refused.message).toContain("Model Routing");
+    expect(launched).toHaveLength(started);
   }).pipe(Effect.provide(layer));
 });
 

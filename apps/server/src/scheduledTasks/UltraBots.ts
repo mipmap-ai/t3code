@@ -234,7 +234,7 @@ export interface BotCallerGrant {
   readonly allowElevatedScheduling?: boolean;
   /** For `run`: reject if the Bot is disabled when the execution lock is acquired. */
   readonly requireEnabled?: boolean;
-  /** For `run`: a fallback model this caller may not start leaves the run on the primary. */
+  /** For `run`: refuses a primary this caller may not start, and withholds such a fallback. */
   readonly mayNotStart?: (selection: ModelSelection) => Effect.Effect<boolean>;
   /**
    * For `save` (`create: false`): preserve the live persisted `enabled` flag instead of
@@ -796,6 +796,8 @@ export const makeBots = Effect.gen(function* () {
       return { threadId: prior.thread_id, projectId, runId: RunId.make(prior.run_id) };
     // The first attempt may already have been accepted, so a retry keeps its exact model even when
     // the Bot was edited since. A request without a stored choice predates fallback models.
+    if (!prior && grant?.mayNotStart && (yield* grant.mayNotStart(bot.modelSelection)))
+      return yield* refuse("policy", "Model Routing does not let agents start this Bot's model.");
     const runModel: BotRunModel = !prior
       ? yield* chooseRunModel(bot, grant)
       : prior.model_choice

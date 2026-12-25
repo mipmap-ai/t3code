@@ -124,10 +124,17 @@ function resolveBotRunModel(input: ResolveInput): BotRunModel {
   return { selection: fallback, role: "secondary", fallbackReason: reason };
 }
 
+const workspaceScan = (provider: ServerProvider, workspaceRoot: string | null) =>
+  provider.workspaceSnapshots?.find(({ cwd }) => cwd === workspaceRoot);
+
 /** The Bot's folder can offer models its machine-wide catalog lacks; other folders' do not count. */
 const inWorkspace = (provider: ServerProvider, workspaceRoot: string | null): ServerProvider => {
-  const models = provider.workspaceSnapshots?.find(({ cwd }) => cwd === workspaceRoot)?.models;
-  return models === undefined ? provider : { ...provider, models };
+  const scan = workspaceScan(provider, workspaceRoot);
+  return {
+    ...provider,
+    models: scan?.models ?? provider.models,
+    ...(scan?.modelsPending ? { modelsIncomplete: true } : {}),
+  };
 };
 
 /** Picks Bot models from what this host's providers currently report. */
@@ -160,13 +167,12 @@ export const makeBotModelChooser = Effect.gen(function* () {
       if (yield* instance?.snapshot.isAwaitingFirstCheck ?? Effect.succeed(instances === undefined))
         pending.add(instanceId);
       const provider = providers.find((candidate) => candidate.instanceId === instanceId);
-      // Folders are scanned on demand, so one nobody has opened yet may still add this model.
+      if (registry === undefined || workspaceRoot === null || provider === undefined) continue;
+      const scan = workspaceScan(provider, workspaceRoot);
+      // Folders are scanned on demand, so an unfinished scan may still add this model.
       if (
-        registry !== undefined &&
-        workspaceRoot !== null &&
-        provider !== undefined &&
-        !provider.workspaceSnapshots?.some(({ cwd }) => cwd === workspaceRoot) &&
-        isModelMissing(provider, model)
+        (scan === undefined || scan.modelsPending) &&
+        isModelMissing({ ...provider, models: scan?.models ?? provider.models }, model)
       )
         providers = yield* registry
           .refreshWorkspaceSnapshot({ instanceId, cwd: workspaceRoot })
