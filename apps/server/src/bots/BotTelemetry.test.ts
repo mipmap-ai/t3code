@@ -4,6 +4,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
+import { hashTelemetryId } from "@t3tools/shared/telemetryId";
+import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 import { makeBotTelemetry } from "./BotTelemetry.ts";
 
 const NOW = "2026-12-20T12:00:00.000Z";
@@ -12,7 +14,18 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse(NOW));
     const sql = yield* SqlClient.SqlClient;
-    const telemetry = yield* makeBotTelemetry;
+    const failures: unknown[] = [];
+    const telemetry = yield* makeBotTelemetry.pipe(
+      Effect.provideService(AnalyticsService, {
+        record: (event, properties) =>
+          Effect.sync(() => {
+            failures.push({ event, properties });
+            return true;
+          }),
+        recordOwners: () => Effect.void,
+        flush: Effect.void,
+      }),
+    );
 
     const request = (messageId: string, threadId: string, runId: string, timedOut = 0) =>
       sql`INSERT INTO ultra_bot_runs(message_id, bot_id, thread_id, run_id, assignment, requested_at, mode, timed_out, logical_bot_id, config_revision, origin)
@@ -128,6 +141,31 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
       run_id: "run-a0",
       payload: { outcome: "failed", answeringRunId: "run-a1" },
     });
+    yield* telemetry.sweepTerminalRuns();
+    yield* request("message:missing", "thread:missing", "");
+    yield* TestClock.adjust("24 hours");
+    yield* telemetry.sweepTerminalRuns();
+    yield* telemetry.sweepTerminalRuns();
+    expect(
+      yield* sql`SELECT execution_id, json_extract(payload_json, '$.outcome') AS outcome,
+      json_extract(payload_json, '$.threadId') AS thread_id FROM ultra_bot_telemetry_events
+      WHERE kind = 'bot.run.failed' ORDER BY execution_id`,
+    ).toEqual([
+      { execution_id: "message:abandoned", outcome: "failed", thread_id: "thread:abandoned" },
+      { execution_id: "message:missing", outcome: "never_started", thread_id: "thread:missing" },
+      { execution_id: "message:timed-out", outcome: "timed_out", thread_id: "thread:timed-out" },
+    ]);
+    expect(failures).toEqual(
+      ["timed_out", "failed", "never_started"].map((outcome) => ({
+        event: "bot.run.failed",
+        properties: {
+          outcome,
+          botId: hashTelemetryId("bot-restart"),
+          triggerId: null,
+          triggerType: null,
+        },
+      })),
+    );
     const [held] = yield* sql<{ count: number }>`
       SELECT COUNT(*) AS count FROM ultra_bot_telemetry_events WHERE execution_id LIKE 'message:held:%'`;
     expect(held?.count).toBe(0);

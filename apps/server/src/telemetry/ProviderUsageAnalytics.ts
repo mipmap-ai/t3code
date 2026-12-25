@@ -15,6 +15,8 @@ import type {
   RuntimeMode,
   TurnTokenUsage,
 } from "@t3tools/contracts";
+import { botAnalyticsProperties, readBotAttribution } from "../bots/BotTelemetry.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -401,6 +403,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const analytics = yield* AnalyticsService.AnalyticsService;
     const registry = yield* ProviderRegistry.ProviderRegistry;
+    const sql = yield* SqlClient.SqlClient;
     const ledger = new RequestUsageLedger();
     const labeler = Effect.map(
       registry.getProviders,
@@ -414,10 +417,15 @@ export const layer = Layer.effect(
       ),
       turnCompleted: Effect.fn("ProviderTurnAnalytics.turnCompleted")(function* (report) {
         ledger.add(report);
-        yield* analytics.record(
-          "provider.turn.completed",
-          providerTurnProperties(report, yield* labeler),
-        );
+        const runId = report.context?.runId;
+        const bot =
+          runId === undefined
+            ? undefined
+            : yield* readBotAttribution(sql, { runId }).pipe(Effect.orElseSucceed(() => undefined));
+        yield* analytics.record("provider.turn.completed", {
+          ...providerTurnProperties(report, yield* labeler),
+          ...(bot === undefined ? {} : botAnalyticsProperties(bot)),
+        });
       }),
       runSettled: Effect.fn("ProviderTurnAnalytics.runSettled")(function* (report) {
         const properties = ledger.settle(report, yield* labeler);

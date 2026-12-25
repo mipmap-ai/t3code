@@ -18,6 +18,7 @@ import {
   UltraBot,
   botAutoSettle,
   botMcpToolCatalog,
+  type OrchestrationV2ThreadShell,
   type ProjectId,
   type BotCommand,
   type BotResult,
@@ -30,6 +31,7 @@ import {
   botThreadTopic,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
@@ -39,6 +41,7 @@ import * as Schema from "effect/Schema";
 import * as RcMap from "effect/RcMap";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import { makeCompactionSql } from "../orchestration-v2/compactionSql.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import {
   ACTIVE_RUN_STATUSES,
@@ -272,6 +275,11 @@ const MAX_PENDING_BOT_MCP_RUNS = 3;
 /** A row whose message never reached the Bot thread is given up after this long. */
 const ORPHANED_MCP_RUN_GRACE_MS = 60_000;
 const MAX_MCP_RESULT_CHARS = 8_000;
+const hasActivePullRequestWatch = (shell: OrchestrationV2ThreadShell) =>
+  shell.pullRequests?.some(
+    (link) => link.source !== "stack-dismissed" && link.watch !== undefined,
+  ) === true;
+
 const TERMINAL_RUN_STATUSES = ["completed", "failed", "cancelled", "interrupted", "rolled_back"];
 
 export interface ScheduledTaskUpsertOptions {
@@ -511,37 +519,95 @@ export const makeBots = Effect.gen(function* () {
     return yield* error("Cannot verify scheduling authority for this thread.");
   }, Effect.mapError(wrap));
 
-  // Each run supersedes the Bot's earlier run threads, so only the latest stays unsettled.
-  // Conversations with the Bot, pinned threads and still-running threads are left alone.
+  const { isSilentShellRun } = makeCompactionSql(sql);
+  // Both expiry and supersession must leave failures and user follow-ups visible.
+  const settleCompletedRun = Effect.fn("UltraBots.settleCompletedRun")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    reason: "bot-auto-settle" | "bot-superseded",
+  ) {
+    const shell = yield* threads.getThreadShell(threadId);
+    if (
+      !shell ||
+      shell.deletedAt !== null ||
+      shell.archivedAt !== null ||
+      shell.pinnedAt !== null ||
+      shell.autoSettleDisabledAt != null ||
+      shell.settledOverride === "settled"
+    )
+      return "skip";
+    if (
+      hasActivePullRequestWatch(shell) ||
+      shell.activeRunId !== null ||
+      shell.pendingRuntimeRequest != null ||
+      backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
+    )
+      return "defer";
+
+    const later = yield* sql<{
+      run_id: RunId;
+      status: string;
+      silent: number;
+      pr_wake: number;
+      cancelled_before_start: number;
+    }>`
+      SELECT r.run_id, r.status, ${isSilentShellRun("r")} AS silent,
+        (json_extract(m.payload_json, '$.notification.source.kind') = 'monitor'
+          AND json_type(m.payload_json, '$.notification.source.pullRequest') = 'object') IS TRUE AS pr_wake,
+        (r.status = 'cancelled' AND json_extract(r.payload_json, '$.startedAt') IS NULL
+          AND json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NULL) AS cancelled_before_start
+      FROM orchestration_v2_projection_runs r
+      LEFT JOIN orchestration_v2_projection_messages m
+        ON m.message_id = json_extract(r.payload_json, '$.userMessageId') AND m.thread_id = r.thread_id
+      WHERE r.thread_id = ${threadId} AND r.ordinal > (
+        SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id = ${runId})
+      ORDER BY r.ordinal`;
+    // The shell can hide cancelled queued wakes and idle compactions. The command guards
+    // against the actual newest ordinal, including those hidden runs.
+    let visibleHead = runId;
+    for (const run of later) {
+      if (!TERMINAL_RUN_STATUSES.includes(run.status)) return "defer";
+      if (run.run_id === shell.latestRunId) visibleHead = run.run_id;
+      if (run.silent) continue;
+      if (!run.pr_wake) return "skip";
+      if (run.cancelled_before_start) continue;
+      if (run.status !== "completed") return "skip";
+      visibleHead = run.run_id;
+    }
+    if (visibleHead !== shell.latestRunId) return "defer";
+    const result = yield* threads
+      .dispatch({
+        type: "thread.settle",
+        // A rejected command has a durable receipt. Reusing its id would replay the rejection.
+        commandId: CommandId.make(`${reason}:${runId}:${yield* random.uuidV4()}`),
+        threadId,
+        expectedLatestRunId: later.at(-1)?.run_id ?? runId,
+      })
+      .pipe(Effect.result);
+    // A wake or other blocker can still arrive while the command waits for the orchestrator.
+    return result._tag === "Failure" ? "defer" : "settled";
+  });
+
   const settleSupersededRuns = Effect.fn("UltraBots.settleSupersededRuns")(function* (
     botId: string,
     latest: ThreadId,
   ) {
-    const rows = yield* sql<{ thread_id: ThreadId }>`
-      SELECT DISTINCT b.thread_id FROM ultra_bot_runs b
+    const rows = yield* sql<{ thread_id: ThreadId; run_id: RunId }>`
+      SELECT b.thread_id, r.run_id FROM ultra_bot_runs b
       JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id
+      LEFT JOIN orchestration_v2_projection_messages m
+        ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
+      JOIN orchestration_v2_projection_runs r
+        ON r.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND r.thread_id=b.thread_id
       WHERE b.bot_id=${botId} AND b.thread_id<>${latest}
         AND b.thread_id NOT LIKE 'thread:bot-chat:%'
+        AND b.message_id = (SELECT message_id FROM ultra_bot_runs
+          WHERE thread_id=b.thread_id ORDER BY requested_at DESC, rowid DESC LIMIT 1)
+        AND r.status='completed' AND b.timed_out=0
         AND t.deleted_at IS NULL AND t.archived_at IS NULL
         AND COALESCE(json_extract(t.payload_json,'$.settledOverride'),'')<>'settled'`;
-    for (const { thread_id: threadId } of rows) {
-      const shell = yield* threads.getThreadShell(threadId);
-      if (
-        !shell ||
-        shell.deletedAt !== null ||
-        shell.archivedAt !== null ||
-        shell.pinnedAt !== null ||
-        shell.settledOverride === "settled" ||
-        shell.activeRunId !== null
-      )
-        continue;
-      yield* threads
-        .dispatch({
-          type: "thread.settle",
-          commandId: CommandId.make(`bot-superseded:${threadId}:${latest}`),
-          threadId,
-        })
-        .pipe(Effect.orElseSucceed(() => null));
+    for (const { thread_id: threadId, run_id: runId } of rows) {
+      yield* settleCompletedRun(threadId, runId, "bot-superseded");
     }
   });
 
@@ -615,7 +681,7 @@ export const makeBots = Effect.gen(function* () {
               triggerId: task?.id,
               occurrenceId: occurrence?.occurrenceId,
               executionId: messageId,
-              payload: { reason, origin, triggerType: occurrence?.triggerType ?? null },
+              payload: { reason, origin, triggerType: task?.schedule.type ?? null },
             }),
           );
     const refuse = (reason: BotRefusalReason, message: string) =>
@@ -661,7 +727,7 @@ export const makeBots = Effect.gen(function* () {
       runId,
       payload: {
         origin,
-        triggerType: occurrence?.triggerType ?? null,
+        triggerType: task?.schedule.type ?? null,
         dispatch: occurrence?.dispatch ?? "local",
         threadMode: bot.threadMode,
         limitMinutes: bot.limitMinutes,
@@ -1051,26 +1117,10 @@ export const makeBots = Effect.gen(function* () {
     JOIN orchestration_v2_projection_runs r ON r.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND r.thread_id=b.thread_id
     WHERE (b.limit_minutes IS NOT NULL AND b.timed_out=0) OR b.auto_settle=1`;
     for (const row of rows) {
-      if (["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(row.status)) {
+      if (TERMINAL_RUN_STATUSES.includes(row.status)) {
         if (row.status === "completed" && row.timed_out === 0 && row.auto_settle === 1) {
-          const shell = yield* threads.getThreadShell(row.thread_id);
-          if (
-            shell &&
-            shell.deletedAt === null &&
-            shell.archivedAt === null &&
-            shell.pinnedAt === null &&
-            shell.settledOverride !== "settled" &&
-            shell.activeRunId === null &&
-            shell.latestRunId === row.run_id
-          ) {
-            yield* threads
-              .dispatch({
-                type: "thread.settle",
-                commandId: CommandId.make("bot-auto-settle:" + row.run_id),
-                threadId: row.thread_id,
-              })
-              .pipe(Effect.orElseSucceed(() => null));
-          }
+          const result = yield* settleCompletedRun(row.thread_id, row.run_id, "bot-auto-settle");
+          if (result === "defer") continue;
         }
         yield* sql`UPDATE ultra_bot_runs SET limit_minutes=NULL, auto_settle=0 WHERE message_id=${row.message_id}`;
         continue;

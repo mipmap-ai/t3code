@@ -516,60 +516,174 @@ it.effect(
   },
 );
 
+function makeSettlementFixture() {
+  const settledThreads: ThreadId[] = [];
+  const watched = new Set<ThreadId>();
+  const runIdByThread = new Map<ThreadId, RunId>();
+  const disabled = new Set<ThreadId>();
+  const pending = new Map<ThreadId, "subagent" | "command" | "approval">();
+  const expectedHeads: RunId[] = [];
+  const rejectOnce = new Set<ThreadId>();
+  const rejectedCommands = new Set<CommandId>();
+  const pinned = new Set<ThreadId>();
+  let seq = 0;
+
+  const launchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+    launch: (input: {
+      readonly threadId: ThreadId;
+      readonly initialMessage?: { readonly messageId: MessageId };
+    }) =>
+      Effect.sync(() => {
+        seq += 1;
+        const runId = RunId.make(`run-as-${seq}`);
+        runIdByThread.set(input.threadId, runId);
+        return {
+          threadId: input.threadId,
+          projection: {
+            runs: [{ id: runId, userMessageId: input.initialMessage?.messageId }],
+          },
+        } as never;
+      }),
+  } as never);
+
+  const threadsLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+    getThreadShell: (threadId: ThreadId) =>
+      Effect.succeed({
+        id: threadId,
+        projectId: PROJECT_ID,
+        deletedAt: null,
+        archivedAt: null,
+        pendingRuntimeRequest: pending.get(threadId) === "approval" ? { kind: "command" } : null,
+        pendingBackgroundTasks:
+          pending.get(threadId) === "subagent"
+            ? [{ kind: "subagent" }]
+            : pending.get(threadId) === "command"
+              ? [{ kind: "command", awaited: true }]
+              : [],
+        pinnedAt: pinned.has(threadId) ? "2026-06-02" : null,
+        settledOverride: settledThreads.includes(threadId) ? "settled" : null,
+        activeRunId: null,
+        autoSettleDisabledAt: disabled.has(threadId) ? "2026-06-02" : null,
+        latestRunId: runIdByThread.get(threadId) ?? null,
+        pullRequests: [{}, ...(watched.has(threadId) ? [{ watch: {} }] : [])],
+      } as never),
+    dispatch: (command: {
+      readonly commandId: CommandId;
+      readonly threadId: ThreadId;
+      readonly expectedLatestRunId: RunId;
+    }) =>
+      Effect.gen(function* () {
+        expectedHeads.push(command.expectedLatestRunId);
+        if (rejectOnce.delete(command.threadId)) rejectedCommands.add(command.commandId);
+        if (rejectedCommands.has(command.commandId)) return yield* Effect.fail("Head changed");
+        settledThreads.push(command.threadId);
+        return undefined as never;
+      }),
+  } as never);
+
+  const layer = Layer.mergeAll(
+    Sqlite.layerMemory,
+    launchLayer,
+    threadsLayer,
+    NodeCrypto.layer,
+    Layer.succeed(ManagedPolicy.ManagedPolicy, { summary: null } as never),
+    Layer.succeed(UltraBotCloud, null),
+  );
+
+  return {
+    layer,
+    settledThreads,
+    watched,
+    runIdByThread,
+    disabled,
+    expectedHeads,
+    pending,
+    rejectOnce,
+    pinned,
+  };
+}
+
+it.effect.each(["subagent", "command", "approval"] as const)(
+  "defers settle dispatch until the pending %s clears",
+  (blocker) => {
+    const { layer, pending, runIdByThread, expectedHeads, settledThreads } =
+      makeSettlementFixture();
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      const bot = makeBot("bot-pending");
+      yield* bots.command({ type: "save", create: true, bot }, () => Effect.void);
+      const result = yield* bots.command(
+        { type: "run", id: bot.id, assignment: "Check" },
+        () => Effect.void,
+      );
+      const threadId = result.threadId!;
+      const runId = runIdByThread.get(threadId)!;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+        VALUES (${runId},${threadId},1,'codex','completed','2026-06-02','{}')`;
+      pending.set(threadId, blocker);
+      yield* bots.expire();
+      yield* bots.expire();
+      expect(expectedHeads).toEqual([]);
+      pending.delete(threadId);
+      yield* bots.expire();
+      yield* bots.expire();
+      expect(expectedHeads).toEqual([runId]);
+      expect(settledThreads).toEqual([threadId]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "settles through cancelled queued PR wakes and idle compaction after the head stabilizes",
+  () => {
+    const { layer, runIdByThread, expectedHeads, rejectOnce, settledThreads } =
+      makeSettlementFixture();
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      const bot = makeBot("bot-watch");
+      yield* bots.command({ type: "save", create: true, bot }, () => Effect.void);
+      const result = yield* bots.command(
+        { type: "run", id: bot.id, assignment: "Watch" },
+        () => Effect.void,
+      );
+      const threadId = result.threadId!;
+      const original = runIdByThread.get(threadId)!;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+      VALUES (${original},${threadId},1,'codex','completed','2026-06-02','{}')`;
+      const wake = '{"notification":{"source":{"kind":"monitor","pullRequest":{}}}}';
+      const compact = '{"text":"/compact","idleCompaction":"beforeCacheExpires"}';
+      for (const [ordinal, id, status, message] of [
+        [2, "first", "completed", wake],
+        [3, "cancelled", "cancelled", wake],
+        [4, "final", "completed", wake],
+        [5, "compact", "completed", compact],
+      ] as const) {
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+        VALUES (${id},${threadId},${ordinal},'codex',${status},'2026-06-02',${JSON.stringify({ userMessageId: id, startedAt: status === "cancelled" ? null : "2026-06-02" })})`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+        VALUES (${id},${threadId},${id},'user',0,'2026-06-02','2026-06-02',${message})`;
+      }
+      // The query sees the last wake before the shell does. A later dispatch loses another race.
+      runIdByThread.set(threadId, RunId.make("first"));
+      yield* bots.expire();
+      expect(expectedHeads).toEqual([]);
+      runIdByThread.set(threadId, RunId.make("final"));
+      rejectOnce.add(threadId);
+      yield* bots.expire();
+      expect(settledThreads).toEqual([]);
+      yield* bots.expire();
+      expect(expectedHeads).toEqual(["compact", "compact"]);
+      expect(settledThreads).toEqual([threadId]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 it.effect(
   "auto-settles completed new_thread Bot runs by default while keeping failed or opt-out runs active",
   () => {
-    const settledThreads: ThreadId[] = [];
-    const runStatusByThread = new Map<ThreadId, string>();
-    const runIdByThread = new Map<ThreadId, RunId>();
-    let seq = 0;
-
-    const launchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
-      launch: (input: {
-        readonly threadId: ThreadId;
-        readonly initialMessage?: { readonly messageId: MessageId };
-      }) =>
-        Effect.sync(() => {
-          seq += 1;
-          const runId = RunId.make(`run-as-${seq}`);
-          runIdByThread.set(input.threadId, runId);
-          return {
-            threadId: input.threadId,
-            projection: {
-              runs: [{ id: runId, userMessageId: input.initialMessage?.messageId }],
-            },
-          } as never;
-        }),
-    } as never);
-
-    const threadsLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
-      getThreadShell: (threadId: ThreadId) =>
-        Effect.succeed({
-          id: threadId,
-          projectId: PROJECT_ID,
-          deletedAt: null,
-          archivedAt: null,
-          pinnedAt: null,
-          settledOverride: settledThreads.includes(threadId) ? "settled" : null,
-          activeRunId: null,
-          latestRunId: runIdByThread.get(threadId) ?? null,
-        } as never),
-      dispatch: (command: { readonly type: string; readonly threadId: ThreadId }) =>
-        Effect.sync(() => {
-          if (command.type === "thread.settle") settledThreads.push(command.threadId);
-          return undefined as never;
-        }),
-    } as never);
-
-    const layer = Layer.mergeAll(
-      Sqlite.layerMemory,
-      launchLayer,
-      threadsLayer,
-      NodeCrypto.layer,
-      Layer.succeed(ManagedPolicy.ManagedPolicy, { summary: null } as never),
-      Layer.succeed(UltraBotCloud, null),
-    );
-
+    const { layer, settledThreads, watched, runIdByThread, disabled } = makeSettlementFixture();
     return Effect.gen(function* () {
       const bots = yield* makeBots;
       const sql = yield* SqlClient.SqlClient;
@@ -587,7 +701,7 @@ it.effect(
       );
       const cleanThreadId = clean.threadId!;
       const cleanRunId = runIdByThread.get(cleanThreadId)!;
-      runStatusByThread.set(cleanThreadId, "completed");
+      watched.add(cleanThreadId);
       yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
         VALUES(${cleanRunId}, ${cleanThreadId}, 1, 'codex', 'completed', '2026-06-02T00:00:00.000Z', '{}')`;
 
@@ -612,8 +726,53 @@ it.effect(
         VALUES(${optOutRunId}, ${optOutThreadId}, 1, 'codex', 'completed', '2026-06-02T00:00:00.000Z', '{}')`;
 
       yield* bots.expire();
-
+      expect(settledThreads).toEqual([]);
+      watched.delete(cleanThreadId);
+      yield* bots.expire();
+      yield* bots.expire();
       expect(settledThreads).toEqual([cleanThreadId]);
+
+      const preserved = [failedThreadId];
+      for (const ending of [
+        "completed",
+        "failed",
+        "interrupted",
+        "cancelled",
+        "unrelated",
+        "disabled",
+      ]) {
+        const { threadId } = yield* bots.command(
+          { type: "run", id: defaultBot.id, assignment: "Watch" },
+          noopResume,
+        );
+        const runId = runIdByThread.get(threadId!)!;
+        const wake = RunId.make("wake-" + ending);
+        const messageId = "message-" + ending;
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+          VALUES(${runId},${threadId!},1,'codex','completed','2026-06-02','{}'),
+                (${wake},${threadId!},2,'codex','running','2026-06-02',${JSON.stringify({ userMessageId: messageId })})`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+          VALUES(${messageId},${threadId!},${wake},'user',0,'2026-06-02','2026-06-02',
+          ${ending === "unrelated" ? "{}" : '{"notification":{"source":{"kind":"monitor","pullRequest":{}}}}'})`;
+        if (ending === "disabled") disabled.add(threadId!);
+        runIdByThread.set(threadId!, wake);
+        yield* bots.expire();
+        expect(settledThreads).not.toContain(threadId);
+        const status = ["failed", "interrupted", "cancelled"].includes(ending)
+          ? ending
+          : "completed";
+        yield* sql`UPDATE orchestration_v2_projection_runs SET status=${status},
+          payload_json=json_set(payload_json,'$.startedAt','2026-06-02') WHERE run_id=${wake}`;
+        yield* bots.expire();
+        expect(settledThreads.includes(threadId!)).toBe(ending === "completed");
+        if (ending !== "completed") preserved.push(threadId!);
+      }
+      for (const id of preserved) {
+        yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+          VALUES(${id},${PROJECT_ID},'t','codex','approval-required','plan','2026-06-02','2026-06-02','{}')`;
+      }
+      yield* bots.command({ type: "run", id: defaultBot.id, assignment: "Next" }, noopResume);
+      for (const id of preserved) expect(settledThreads).not.toContain(id);
     }).pipe(Effect.provide(layer));
   },
 );
@@ -658,55 +817,7 @@ it.effect("titles one-off Bot threads from the request, never from private conte
 });
 
 it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps pinned ones", () => {
-  const settledThreads: ThreadId[] = [];
-  const pinned = new Set<ThreadId>();
-  let seq = 0;
-
-  const launchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
-    launch: (input: {
-      readonly threadId: ThreadId;
-      readonly initialMessage?: { readonly messageId: MessageId };
-    }) =>
-      Effect.sync(() => {
-        seq += 1;
-        return {
-          threadId: input.threadId,
-          projection: {
-            runs: [
-              { id: RunId.make(`run-sup-${seq}`), userMessageId: input.initialMessage?.messageId },
-            ],
-          },
-        } as never;
-      }),
-  } as never);
-
-  const threadsLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
-    getThreadShell: (threadId: ThreadId) =>
-      Effect.succeed({
-        id: threadId,
-        projectId: PROJECT_ID,
-        deletedAt: null,
-        archivedAt: null,
-        pinnedAt: pinned.has(threadId) ? "2026-06-02T00:00:00.000Z" : null,
-        settledOverride: settledThreads.includes(threadId) ? "settled" : null,
-        activeRunId: null,
-      } as never),
-    dispatch: (command: { readonly type: string; readonly threadId: ThreadId }) =>
-      Effect.sync(() => {
-        if (command.type === "thread.settle") settledThreads.push(command.threadId);
-        return undefined as never;
-      }),
-  } as never);
-
-  const layer = Layer.mergeAll(
-    Sqlite.layerMemory,
-    launchLayer,
-    threadsLayer,
-    NodeCrypto.layer,
-    Layer.succeed(ManagedPolicy.ManagedPolicy, { summary: null } as never),
-    Layer.succeed(UltraBotCloud, null),
-  );
-
+  const { layer, settledThreads, pinned, watched, runIdByThread } = makeSettlementFixture();
   return Effect.gen(function* () {
     const bots = yield* makeBots;
     const sql = yield* SqlClient.SqlClient;
@@ -724,6 +835,8 @@ it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps p
         );
         yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
           VALUES(${threadId!},${PROJECT_ID},'t','codex','approval-required','plan','2026-06-02T00:00:00.000Z','2026-06-02T00:00:00.000Z','{}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+          VALUES(${runIdByThread.get(threadId!)!},${threadId!},1,'codex','completed','2026-06-02','{}')`;
         return threadId!;
       });
 
@@ -734,6 +847,10 @@ it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps p
     expect(settledThreads).toEqual([first]);
 
     const third = yield* fire(bot.id);
+    watched.add(third);
+    pinned.add(yield* fire(bot.id));
+    expect(settledThreads).toEqual([first]);
+    watched.delete(third);
     yield* fire(bot.id);
     expect(settledThreads).toEqual([first, third]);
     expect(settledThreads).not.toContain(otherThread);

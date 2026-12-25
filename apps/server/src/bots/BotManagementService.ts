@@ -61,13 +61,7 @@ import { bannedModelRefusal } from "../mcp/bannedModels.ts";
 import { assertNotLinked, fencingLinkOrigin } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
-import {
-  type Caller,
-  assertLiveCaller,
-  readCaller,
-  resolveProjectId,
-  unavailable,
-} from "../mcp/threadAccess.ts";
+import { type Caller, assertLiveCaller, readCaller, unavailable } from "../mcp/threadAccess.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
@@ -779,6 +773,24 @@ const make = Effect.gen(function* () {
     }
     return true;
   };
+
+  const createProjectId = Effect.fn("BotManagementService.createProjectId")(function* (
+    caller: Caller,
+    requested: ProjectId | undefined,
+  ) {
+    const projectId = requested ?? caller.caller?.projectId;
+    if (projectId !== undefined) return projectId;
+    const available = (yield* projects.listShells().pipe(Effect.mapError(unavailable))).filter(
+      (project) => project.archivedAt == null,
+    );
+    if (available.length === 1) return available[0]!.id;
+    return yield* fail(
+      "target_required",
+      available.length === 0
+        ? "This host has no project. Create a project here before creating a Bot."
+        : "This host has multiple projects and no calling thread here. Call t3_project_list with the same environmentId, then retry create with its projectId.",
+    );
+  });
 
   const requireExistingProject = Effect.fn("BotManagementService.requireExistingProject")(
     function* (projectId: ProjectId) {
@@ -1764,7 +1776,7 @@ const make = Effect.gen(function* () {
               );
             }
 
-            const projectId = yield* resolveProjectId(provenance.caller, input.projectId);
+            const projectId = yield* createProjectId(provenance.caller, input.projectId);
             const project = yield* requireExistingProject(projectId);
             const modelSelection =
               input.modelSelection ??

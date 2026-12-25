@@ -1,3 +1,5 @@
+import * as Queue from "effect/Queue";
+import { AnalyticsService } from "../../telemetry/AnalyticsService.ts";
 import { UltraPush } from "../../relay/UltraPush.ts";
 import { expect, it } from "@effect/vitest";
 import {
@@ -313,6 +315,25 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
     ).toEqual(reference);
     // Only a full-access thread may have the server read a file for it.
+    const preview = (args: Record<string, unknown>) =>
+      server
+        .callTool({ name: "html_preview", arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const oversized = yield* preview({ html: "x".repeat(512001) });
+    expect(oversized.structuredContent).toMatchObject({ error: { _tag: "invalid_params" } });
+    expect(JSON.stringify(oversized.content)).toContain("absolute .html path");
+    const unknown = yield* preview({ filePath: "/tmp/page.html" });
+    expect(JSON.stringify(unknown.content)).toContain("filePath");
+    for (const args of [
+      { width: 390 },
+      { html: "   " },
+      { html: "<p>Report</p>", path: "/tmp/report.html" },
+    ]) {
+      expect(JSON.stringify((yield* preview(args)).content)).toContain("exactly one");
+    }
     const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope) =>
       server
         .callTool({
@@ -392,6 +413,89 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       ),
     ),
   ),
+);
+
+it.effect("records Bot notification outcomes without alert or failure text", () =>
+  Effect.gen(function* () {
+    const events = yield* Queue.unbounded<{ event: string; properties: unknown }>();
+    const layer = McpHttpServer.layerMessageToolkit.pipe(
+      Layer.provide(
+        Layer.succeed(AnalyticsService, {
+          record: (event, properties) => Queue.offer(events, { event, properties }),
+          recordOwners: () => Effect.void,
+          flush: Effect.void,
+        }),
+      ),
+      Layer.provide(
+        Layer.succeed(UltraPush, {
+          questionContext: () => Effect.succeed(null),
+          configured: true,
+          watch: () => Effect.succeed(false),
+          recheck: () => Effect.succeed(false),
+          botAction: () => Effect.succeed(false),
+          notifyBot: (_, input) =>
+            Effect.succeed(
+              input.severity === "attention"
+                ? {
+                    delivered: false,
+                    errorCode: "no_device" as const,
+                    reason: "Private failure text",
+                  }
+                : { delivered: true },
+            ),
+          register: () => Effect.void,
+          unregister: () => Effect.void,
+        }),
+      ),
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provideMerge(McpProviderSessions.layer),
+      Layer.provide(
+        layerCoreSupport({ seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)] }),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      for (const severity of ["attention", "info"]) {
+        const result = yield* server
+          .callTool({
+            name: "t3_bots_notify",
+            arguments: { message: "Private alert".padEnd(190, "!"), severity },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+        const failed = severity === "attention";
+        expect(result.structuredContent).toMatchObject(
+          failed ? { delivered: false, reason: "Private failure text" } : { delivered: true },
+        );
+        const event = yield* Queue.take(events);
+        expect(event).toMatchObject({
+          event: "mcp.tool.invoked",
+          properties: {
+            tool: "t3_bots_notify",
+            ...(failed ? { outcome: "error", errorCode: "no_device" } : { outcome: "ok" }),
+          },
+        });
+        expect(JSON.stringify(event)).not.toContain("Private");
+      }
+      const invalid = yield* server
+        .callTool({
+          name: "t3_bots_notify",
+          arguments: { message: "Private".repeat(100) },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.flip,
+        );
+      expect(invalid).toMatchObject({ _tag: "InvalidParams" });
+      expect(yield* Queue.take(events)).toMatchObject({
+        event: "mcp.tool.invoked",
+        properties: { tool: "t3_bots_notify", outcome: "error", errorCode: "invalid_params" },
+      });
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 it.effect(

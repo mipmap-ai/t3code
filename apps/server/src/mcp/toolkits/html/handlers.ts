@@ -36,14 +36,17 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
   readonly path?: string | undefined;
 }) {
   const { limits } = yield* loadCaller();
+  const html = input.html?.trim() ? input.html : undefined;
+  const path = input.path?.trim() || undefined;
   const localImages = limits.runtimeMode === "full-access";
-  if (input.html !== undefined && input.path === undefined) {
-    return { html: input.html, localImages };
+  if (html !== undefined && path === undefined) {
+    return { html, localImages };
   }
-  if (input.path === undefined || input.html !== undefined) {
+  if (path === undefined || html !== undefined) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
-      message: "Pass exactly one of html or path.",
+      message:
+        "Pass exactly one of html or path. Use html for inline markup or path for an absolute .html file in full access.",
     });
   }
   if (!localImages) {
@@ -52,7 +55,7 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
       message: "Pass html instead of path: only full-access threads may pass a path.",
     });
   }
-  return { path: input.path, localImages };
+  return { path, localImages };
 });
 
 const handlers = {

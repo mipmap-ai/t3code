@@ -4166,6 +4166,35 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "full and windowed snapshots identify the latest Bot trigger without parsing titles",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:bot-snapshot");
+      yield* store.apply(
+        threadCreatedEvent("event:bot-snapshot", makeThread(threadId, yield* DateTime.now)),
+      );
+      assert.notProperty((yield* store.getThreadSnapshot(threadId)).projection.thread, "botId");
+      yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,task_id,requested_at,mode)
+      VALUES ('old','bot',${threadId},'old-run','private',NULL,'2026-12-19','continue'),
+             ('new','bot',${threadId},'run','private','task','2026-12-20','continue')`;
+      yield* sql`INSERT INTO ultra_bot_telemetry_events(event_id,schema_version,kind,occurred_at,recorded_at,bot_id,logical_bot_id,payload_json)
+      VALUES ('bot.run.requested:new',1,'bot.run.requested','2026-12-20','2026-12-20','bot','bot','{"triggerType":"webhook"}')`;
+      for (const snapshot of [
+        yield* store.getThreadSnapshot(threadId),
+        yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 1 }),
+      ]) {
+        assert.include(snapshot.projection.thread, {
+          botId: "bot",
+          triggerId: "task",
+          triggerType: "webhook",
+        });
+      }
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("SQL snapshot windows leave handoff bodies in SQLite without changing the wire", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
