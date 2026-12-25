@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { neverAutoEnvironments } from "@t3tools/client-runtime/never-auto";
 import { buildHomeProjectScopes } from "@t3tools/client-runtime/state/home-project-scopes";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -8,6 +9,7 @@ import {
   worktreeRepositoryChoices,
 } from "@t3tools/client-runtime/state/thread-repositories";
 import { AuthFilesystemReadScope, type EnvironmentId } from "@t3tools/contracts";
+import * as Equal from "effect/Equal";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useMemo } from "react";
 
@@ -19,7 +21,7 @@ import { defaultWorkspaceMode, type NewChatDraft, projectSettingsOf } from "../.
 import { preferencesAtom } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
-import { workspaceConnections } from "../../state/threadList.ts";
+import { environmentServerConfigsAtom, workspaceConnections } from "../../state/threadList.ts";
 import { environmentProjects, environmentThreadShells } from "../../state/threads.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
 
@@ -42,6 +44,14 @@ export const newChatTargetsAtom = Atom.make((get) =>
       : [],
   ),
 ).pipe(Atom.withLabel("nitro:new-chat-targets"));
+
+/** The machines Auto never picks, by their own setting or this device's own choice. */
+const autoExcludedEnvironmentsAtom = Atom.make((get) => [
+  ...neverAutoEnvironments(
+    get(environmentServerConfigsAtom),
+    get(preferencesAtom).newThreadAutoExcludedEnvironments,
+  ),
+]).pipe(Atom.withEquality(Equal.equals), Atom.withLabel("nitro:new-chat-auto-excluded"));
 
 /** The project a draft opens on: the one with the latest thread, else the first listed. */
 function useDefaultProject(
@@ -100,10 +110,7 @@ export function useNewChatContext(draft: NewChatDraft) {
   const m = useMessages();
   const useLastProject = useAtomValue(preferencesAtom, (p) => p.useLastProjectForNewThreads);
   const projectGroupingMode = useAtomValue(preferencesAtom, (p) => p.projectGroupingMode);
-  const autoExcludedEnvironments = useAtomValue(
-    preferencesAtom,
-    (p) => p.newThreadAutoExcludedEnvironments,
-  );
+  const autoExcludedEnvironments = useAtomValue(autoExcludedEnvironmentsAtom);
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const targets = useAtomValue(newChatTargetsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);

@@ -1,4 +1,5 @@
 {
+  "009ebac69530e544": "Verbinde dich mit dieser Umgebung, um „Nie automatisch“ zu ändern.",
   "295650e65c5773dc": "Neue Threads starten auf",
   "3e1a3a62ec89be47": "Nie automatisch",
   "57d8044d716d2202": "Zuletzt verwendet",
@@ -15,7 +16,9 @@
     "“ gibt."
   ],
   "a2f64d906fbbdbb7": [["environment"], " automatisch ausgleichen"],
+  "b460b7ab11af75a7": "Nie automatisch verhindert auf all deinen Geräten, dass Automatisch ausgleichen einen Rechner auswählt.",
   "cbb7ff4a503c6de0": "Automatisch ausgleichen startet neue Threads in gemeinsamen Projekten auf dem Rechner mit der meisten freien CPU und dem meisten freien Speicher, gemessen an seinem aktuellen Wert und seiner Auslastung in der letzten Stunde. Zuletzt verwendet startet sie auf dem Rechner, den du zuletzt gewählt hast. Die Einstellung eines Rechners gilt, wenn er deine letzte Wahl war.",
+  "d7e4ad7fa0701897": "Nie automatisch gilt nur auf diesem Gerät.",
   "db6a81ac6d091489": [["environment"], " zuletzt verwendet"],
   "eb4e9d6290a7faaf": [
     "Auto hat ",

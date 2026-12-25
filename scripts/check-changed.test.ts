@@ -4,15 +4,18 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect } from "vite-plus/test";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
   changedInputCategories,
   compactStepOutput,
+  comparisonBase,
   runSteps,
   type InputCategoryDigests,
   type Step,
@@ -152,6 +155,7 @@ function launcherFixture() {
   for (const file of [
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
+    "scripts/lib/check-base.ts",
     ".github/scripts/ci-changes.cjs",
   ]) {
     write(file, NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8"));
@@ -272,6 +276,71 @@ function launcherFixture() {
   };
 }
 
+// A clone of a remote with two commits on main and, when it has the branch, three more on ultra.
+function branchFixture(options: { readonly ultra: boolean }) {
+  const parent = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-check-base-")),
+  );
+  const run = (cwd: string, ...args: Array<string>) =>
+    NodeChildProcess.execFileSync("git", args, { cwd, stdio: "pipe", env }).toString().trim();
+  const remote = NodePath.join(parent, "remote");
+  const clone = NodePath.join(parent, "clone");
+  const commit = (cwd: string, ...messages: Array<string>) => {
+    for (const message of messages) {
+      run(cwd, "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", message);
+    }
+  };
+  run(parent, "init", "--quiet", "--initial-branch=main", remote);
+  commit(remote, "main 1", "main 2");
+  if (options.ultra) {
+    run(remote, "checkout", "--quiet", "-b", "ultra");
+    commit(remote, "ultra 1", "ultra 2", "ultra 3");
+    run(remote, "checkout", "--quiet", "main");
+  }
+  run(parent, "clone", "--quiet", remote, clone);
+  return {
+    clone,
+    branch(from: string) {
+      const start =
+        from === "unrelated history" ? ["--orphan", "work"] : ["--no-track", "-b", "work", from];
+      run(clone, "checkout", "--quiet", ...start);
+      commit(clone, "work 1");
+    },
+    sha: (rev: string) => run(clone, "rev-parse", rev),
+    [Symbol.dispose]() {
+      NodeFS.rmSync(parent, { recursive: true, force: true });
+    },
+  };
+}
+
+it.live.each([
+  { from: "origin/ultra", ultra: true, explicit: undefined, expected: "origin/ultra, 1 ahead" },
+  { from: "origin/main", ultra: true, explicit: undefined, expected: "origin/main, 1 ahead" },
+  { from: "origin/main", ultra: false, explicit: undefined, expected: "origin/main, 1 ahead" },
+  { from: "origin/ultra", ultra: true, explicit: "origin/main", expected: "origin/main, 4 ahead" },
+  {
+    from: "unrelated history",
+    ultra: false,
+    explicit: undefined,
+    expected: "check:changed: no merge base with origin/main. Run git fetch or pass a ref.",
+  },
+])(
+  "compares $from (remote has ultra: $ultra, asked for: $explicit) -> $expected",
+  ({ from, ultra, explicit, expected }) =>
+    Effect.gen(function* () {
+      using repo = branchFixture({ ultra });
+      repo.branch(from);
+      const actual = yield* comparisonBase(repo.clone, Option.fromUndefinedOr(explicit)).pipe(
+        Effect.map(({ ref, base, ahead }) => {
+          assert.strictEqual(base, repo.sha(ref));
+          return `${ref}, ${ahead} ahead`;
+        }),
+        Effect.catch((message) => Effect.succeed(message)),
+      );
+      assert.strictEqual(actual, expected);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it("invalidates cached checks for same-size tracked binary edits", () => {
   using project = launcherFixture();
   const run = () => {
@@ -309,6 +378,67 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: exec");
   expect(result.stdout).toContain("fixture stderr: exec");
+});
+
+it("checks a changed package with every package that depends on it, and nothing unrelated", () => {
+  using project = launcherFixture();
+  const repo = NodePath.join(import.meta.dirname, "..");
+  // The real workspace's manifests, in place of the fixture's packages.
+  NodeFS.rmSync(NodePath.join(project.root, "packages"), { recursive: true });
+  const workspace = NodeFS.readFileSync(NodePath.join(repo, "pnpm-workspace.yaml"), "utf8");
+  project.write("pnpm-workspace.yaml", workspace);
+  const patterns = /^packages:\n((?: +- .+\n)+)/m.exec(workspace)![1]!.match(/[^\s-]\S*/g)!;
+  const manifests = NodeFS.globSync(
+    patterns.map((pattern) => `${pattern}/package.json`),
+    { cwd: repo },
+  ).map((file) => {
+    const text = NodeFS.readFileSync(NodePath.join(repo, file), "utf8");
+    project.write(file, text);
+    const { name, dependencies, devDependencies, peerDependencies } = JSON.parse(text);
+    return {
+      name: String(name),
+      dir: NodePath.dirname(file).replaceAll("\\", "/"),
+      deps: Object.keys({ ...dependencies, ...devDependencies, ...peerDependencies }),
+    };
+  });
+  // Computed here, not with ci-changes.cjs: a package reaches the target if any dependency does.
+  const dependsOn = (name: string, target: string, seen = new Set<string>()): boolean => {
+    if (name === target) return true;
+    if (seen.has(name)) return false;
+    seen.add(name);
+    const deps = manifests.find((manifest) => manifest.name === name)?.deps ?? [];
+    return deps.some((dep) => dependsOn(dep, target, seen));
+  };
+  const dependents = (target: string) =>
+    manifests.filter(({ name }) => dependsOn(name, target)).map(({ dir }) => dir);
+  const git = (...args: Array<string>) =>
+    NodeChildProcess.execFileSync("git", args, { cwd: project.root, stdio: "pipe", env });
+  git("add", "--all");
+  git("commit", "--quiet", "--no-gpg-sign", "-m", "workspace");
+
+  const checked = (file: string) => {
+    for (const record of NodeFS.readdirSync(NodePath.join(project.root, "records"))) {
+      NodeFS.rmSync(NodePath.join(project.root, "records", record));
+    }
+    project.write(file, "export const value = 1;\n");
+    const result = project.run();
+    NodeFS.rmSync(NodePath.join(project.root, file));
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const args = project.calls().find((call) => call.args.includes("effect-tsgo"))!.args;
+    return args.slice(args.indexOf("--no-error-on-unmatched-pattern") + 1);
+  };
+
+  const contracts = checked("packages/contracts/src/example.ts");
+  const expected = dependents("@t3tools/contracts");
+  expect(expected).toEqual(
+    expect.arrayContaining(["packages/contracts", "packages/shared", "apps/server", "apps/web"]),
+  );
+  expect(contracts.toSorted()).toEqual(expected.toSorted());
+  expect(contracts).not.toContain("packages/audio-cpp");
+
+  // It depends on contracts and shared, and nothing depends on it.
+  expect(dependents("t3code-relay")).toEqual(["infra/relay"]);
+  expect(checked("infra/relay/src/example.ts")).toEqual(["infra/relay"]);
 });
 
 it.each(["exec"])("reports a failing %s step with its output", (step) => {

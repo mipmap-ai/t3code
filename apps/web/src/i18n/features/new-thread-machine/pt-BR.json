@@ -1,4 +1,5 @@
 {
+  "009ebac69530e544": "Conecte-se a este ambiente para alterar “Nunca automático”.",
   "295650e65c5773dc": "Novas conversas começam em",
   "3e1a3a62ec89be47": "Nunca automático",
   "57d8044d716d2202": "Última usada",
@@ -15,7 +16,9 @@
     "\" existir nessa máquina."
   ],
   "a2f64d906fbbdbb7": [["environment"], ": equilíbrio automático"],
+  "b460b7ab11af75a7": "Nunca automático impede que Equilíbrio automático escolha uma máquina, em todos os seus dispositivos.",
   "cbb7ff4a503c6de0": "Equilíbrio automático inicia novas conversas em projetos compartilhados na máquina com mais CPU e memória livres, com base na leitura atual e na carga da última hora. Última usada as inicia na máquina que você escolheu por último. A opção de cada máquina vale quando ela foi sua última escolha.",
+  "d7e4ad7fa0701897": "Nunca automático vale apenas neste dispositivo.",
   "db6a81ac6d091489": [["environment"], ": última usada"],
   "eb4e9d6290a7faaf": [
     "O modo automático escolheu ",

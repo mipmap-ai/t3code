@@ -55,6 +55,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
@@ -960,9 +961,10 @@ const makeLaptop = (
         },
       ),
     );
+    const layerSettings = ServerSettings.layerTest();
     const layerThreads = ThreadManagement.layer.pipe(
       Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-      Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest())),
+      Layer.provideMerge(Layer.merge(layerOrchestrator, layerSettings)),
     );
     const laptopProject: Project = {
       id: ProjectId.make("project:laptop"),
@@ -1030,6 +1032,7 @@ const makeLaptop = (
       ),
       Layer.provide(ProviderRegistryMock.layer([sharedCodex])),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters([adapter])),
+      Layer.provide(layerSettings),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
       Layer.provide(FetchHttpClient.layer),
       Layer.provide(Layer.succeedContext(linking)),
@@ -1049,6 +1052,8 @@ const makeLaptop = (
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
+      forwarding: Context.get(here, PeerForwarding.PeerForwarding),
+      settings: Context.get(here, ServerSettings.ServerSettingsService),
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sink: Context.get(here, EventSink.EventSinkV2),
@@ -1616,6 +1621,46 @@ it.effect("an auto task goes to the machine with room once, however often it is 
         }),
       );
       expect(next.target).toEqual({});
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("auto keeps off a machine set to Never auto, on either side", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      const placed = a.remote
+        .place(
+          parentScope,
+          { task: "Anywhere.", target: { environmentId: AUTO_ENVIRONMENT } },
+          Effect.succeed({
+            providerInstanceId: instanceId,
+            model: modelSelection.model,
+            runtimeMode: "full-access",
+          }),
+        )
+        .pipe(Effect.map(({ target }) => target?.environmentId ?? laptop.environmentId));
+      const setBox = (neverAuto: boolean) =>
+        a.forwarding.call(
+          parentScope,
+          EnvironmentToolkit.tools.t3_environment_preferences_update,
+          box.environmentId,
+          { neverAuto },
+        );
+
+      // The box has room, but its own setting keeps work off it.
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0, memory: "none" });
+      expect((yield* setBox(true)).neverAuto).toBe(true);
+      expect(yield* placed).toBe(laptop.environmentId);
+      yield* setBox(false);
+      expect(yield* placed).toBe(box.environmentId);
+
+      // The laptop has more room, but gives its work away unless the box is stalling.
+      yield* a.settings.updateSettings({ neverAuto: true });
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "elevated" });
+      expect(yield* placed).toBe(box.environmentId);
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
+      expect(yield* placed).toBe(laptop.environmentId);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
