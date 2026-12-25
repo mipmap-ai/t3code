@@ -349,7 +349,10 @@ const handlers = {
             deviceId: target.id,
             platform: target.platform,
           },
-          { workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId) },
+          {
+            workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId),
+            openedByAgent: true,
+          },
         )
         .pipe(
           Effect.mapError((error) =>

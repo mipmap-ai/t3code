@@ -4,6 +4,7 @@ import {
   DeviceOperationError,
   LOCAL_DEVICE_HOST_ID,
   ThreadId,
+  type DeviceError,
   type DeviceSummary,
   type ServerSettings as Settings,
   type SshDeviceHostConfig,
@@ -25,6 +26,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -38,6 +40,7 @@ import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { NodeRuntimeUnavailableError } from "@t3tools/shared/nodeRuntime";
 
 import * as DeviceService from "./DeviceService.ts";
+import type { DeviceHolderThread } from "./leftoverDevices.ts";
 import { agentDeviceSession, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -2221,6 +2224,94 @@ describe("Android boot and stream readiness", () => {
         deviceId: avd.id,
         reason: "launch_failed",
       });
+    }),
+  );
+});
+
+describe("devices agents left running", () => {
+  type Service = DeviceService.DeviceService["Service"];
+  const target = { deviceId: DeviceId.make("Pixel_API_35"), platform: "android" } as const;
+  const threadId = ThreadId.make("agent-thread");
+  const settled: DeviceHolderThread = {
+    settledOverride: "settled",
+    archivedAt: null,
+    deletedAt: null,
+    activeRunId: null,
+    pendingBackgroundTasks: [],
+  };
+  const open = (service: Service, openedByAgent = true) =>
+    service.open({ threadId, ...target }, { openedByAgent });
+  const markAfter = (service: Service, wait: Duration.Input, thread = settled) =>
+    TestClock.adjust(wait).pipe(
+      Effect.andThen(service.sweepLeftoverDevices(() => Effect.succeed(thread))),
+      Effect.andThen(service.state),
+      Effect.map((state) => state.devices.find((device) => device.booted)?.leftRunningSince),
+    );
+
+  it.effect.each([
+    {
+      use: "a screenshot",
+      run: (service: Service, id: DeviceId) =>
+        service.screenshot({ deviceId: id }).pipe(Effect.asVoid),
+    },
+    {
+      use: "a viewer",
+      run: (service: Service, deviceId: DeviceId) =>
+        Effect.scoped(service.useDevice({ hostId: LOCAL_DEVICE_HOST_ID, deviceId })),
+    },
+  ])("marks one 30 minutes after its thread settles until $use", ({ run }) =>
+    Effect.gen(function* () {
+      const { service } = yield* fixture();
+      yield* service.configure({ enabled: true });
+      const { deviceId } = yield* open(service);
+
+      expect(yield* markAfter(service, "40 minutes", { ...settled, settledOverride: null })).toBe(
+        undefined,
+      );
+      expect(yield* markAfter(service, "29 minutes")).toBe(undefined);
+      // Closing the claim leaves the device running.
+      yield* service.close({ threadId, deviceId });
+      expect(yield* markAfter(service, "1 minute")).toBe("1970-01-01T00:40:00.000Z");
+
+      yield* run(service, deviceId);
+      expect(yield* markAfter(service, "29 minutes")).toBe(undefined);
+      expect(yield* markAfter(service, "1 minute")).toBe("1970-01-01T01:10:00.000Z");
+    }),
+  );
+
+  it.effect.each<{
+    readonly reason: string;
+    readonly thread?: DeviceHolderThread;
+    readonly kind?: "ssh";
+    readonly before?: (service: Service) => Effect.Effect<unknown, DeviceError>;
+    readonly after?: (
+      service: Service,
+      deviceId: DeviceId,
+    ) => Effect.Effect<unknown, DeviceError, Scope.Scope>;
+  }>([
+    { reason: "on another machine", kind: "ssh" },
+    { reason: "a person already had running", before: (service) => open(service, false) },
+    { reason: "a person opened afterwards", after: (service) => open(service, false) },
+    {
+      reason: "someone is viewing",
+      after: (service, deviceId) => service.useDevice({ hostId: LOCAL_DEVICE_HOST_ID, deviceId }),
+    },
+    {
+      reason: "a settled thread's background task may use",
+      thread: {
+        ...settled,
+        pendingBackgroundTasks: [{ taskId: "watch", kind: "command" }],
+      },
+    },
+  ])("never marks a device $reason", ({ before, after, thread, kind }) =>
+    Effect.gen(function* () {
+      const { service, connection } = yield* fixture();
+      if (kind) connection.kind = kind;
+      yield* service.configure({ enabled: true });
+      yield* before?.(service) ?? Effect.void;
+      const { deviceId } = yield* open(service);
+      yield* after?.(service, deviceId) ?? Effect.void;
+      expect(yield* markAfter(service, "31 minutes", thread)).toBe(undefined);
     }),
   );
 });
