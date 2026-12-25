@@ -1,16 +1,13 @@
 import {
   type CommandId,
-  EnvironmentId,
-  GitRefName,
+  type EnvironmentId,
   managedRuntimeModeDenial,
-  ModelSelection,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestratorMcpFailure,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  ProjectId,
-  ProviderInteractionMode,
+  type ProviderInteractionMode,
   type RunId,
-  RuntimeMode,
+  type RuntimeMode,
   type ScheduledTask,
   ScheduledTaskError,
   type ScheduledTaskId,
@@ -69,37 +66,11 @@ export const RemoteFollowRetrySchedule = Context.Reference<Schedule.Schedule<unk
   },
 );
 
-const StoredWorktreeStrategy = Schema.Struct({
-  type: Schema.Literal("worktree"),
-  baseRef: GitRefName,
-  startFromOrigin: Schema.Literal(true),
-  branch: Schema.optional(GitRefName),
-});
-
-const StoredLaunchOverrides = Schema.Struct({
-  modelSelection: Schema.optional(ModelSelection),
-  runtimeMode: Schema.optional(RuntimeMode),
-  interactionMode: Schema.optional(ProviderInteractionMode),
-  projectId: Schema.optional(ProjectId),
-  workspaceStrategy: Schema.optional(StoredWorktreeStrategy),
-});
-
-const StoredPlacement = Schema.Union([
-  Schema.Literal("here"),
-  Schema.Struct({
-    environmentId: EnvironmentId,
-    label: Schema.String,
-    launch: StoredLaunchOverrides,
-  }),
-]);
-
-const StoredPlacementJson = Schema.fromJsonString(StoredPlacement);
-const decodeStoredPlacement = Schema.decodeUnknownEffect(StoredPlacementJson);
-const encodeStoredPlacement = Schema.encodeUnknownEffect(StoredPlacementJson);
+const { decodeStoredPlacement, encodeStoredPlacement } = AutoLaunch;
 
 type ScheduledTaskStaysHereReason = NonNullable<ReturnType<typeof scheduledTaskStaysHere>>;
 
-function runsOnRefusalMessage(reason: ScheduledTaskStaysHereReason): string {
+export function runsOnRefusalMessage(reason: ScheduledTaskStaysHereReason): string {
   switch (reason) {
     case "bot":
       return "Bot triggers choose where they run through the Bot's cloud mode, not runsOn.";
@@ -150,15 +121,31 @@ export function resolveScheduledTaskRunsOn(input: {
   return { _tag: "ok", runsOn: staysHere === undefined ? (input.stored ?? "here") : "here" };
 }
 
+const isLaunchUnconfirmedError = Schema.is(AutoLaunch.LaunchUnconfirmedError);
+const isScheduledTaskError = Schema.is(ScheduledTaskError);
+
+/**
+ * True when a scheduled run failed after a peer machine was already asked to start it without
+ * confirming, so webhook callers must keep the deduplication claim instead of replaying locally.
+ */
+export const isUnconfirmedRemoteLaunch = (cause: Cause.Cause<unknown>): boolean =>
+  cause.reasons.some((reason) => {
+    if (!Cause.isFailReason(reason)) return false;
+    const error = reason.error;
+    if (isLaunchUnconfirmedError(error)) return true;
+    return isScheduledTaskError(error) && isLaunchUnconfirmedError(error.cause);
+  });
+
 /**
  * Checks whether an interrupted `running` task already durably recorded a remote machine before a
- * crash, so startup recovery never starts a second run under a fresh fireKey.
+ * crash, so startup recovery never starts a second run under a fresh fireKey. Returns `false` when
+ * the lookup itself fails so recovery suppresses automatic retry instead of duplicating work.
  */
 export const findInterruptedRemoteRun = Effect.fn(
   "UltraScheduledTaskPlacement.findInterruptedRemoteRun",
 )(function* (taskId: ScheduledTaskId, startedAtIso: string) {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<{
+  return yield* sql<{
     readonly fire_key: string;
     readonly label: string;
     readonly thread_id: ThreadId | null;
@@ -172,9 +159,9 @@ export const findInterruptedRemoteRun = Effect.fn(
     LIMIT 1
   `.pipe(
     NodeSqliteClient.readOnly,
-    Effect.orElseSucceed(() => []),
+    Effect.map((rows) => rows[0]),
+    Effect.orElseSucceed(() => false as const),
   );
-  return rows[0];
 });
 
 export interface RemoteLaunchResult {
@@ -209,6 +196,15 @@ export class UltraScheduledTaskPlacement extends Context.Service<
       readonly startedAtIso: string;
       readonly prompt: string;
     }) => Effect.Effect<RemoteLaunchResult | undefined, ScheduledTaskError>;
+    /**
+     * Fails with an unconfirmed-launch error if `fireKey` already recorded a remote machine before
+     * the task was edited to a bound thread, preventing a duplicate local send on webhook replay.
+     */
+    readonly rejectRecordedRemoteReplay: (input: {
+      readonly taskId: ScheduledTaskId;
+      readonly fireKey: string;
+      readonly startedAtIso: string;
+    }) => Effect.Effect<void, ScheduledTaskError>;
     /** Persists a confirmed remote launch atomically inside `runTask`'s completion transaction. */
     readonly recordConfirmedInTx: (input: {
       readonly taskId: ScheduledTaskId;
@@ -341,23 +337,113 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const readStoredPlacement = Effect.fn("UltraScheduledTaskPlacement.readStoredPlacement")(
+    function* (taskId: ScheduledTaskId, fireKey: string) {
+      const rows = yield* sql<{ readonly placement_json: string }>`
+        SELECT placement_json FROM ultra_scheduled_task_placements WHERE fire_key = ${fireKey}
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.mapError((cause) =>
+          taskError(taskId, "Could not read scheduled task placement.", cause),
+        ),
+      );
+      const row = rows[0];
+      if (row === undefined) return undefined;
+      return yield* decodeStoredPlacement(row.placement_json).pipe(
+        Effect.mapError((cause) =>
+          taskError(taskId, "Could not decode scheduled task placement.", cause),
+        ),
+      );
+    },
+  );
+
+  const trimPlacementsInTx = (taskId: ScheduledTaskId, keepFireKey: string) =>
+    sql`
+      DELETE FROM ultra_scheduled_task_placements
+      WHERE task_id = ${taskId}
+        AND fire_key <> ${keepFireKey}
+        AND NOT EXISTS (
+          SELECT 1 FROM scheduled_task_webhook_pending pending
+          WHERE pending.task_id = ultra_scheduled_task_placements.task_id
+            AND pending.state IN ('pending', 'running')
+            AND (${taskId} || ':webhook:' || pending.delivery_id) = ultra_scheduled_task_placements.fire_key
+        )
+        AND rowid NOT IN (
+          SELECT rowid FROM ultra_scheduled_task_placements
+          WHERE task_id = ${taskId}
+          ORDER BY rowid DESC
+          LIMIT ${PLACEMENT_HISTORY_LIMIT}
+        )
+    `.pipe(Effect.asVoid);
+
+  const failRecordedRemoteEditConflict = (
+    taskId: ScheduledTaskId,
+    fireKey: string,
+    startedAtIso: string,
+    placed: Exclude<AutoLaunch.Placement, "here">,
+  ) =>
+    upsertLastRemoteUnconfirmed({
+      taskId,
+      startedAtIso,
+      fireKey,
+      environmentId: placed.environmentId,
+      label: placed.label,
+    }).pipe(
+      Effect.andThen(
+        Effect.fail(
+          taskError(
+            taskId,
+            `"${placed.label}" may have already started this run before the schedule changed. Resolve it there before running again.`,
+            new AutoLaunch.LaunchUnconfirmedError({
+              environmentId: placed.environmentId,
+              label: placed.label,
+              cause: new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "The schedule changed after remote dispatch.",
+              }),
+            }),
+          ),
+        ),
+      ),
+    );
+
+  const rejectRecordedRemoteReplay: UltraScheduledTaskPlacement["Service"]["rejectRecordedRemoteReplay"] =
+    Effect.fn("UltraScheduledTaskPlacement.rejectRecordedRemoteReplay")(function* ({
+      taskId,
+      fireKey,
+      startedAtIso,
+    }) {
+      const existing = yield* readStoredPlacement(taskId, fireKey);
+      if (existing !== undefined && existing !== "here") {
+        return yield* failRecordedRemoteEditConflict(taskId, fireKey, startedAtIso, existing);
+      }
+    });
+
   const launch: UltraScheduledTaskPlacement["Service"]["launch"] = Effect.fn(
     "UltraScheduledTaskPlacement.launch",
   )(function* ({ task, workspaceStrategy, fireKey, commandId, startedAtIso, prompt }) {
-    if (task.runsOn !== "auto") return undefined;
-    if (scheduledTaskStaysHere({ ...task, workspaceStrategy }) !== undefined) return undefined;
-    if (workspaceStrategy.type !== "worktree") return undefined;
-    if (managedRuntimeModeDenial(managedPolicy.summary, task.runtimeMode) !== undefined) {
-      return undefined;
-    }
-    if (managedPolicy.document?.limits?.linkedEnvironments === false) return undefined;
+    const existing = yield* readStoredPlacement(task.id, fireKey);
+    if (existing === "here") return undefined;
+
     const message =
       prompt.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS
         ? prompt
         : prompt.trim().length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS
           ? prompt.trim()
           : undefined;
-    if (message === undefined) return undefined;
+    const eligible =
+      task.runsOn === "auto" &&
+      scheduledTaskStaysHere({ ...task, workspaceStrategy }) === undefined &&
+      workspaceStrategy.type === "worktree" &&
+      managedRuntimeModeDenial(managedPolicy.summary, task.runtimeMode) === undefined &&
+      managedPolicy.document?.limits?.linkedEnvironments !== false &&
+      message !== undefined;
+    if (!eligible) {
+      if (existing !== undefined) {
+        return yield* failRecordedRemoteEditConflict(task.id, fireKey, startedAtIso, existing);
+      }
+      return undefined;
+    }
 
     const hereId = yield* environment.getEnvironmentId;
     const scope = scheduleScope(
@@ -393,33 +479,17 @@ const make = Effect.gen(function* () {
 
     const record = {
       read: Effect.gen(function* () {
-        const rows = yield* sql<{ readonly placement_json: string }>`
-          SELECT placement_json FROM ultra_scheduled_task_placements WHERE fire_key = ${fireKey}
-        `.pipe(
-          NodeSqliteClient.readOnly,
-          Effect.mapError((cause) =>
-            taskError(task.id, "Could not read scheduled task placement.", cause),
-          ),
-        );
-        const row = rows[0];
-        if (row === undefined) return undefined;
-        const decoded = yield* decodeStoredPlacement(row.placement_json).pipe(
-          Effect.mapError((cause) =>
-            taskError(task.id, "Could not decode scheduled task placement.", cause),
-          ),
-        );
+        if (existing === undefined) return undefined;
         // Replaying a prior fireKey after a crash updates last_remote for this attempt before
         // sending, so even an unconfirmed retry still names the chosen machine.
-        if (decoded !== "here") {
-          yield* upsertLastRemoteUnconfirmed({
-            taskId: task.id,
-            startedAtIso,
-            fireKey,
-            environmentId: decoded.environmentId,
-            label: decoded.label,
-          });
-        }
-        return decoded;
+        yield* upsertLastRemoteUnconfirmed({
+          taskId: task.id,
+          startedAtIso,
+          fireKey,
+          environmentId: existing.environmentId,
+          label: existing.label,
+        });
+        return existing;
       }),
       write: Effect.fn("UltraScheduledTaskPlacement.writePlacement")(function* (
         placed: AutoLaunch.Placement,
@@ -448,6 +518,7 @@ const make = Effect.gen(function* () {
                   DELETE FROM ultra_scheduled_task_last_remote
                   WHERE task_id = ${task.id} AND fire_key = ${fireKey}
                 `;
+                yield* trimPlacementsInTx(task.id, fireKey);
               } else {
                 yield* sql`
                   INSERT INTO ultra_scheduled_task_placements
@@ -507,17 +578,7 @@ const make = Effect.gen(function* () {
             SET thread_id = ${placed.launched.threadId}
             WHERE fire_key = ${fireKey}
           `;
-          yield* sql`
-            DELETE FROM ultra_scheduled_task_placements
-            WHERE task_id = ${task.id}
-              AND fire_key <> ${fireKey}
-              AND rowid NOT IN (
-                SELECT rowid FROM ultra_scheduled_task_placements
-                WHERE task_id = ${task.id}
-                ORDER BY rowid DESC
-                LIMIT ${PLACEMENT_HISTORY_LIMIT}
-              )
-          `;
+          yield* trimPlacementsInTx(task.id, fireKey);
         }),
       )
       .pipe(Effect.ignore);
@@ -794,6 +855,7 @@ const make = Effect.gen(function* () {
 
   return UltraScheduledTaskPlacement.of({
     launch,
+    rejectRecordedRemoteReplay,
     recordConfirmedInTx,
     watchOutcome,
     resumeWatches,

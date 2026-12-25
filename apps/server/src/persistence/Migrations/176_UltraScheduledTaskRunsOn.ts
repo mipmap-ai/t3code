@@ -12,6 +12,14 @@ export default Effect.gen(function* () {
   yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN runs_on TEXT NOT NULL DEFAULT 'here'`;
 
   yield* sql`
+    CREATE TABLE ultra_auto_launch_placements (
+      request_key TEXT PRIMARY KEY,
+      placement_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `;
+
+  yield* sql`
     CREATE TABLE ultra_scheduled_task_placements (
       fire_key TEXT PRIMARY KEY,
       task_id TEXT NOT NULL,

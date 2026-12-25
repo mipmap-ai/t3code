@@ -1803,6 +1803,7 @@ it.effect("auto only moves a task to an account that is paid for the same way", 
       expect(yield* placed(plan, unknown)).toBe(laptop.environmentId);
       expect(yield* placed(unknown, apiKey)).toBe(laptop.environmentId);
       expect(yield* placed(apiKey, plan)).toBe(laptop.environmentId);
+      expect(yield* placed(apiKey, unknown)).toBe(laptop.environmentId);
       expect(yield* placed(apiKey, apiKey)).toBe(box.environmentId);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -1859,6 +1860,7 @@ it.effect("an auto launch goes to the machine with room once, however often it i
         type: "worktree",
         baseRef: "origin/main",
         startFromOrigin: true,
+        repositories: [],
       });
 
       // The box fills up, which moves only new work.
@@ -1902,6 +1904,44 @@ it.effect("an auto launch whose answer is lost never starts a second thread", ()
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
   }),
+);
+
+it.effect("an auto launch remembers its machine across a server restart", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+
+      const first = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const before = yield* makeLaptop(database, offers, linking);
+          yield* seedParent(before);
+          yield* linkTo(before.links, b, "full-access");
+          yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0.1, memory: "none" });
+          return yield* launchAuto(before, "survive-restart");
+        }),
+      );
+      expect(first.environment).toEqual({ environmentId: box.environmentId, label: "Box" });
+
+      // After restart, even if Box is now overloaded, the same clientRequestId replays on Box.
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 1, memory: "severe" });
+      const afterRestart = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const restarted = yield* makeLaptop(database, offers, linking);
+          const replayed = yield* launchAuto(restarted, "survive-restart");
+          expect(yield* Ref.get(restarted.launchedHere)).toEqual([]);
+          return replayed;
+        }),
+      );
+      expect(afterRestart.threadId).toBe(first.threadId);
+      expect(afterRestart.environment).toEqual({ environmentId: box.environmentId, label: "Box" });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("an auto launch that no other machine can do right starts here", () =>

@@ -1522,6 +1522,7 @@ export const layer = Layer.effect(
         readonly task: ScheduledTask;
         readonly threadId: ThreadId | null;
         readonly dispatchFailed: boolean;
+        readonly unconfirmedRemote?: boolean;
         readonly skippedReason?: string;
       }
       const run = Effect.gen(function* () {
@@ -1863,7 +1864,8 @@ export const layer = Layer.effect(
             ? yield* Effect.exit(
                 resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
                   Effect.flatMap((workspaceStrategy) =>
-                    Option.isSome(remotePlacement) && active.runsOn === "auto"
+                    Option.isSome(remotePlacement) &&
+                    (active.runsOn === "auto" || webhook !== undefined)
                       ? remotePlacement.value
                           .launch({
                             task: active,
@@ -1891,9 +1893,19 @@ export const layer = Layer.effect(
                 ),
               )
             : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
+                (Option.isSome(remotePlacement) && webhook !== undefined
+                  ? remotePlacement.value.rejectRecordedRemoteReplay({
+                      taskId: active.id,
+                      fireKey,
+                      startedAtIso,
+                    })
+                  : Effect.void
+                ).pipe(
+                  Effect.andThen(
+                    // The stored selection only seeds fresh threads. A bound run
+                    // follows the thread's current provider, so it passes none.
+                    sendBound(boundThreadId, active.projectId, 2),
+                  ),
                   Effect.map((sent) => ({
                     threadId: boundThreadId,
                     queued: sent.delivery === "queued",
@@ -1903,7 +1915,12 @@ export const layer = Layer.effect(
               );
 
         const runSucceeded = result._tag === "Success";
-        if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
+        const unconfirmedRemote =
+          result._tag === "Failure" &&
+          UltraScheduledTaskPlacement.isUnconfirmedRemoteLaunch(result.cause);
+        if (webhook !== undefined && (runSucceeded || unconfirmedRemote)) {
+          yield* Ref.set(webhook.dispatched, true);
+        }
         const completedAt = yield* localNow;
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
@@ -2044,7 +2061,7 @@ export const layer = Layer.effect(
           yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);
         }
         // The stored row can belong to a replacement, so report this dispatch separately.
-        return { task: recorded, threadId, dispatchFailed: !runSucceeded };
+        return { task: recorded, threadId, dispatchFailed: !runSucceeded, unconfirmedRemote };
       }).pipe(
         Effect.onError((cause) =>
           releaseStuckRun(
@@ -2070,7 +2087,12 @@ export const layer = Layer.effect(
             ? run
             : trigger !== "scheduled"
               ? Effect.fail(taskError("Schedule task is already running.", { taskId: task.id }))
-              : Effect.succeed({ task, threadId: null, dispatchFailed: false }),
+              : Effect.succeed({
+                  task,
+                  threadId: null,
+                  dispatchFailed: false,
+                  unconfirmedRemote: false,
+                }),
         (reserved) =>
           reserved
             ? Ref.update(activeRuns, (active) => {
@@ -2279,9 +2301,10 @@ export const layer = Layer.effect(
               // A dispatched scheduled run keeps the cadence of its slot, as when it finishes.
               const keepCadence =
                 (accepted !== false && accepted.some((id) => id.endsWith(":scheduled"))) ||
-                (interruptedRemote?.fire_key.endsWith(":scheduled") ?? false);
+                (interruptedRemote !== false &&
+                  (interruptedRemote?.fire_key.endsWith(":scheduled") ?? false));
               const interruptedError =
-                interruptedRemote === undefined
+                interruptedRemote === undefined || interruptedRemote === false
                   ? "Run was interrupted by a server restart."
                   : `Run was interrupted by a server restart; "${interruptedRemote.label}" may have started the thread.`;
               yield* sql`
@@ -2927,11 +2950,19 @@ export const layer = Layer.effect(
         cloudRun?.fence,
       ).pipe(
         (run) => (cloudRun === undefined ? run : cloudRun.observe(run)),
-        Effect.flatMap(({ dispatchFailed }) =>
+        Effect.flatMap(({ dispatchFailed, unconfirmedRemote }) =>
           dispatchFailed
             ? runOutcome("failed").pipe(
-                Effect.andThen(markDeliveryFailed(deliveryId, "The run failed to start.")),
-                Effect.andThen(releaseFailedDelivery(deliveryId)),
+                Effect.andThen(
+                  markDeliveryFailed(
+                    deliveryId,
+                    unconfirmedRemote
+                      ? "The remote machine may have started the run."
+                      : "The run failed to start.",
+                  ),
+                ),
+                // Keep the replay claim when the peer may have started the run without confirming.
+                Effect.andThen(unconfirmedRemote ? Effect.void : releaseFailedDelivery(deliveryId)),
               )
             : runOutcome("started"),
         ),
