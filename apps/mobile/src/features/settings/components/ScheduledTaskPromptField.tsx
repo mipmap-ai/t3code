@@ -15,7 +15,7 @@ import { resolveVoiceComposerPresentation } from "../../voice-input/voiceInputPr
 const FIRST_LINE_HEIGHT = 24;
 
 export function ScheduledTaskPromptField(props: {
-  readonly label: string | undefined;
+  readonly label?: string | undefined;
   readonly value: string;
   readonly onChange: (value: string) => void;
   readonly selection: ComposerEditorSelection;
