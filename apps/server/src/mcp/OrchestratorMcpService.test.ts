@@ -3145,7 +3145,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
-  it.effect("refuses new work on a banned model, but still replays accepted work", () =>
+  it.effect("refuses new work on a banned model, but not replays or messages to its threads", () =>
     Effect.gen(function* () {
       const driver = ProviderDriverKind.make("codex");
       const cwd = yield* checkpointWorkspace("mcp-banned-model");
@@ -3193,13 +3193,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         });
         const create = (clientRequestId: string) =>
           service.createThreads(scope, { threads: [{ title: "Worker" }], clientRequestId });
-        const send = (threadId: ThreadId, clientRequestId: string) =>
-          service.sendToThread(scope, { threadId, message: "Continue.", clientRequestId });
         const schedule = { type: "interval", everyMs: 3_600_000 } as const;
 
-        const created = yield* create("before-ban");
-        const worker = created.threads[0]!.threadId;
-        const sent = yield* send(worker, "before-ban");
+        const worker = (yield* create("before-ban")).threads[0]!.threadId;
         const paused = yield* service.scheduleTask(scope, {
           prompt: "Check.",
           schedule,
@@ -3211,7 +3207,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         const attempts = {
           create: create("after-ban"),
           delegate: service.delegateTask(scope, { task: "Check.", mode: "async" }),
-          send: send(worker, "after-ban"),
           schedule: service.scheduleTask(scope, { prompt: "Check.", schedule }),
           enable: service.updateScheduledTask(scope, {
             scheduledTaskId: paused.scheduledTaskId,
@@ -3225,7 +3220,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.include(outcome, "The user banned gpt-5.4", name);
         }
         assert.equal((yield* create("before-ban")).threads[0]?.threadId, worker);
-        assert.equal((yield* send(worker, "before-ban")).runId, sent.runId);
+        // A person may have chosen the model of a thread that exists, so replies still reach it.
+        yield* service.sendToThread(scope, { threadId: worker, message: "Continue." });
         // Pausing and renaming start nothing.
         yield* service.updateScheduledTask(scope, {
           scheduledTaskId: paused.scheduledTaskId,

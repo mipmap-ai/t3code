@@ -246,6 +246,9 @@ describe("model quota", () => {
   const hub = (
     accounts: ReadonlyArray<NonNullable<ServerProvider["usageLimits"]>>,
     overrides = {},
+    account: Partial<UsageLimitSourceSnapshots[number]["accounts"][number]> = {
+      models: ["claude-opus-5-5"],
+    },
   ): UsageLimitSourceSnapshots => [
     {
       id: UsageLimitSourceId.make("hub"),
@@ -257,6 +260,7 @@ describe("model quota", () => {
         id: `account-${index}`,
         driver: ProviderDriverKind.make("claudeAgent"),
         usageLimits,
+        ...account,
       })),
       ...overrides,
     },
@@ -330,6 +334,14 @@ describe("model quota", () => {
       window.resetsAt,
     ],
     ["a hub account that could not be read", behindHub, hub([full, failed]), null, null],
+    ["a model no hub account is known to serve", behindHub, hub([full], {}, {}), null, null],
+    [
+      "a used-up account beside another that may serve the model too",
+      behindHub,
+      [...hub([full]), ...hub([roomy], {}, { driver: ProviderDriverKind.make("antigravity") })],
+      null,
+      null,
+    ],
     [
       "a hub with unread providers",
       behindHub,
