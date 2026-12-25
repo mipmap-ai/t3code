@@ -135,6 +135,8 @@ import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
 import * as BotMcpHttpServer from "./mcp/BotMcpHttpServer.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
+import * as ThreadWaitWakeStore from "./mcp/threadWaitWakes/ThreadWaitWakeStore.ts";
+import * as ThreadWaitWakes from "./mcp/threadWaitWakes/ThreadWaitWakes.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
 import * as PreviewManager from "./preview/Manager.ts";
@@ -751,7 +753,11 @@ const layerOrchestrationApplication = Layer.merge(
 
 const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
-).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
+).pipe(
+  Layer.provide(layerPullRequestService),
+  Layer.provide(ProjectionStoreV2.layer),
+  Layer.provide(ThreadWaitWakeStore.layer),
+);
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -1089,6 +1095,10 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
+  // Wakes threads whose wait on another thread timed out, including after a restart.
+  Layer.effectDiscard(
+    ThreadWaitWakes.ThreadWaitWakes.pipe(Effect.flatMap((wakes) => wakes.start())),
+  ),
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
@@ -1099,11 +1109,14 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
-  // delegate_task to a linked environment, from /mcp and the follower above.
+  // delegate_task to a linked environment and t3_thread_wait, from /mcp and the followers above.
   Layer.provide(
-    RemoteDelegation.layer.pipe(
-      Layer.provide(ProjectionStoreV2.layer),
-      Layer.provide(layerHostResources),
+    Layer.merge(
+      RemoteDelegation.layer.pipe(
+        Layer.provide(ProjectionStoreV2.layer),
+        Layer.provide(layerHostResources),
+      ),
+      ThreadWaitWakes.layer.pipe(Layer.provide(ThreadWaitWakeStore.layer)),
     ),
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.

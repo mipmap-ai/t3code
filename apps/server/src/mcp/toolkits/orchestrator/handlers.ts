@@ -15,6 +15,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+import * as ThreadWaitWakes from "../../threadWaitWakes/ThreadWaitWakes.ts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
 const groupsHidden = Effect.map(
@@ -279,12 +280,27 @@ const handlers = {
         return yield* remote.followUp(scope, environmentId, input, sent);
       }),
   ),
-  t3_thread_wait: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.waitForThread(scope, input);
-    }),
+  t3_thread_wait: McpToolAccess.afterForwarding(
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const wakes = yield* ThreadWaitWakes.ThreadWaitWakes;
+        return yield* wakes.afterWait(
+          scope,
+          input,
+          null,
+          yield* service.waitForThread(scope, input),
+        );
+      }),
+    ),
+    // Only this side can wake the caller.
+    (input, environmentId, waited) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const wakes = yield* ThreadWaitWakes.ThreadWaitWakes;
+        return yield* wakes.afterWait(scope, input, environmentId, waited);
+      }),
   ),
   t3_thread_handoff: McpToolAccess.writesThreads(
     () => [],
