@@ -124,16 +124,18 @@ export async function resolveAutoEnvironmentTarget(
     },
   });
   if (target === null) return null;
-  if (target.environmentId === environmentId) {
-    return { project: target, modelSelection: selection, baseBranch: source.baseBranch };
-  }
+  const targetConfig = configOf(target.environmentId);
   const modelSelection = resolveBalancedModelSelection({
     selection,
     sourceProviders: configOf(environmentId)?.providers ?? [],
-    targetProviders: configOf(target.environmentId)?.providers ?? [],
-    targetSettings: configOf(target.environmentId)?.settings,
+    targetProviders: targetConfig?.providers ?? [],
+    targetSettings: targetConfig?.settings,
     targetProjectId: target.id,
+    targetUsage: { sources: targetConfig?.usageLimitSources ?? [], now: Date.now() },
   });
+  if (target.environmentId === environmentId) {
+    return { project: target, modelSelection, baseBranch: source.baseBranch };
+  }
   // A local thread takes that machine's own checkout; a worktree base it lacks falls back to its default.
   if (source.workspaceMode === "local" || source.baseBranch === null || target.workspaceRoot === "")
     return { project: target, modelSelection, baseBranch: null };

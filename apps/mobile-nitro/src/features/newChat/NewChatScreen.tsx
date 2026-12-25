@@ -367,7 +367,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         currentBranch: moved ? null : currentBranch,
         isGitRepo: isScratchDraft ? false : branchList === null && !ready ? null : isGitRepo,
         tracksGitRepositories: context.tracksGitRepositories,
-        ...(moved ? { autoTarget: auto } : {}),
+        ...(auto === null ? {} : { autoTarget: auto }),
       });
       if (result.failure !== null) {
         setSubmitting(false);

@@ -11,7 +11,9 @@ import {
   type ServerConfig,
   type ServerProvider,
   type ServerSettings,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
+import { modelQuotas, type ModelRun } from "@t3tools/shared/usageLimits";
 import { readHostLoads } from "./hostLoads.ts";
 import { isScratchProject } from "./state/projects.ts";
 import type { EnvironmentProject } from "./state/models.ts";
@@ -111,21 +113,45 @@ function compareRanks(left: ReadonlyArray<number>, right: ReadonlyArray<number>)
   return index === -1 ? 0 : left[index]! - right[index]!;
 }
 
+interface BalancedRun extends ModelRun {
+  readonly environmentId: string;
+}
+
+/**
+ * Machines whose account is known to have nothing left for a run there. None when that is all of
+ * them, so the choice then goes by load alone.
+ */
+export function findUsedUpEnvironments(
+  runs: ReadonlyArray<BalancedRun>,
+  now: number,
+): ReadonlySet<string> {
+  const quotas = modelQuotas(runs, now);
+  const usedUp = new Set(
+    runs
+      .filter((_, index) => quotas[index]?.remainingPercent === 0)
+      .map(({ environmentId }) => environmentId),
+  );
+  return runs.every(({ environmentId }) => usedUp.has(environmentId)) ? new Set() : usedUp;
+}
+
 /**
  * Every candidate, best first: machines ready to start work now, then those a run can queue on.
- * A nearly full disk ranks last, because a run waits for a busy host but fails on a full one.
+ * After them come the `usedUp` ones, then nearly full disks: a run waits for a busy host but fails
+ * on an account without usage or a full disk.
  * Callers supply only connected machines hosting the project and selected provider.
  */
 export function rankLoadBalancedEnvironments<Candidate extends LoadBalancingCandidate>(
   candidates: ReadonlyArray<Candidate>,
   now: number,
+  usedUp: ReadonlySet<string> = new Set(),
 ): ReadonlyArray<Candidate> {
   return candidates
     .map((candidate) => ({
       candidate,
       rank: [
-        notReadyReason(candidate, now) === null,
         !isDiskAlmostFull(candidate.resources),
+        !usedUp.has(candidate.environmentId),
+        notReadyReason(candidate, now) === null,
         isFresh(candidate, now),
         !candidate.resources?.autopilot?.critical,
         placementScore(candidate),
@@ -141,9 +167,10 @@ export function rankLoadBalancedEnvironments<Candidate extends LoadBalancingCand
 export function chooseLoadBalancedEnvironment(
   candidates: ReadonlyArray<LoadBalancingCandidate>,
   now: number,
+  usedUp?: ReadonlySet<string>,
 ): string | null {
-  const ready = candidates.filter((candidate) => notReadyReason(candidate, now) === null);
-  return rankLoadBalancedEnvironments(ready, now)[0]?.environmentId ?? null;
+  const [best] = rankLoadBalancedEnvironments(candidates, now, usedUp);
+  return best && notReadyReason(best, now) === null ? best.environmentId : null;
 }
 
 /**
@@ -153,12 +180,19 @@ export function chooseLoadBalancedEnvironment(
 export function chooseFallbackLoadBalancedEnvironment(
   candidates: ReadonlyArray<LoadBalancingCandidate>,
   now: number,
+  usedUp?: ReadonlySet<string>,
 ): string | null {
-  return rankLoadBalancedEnvironments(candidates, now)[0]?.environmentId ?? null;
+  return rankLoadBalancedEnvironments(candidates, now, usedUp)[0]?.environmentId ?? null;
 }
 
 function providerSupportsModel(provider: ServerProvider, model: string): boolean {
   return provider.models.some((m) => m.slug === model || m.aliases?.includes(model));
+}
+
+/** What a host knows about its accounts: its `usageLimitSources`, next to its providers. */
+interface BalancedUsage {
+  readonly sources: UsageLimitSourceSnapshots;
+  readonly now: number;
 }
 
 /** Whether its first check still runs, which reads as not installed and without a model list. */
@@ -166,10 +200,10 @@ const isFirstCheckPending = ({ installed, status, auth }: ServerProvider) =>
   !installed && status === "warning" && auth.status === "unknown";
 
 /**
- * Finds an eligible provider on a candidate host: prefers the exact instance id, then falls back
- * to another enabled instance of the same driver (e.g. a proxy-backed instance on another host).
- * One known to offer the model wins. Without `requireModelMatch`, one whose list cannot rule the
- * model out yet also matches: still being checked, empty, or marked incomplete.
+ * Finds an eligible provider on a candidate host: the exact instance id, else another enabled one
+ * of the same driver. One known to offer the model wins. Without `requireModelMatch`, one whose
+ * list cannot rule the model out yet also matches: still being checked, empty, or incomplete.
+ * With `usage`, an instance known to have nothing left for the model gives way to another match.
  */
 export function findMatchingBalancedProvider(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -179,6 +213,7 @@ export function findMatchingBalancedProvider(input: {
   readonly driver: ProviderDriverKind | null;
   readonly model?: string | null | undefined;
   readonly requireModelMatch?: boolean | undefined;
+  readonly usage?: BalancedUsage | undefined;
 }): ServerProvider | null {
   const offersModel = (provider: ServerProvider) =>
     !input.model || providerSupportsModel(provider, input.model);
@@ -203,21 +238,31 @@ export function findMatchingBalancedProvider(input: {
   });
   const offering = eligible.filter(offersModel);
   const matches = offering.length > 0 ? offering : eligible;
-  if (matches.length === 0) return null;
-  if (input.preferredInstanceId !== null) {
-    const exact = matches.find((provider) => provider.instanceId === input.preferredInstanceId);
-    if (exact) return exact;
-  }
-  return input.driver !== null || input.preferredInstanceId === null ? (matches[0] ?? null) : null;
+  const exact = matches.filter(({ instanceId }) => instanceId === input.preferredInstanceId);
+  const sameDriver = input.driver !== null || input.preferredInstanceId === null ? matches : [];
+  const choices = [...exact, ...sameDriver];
+  const { model, usage } = input;
+  const quotas =
+    model && usage
+      ? modelQuotas(
+          choices.map((provider) => ({ provider, sources: usage.sources, model })),
+          usage.now,
+        )
+      : [];
+  return choices.find((_, index) => quotas[index]?.remainingPercent !== 0) ?? choices[0] ?? null;
 }
 
-/** Remaps a draft's model selection when the chosen host uses a different instance id for the same driver. */
+/**
+ * Remaps a draft's model selection when the chosen host uses a different instance id for the same
+ * driver, or, also on the draft's own host, when only another instance has usage left.
+ */
 export function resolveBalancedModelSelection(input: {
   readonly selection: ModelSelection;
   readonly sourceProviders: ReadonlyArray<ServerProvider>;
   readonly targetProviders: ReadonlyArray<ServerProvider>;
   readonly targetSettings?: ServerSettings | null | undefined;
   readonly targetProjectId: ProjectId | null;
+  readonly targetUsage: BalancedUsage;
 }): ModelSelection {
   const sourceDriver =
     input.sourceProviders.find((provider) => provider.instanceId === input.selection.instanceId)
@@ -229,6 +274,7 @@ export function resolveBalancedModelSelection(input: {
     preferredInstanceId: input.selection.instanceId,
     driver: sourceDriver,
     model: input.selection.model,
+    usage: input.targetUsage,
   });
   if (!matched || matched.instanceId === input.selection.instanceId) return input.selection;
   return { ...input.selection, instanceId: matched.instanceId };
@@ -271,21 +317,26 @@ export async function pickBalancedProject(input: {
       .config(input.project.environmentId)
       ?.providers.find((p) => p.instanceId === input.selection.instanceId)?.driver ?? null;
   const eligible = new Map<EnvironmentId, EnvironmentProject | null>();
+  const runs: Array<BalancedRun> = [];
   const consider = (id: EnvironmentId, project: EnvironmentProject | null) => {
     if (input.excluded?.has(id)) return;
     const config = input.config(id);
     if (!config) return;
+    const { model } = input.selection;
+    const sources = config.usageLimitSources ?? [];
     const provider = findMatchingBalancedProvider({
       providers: config.providers,
       settings: config.settings,
       projectId: project?.id ?? null,
       preferredInstanceId: input.selection.instanceId,
       driver: sourceDriver,
-      model: input.selection.model,
+      model,
       requireModelMatch: true,
+      usage: { sources, now: input.now() },
     });
-    if (!provider) return;
-    if (!eligible.has(id)) eligible.set(id, project);
+    if (!provider || eligible.has(id)) return;
+    eligible.set(id, project);
+    runs.push({ environmentId: id, provider, sources, model });
   };
   if (input.openScratch) {
     for (const id of input.connected) {
@@ -315,15 +366,17 @@ export async function pickBalancedProject(input: {
       consider(id, project);
     }
   }
+  const usedUp = findUsedUpEnvironments(runs, input.now());
   const candidates = await readHostLoads({
     environmentIds: Array.from(eligible.keys()),
     read: input.read,
     alwaysOn: (id) => input.config(id)?.environment.alwaysOn,
-    canStart: (load) => notReadyReason(load, input.now()) === null,
+    canStart: (load) =>
+      !usedUp.has(load.environmentId) && notReadyReason(load, input.now()) === null,
     now: input.now,
   });
   let attemptsLeft = MAX_SCRATCH_ATTEMPTS;
-  for (const { environmentId } of rankLoadBalancedEnvironments(candidates, input.now())) {
+  for (const { environmentId } of rankLoadBalancedEnvironments(candidates, input.now(), usedUp)) {
     const project =
       eligible.get(environmentId) ??
       (attemptsLeft-- > 0
