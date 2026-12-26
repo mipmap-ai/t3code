@@ -866,7 +866,7 @@ describe("AgentAwarenessRelay", () => {
           ...overrides,
         });
       const latestRunCompletedAt = DateTime.makeUnsafe(NOW);
-      const publish = Effect.fnUntraced(function* (next: OrchestrationV2ThreadShell) {
+      const publish = Effect.fnUntraced(function* (next: Shell) {
         yield* Ref.set(currentShell, next);
         yield* relay.publishThread(THREAD_ID);
         yield* TestClock.adjust("5 seconds");
