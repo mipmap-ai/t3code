@@ -45,7 +45,7 @@ import * as ServerConfig from "../config.ts";
 const CLAUDE_TIMEOUT_MS = 180_000;
 /** `--tools` takes bare names; patterns go in the allow list. */
 const CLAUDE_INVESTIGATION_TOOLS = "Read,Grep,Glob,Bash";
-/** In dontAsk mode every call outside this list, Bash included, is refused; investigationSettings keeps settings from adding to it. */
+/** In dontAsk mode every call outside this list, Bash included, is refused; restrictedSettings keeps settings from adding to it. */
 const CLAUDE_INVESTIGATION_ALLOWED = [
   "Read",
   "Grep",
@@ -58,12 +58,12 @@ const CLAUDE_INVESTIGATION_ALLOWED = [
 const CLAUDE_INVESTIGATION_DENIED = ["Bash(git * --output*)", "Bash(git * -o *)"].join(",");
 
 /**
- * Settings for an investigation, which runs with `--setting-sources ""`: the user's settings file
+ * Investigations and Bot replies run with `--setting-sources ""`: the user's settings file
  * and the launch argument's settings as Claude Code would merge them, keeping from `permissions`
  * only the deny rules. Allow rules, extra directories and a default mode would approve calls
- * beyond the investigation's own list.
+ * beyond the requested tool list.
  */
-function investigationSettings(
+function restrictedSettings(
   userSettings: Record<string, unknown> | undefined,
   launchArgSettings: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
@@ -278,14 +278,18 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
         (cause) => new TextGenerationError({ operation, detail: cause.message, cause }),
       ),
     );
+    const botReply = operation === "generateBotReply";
+    const restrictSettings = botReply || investigate !== undefined;
+    // Claude discovers cloud connectors separately from filesystem MCP settings.
+    const replyEnv = { ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
     const settings = {
-      ...(investigate
-        ? investigationSettings(
+      ...(restrictSettings
+        ? restrictedSettings(
             yield* readClaudeUserSettings(claudeSettings, workingDirectory, claudeEnvironment).pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),
             ),
-            launchArgSettings,
+            botReply ? deepMerge(launchArgSettings ?? {}, { env: replyEnv }) : launchArgSettings,
           )
         : launchArgSettings),
       disableAllHooks: true,
@@ -299,10 +303,11 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       "Failed to encode Claude CLI settings.",
     );
     // The user's settings can hold credentials; a file keeps them out of the process list.
-    const settingsArgument = investigate
+    const settingsArgument = restrictSettings
       ? yield* fileSystem
           .makeTempFileScoped({ prefix: "t3code-claude-settings-", suffix: ".json" })
           .pipe(
+            Effect.tap((filePath) => fileSystem.chmod(filePath, 0o600)),
             Effect.tap((filePath) => fileSystem.writeFileString(filePath, settingsJson)),
             Effect.mapError((cause) =>
               normalizeCliError("claude", operation, cause, "Failed to write Claude CLI settings"),
@@ -332,6 +337,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
       const streamJson = withImages && imageStdin !== undefined;
       const stdin = streamJson ? imageStdin : prompt;
       const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+      const env = botReply ? { ...claudeEnvironment, ...replyEnv } : claudeEnvironment;
       const spawnCommand = yield* resolveSpawnCommand(
         claudeSettings.binaryPath || "claude",
         [
@@ -356,7 +362,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
                 CLAUDE_INVESTIGATION_DENIED,
               ]
             : ["--tools", ""]),
-          ...(investigate ? ["--setting-sources", ""] : []),
+          ...(restrictSettings ? ["--setting-sources", ""] : []),
           "--disable-slash-commands",
           ...(noSessionPersistence ? [NO_SESSION_PERSISTENCE] : []),
           // managed-mcp.json already isolates servers and makes Claude reject this flag.
@@ -364,10 +370,10 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
           "--permission-mode",
           "dontAsk",
         ],
-        { env: claudeEnvironment },
+        { env },
       );
       const command = ChildProcess.make(spawnCommand.command, spawnCommand.args, {
-        env: claudeEnvironment,
+        env,
         cwd: workingDirectory,
         shell: spawnCommand.shell,
         stdin: {

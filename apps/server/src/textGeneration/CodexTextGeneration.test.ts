@@ -12,7 +12,7 @@ import * as Scope from "effect/Scope";
 import { createModelSelection } from "@t3tools/shared/model";
 import { expect } from "vite-plus/test";
 
-import { CodexSettings, ProviderInstanceId } from "@t3tools/contracts";
+import { CodexSettings, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 
 import * as ServerConfig from "../config.ts";
 import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
@@ -240,6 +240,29 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
             expect(result.title).toBe("Live title");
           }),
       ),
+  );
+
+  it.effect("disables shell and subagents for read-only Bot replies over explicit enables", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ answer: "VERIFY Check the existing result." }),
+        launchArgs:
+          "--enable shell_tool --enable=multi_agent --enable multi_agent_v2 -c agents.enabled=true",
+        forbidArg: "--enable",
+        requireArg:
+          "--config features.shell_tool=false --config features.multi_agent=false --config features.multi_agent_v2=false --config agents.enabled=false",
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generateBotReply!({
+            cwd: process.cwd(),
+            projectId: ProjectId.make("project"),
+            prompt: "Review the existing result.",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          });
+          expect(result.answer).toBe("VERIFY Check the existing result.");
+        }),
+    ),
   );
 
   it.effect("preserves custom PR instructions while allowing checkout inspection", () =>
