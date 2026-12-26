@@ -159,7 +159,7 @@ vi.mock(import("~/state/session"), async (original) => {
 const ENVIRONMENT_ID = EnvironmentId.make("environment-local");
 const CREATED_AT = "2026-03-17T19:12:28.000Z";
 // The fold row names when the turn ended in this browser's own zone; CREATED_AT is an earlier day.
-const WORKED_AT_CREATED_AT = `Worked for 1ms · ${new Intl.DateTimeFormat(undefined, {
+const WORKED_AT_CREATED_AT = `Worked for 0s · ${new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
   hour: "numeric",
