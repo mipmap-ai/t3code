@@ -148,6 +148,22 @@ function settingsSections(input: {
           open: openPage("Environments"),
         },
         {
+          id: "access",
+          icon: "person.2",
+          title: m(msg("Sharing & access")),
+          disabled: input.environmentCount === 0,
+          terms: [
+            msg({ context: "settings search keyword" })`pair`,
+            msg({ context: "settings search keyword" })`pairing link`,
+            msg({ context: "settings search keyword" })`QR code`,
+            msg({ context: "settings search keyword" })`authorized clients`,
+            msg({ context: "settings search keyword" })`devices`,
+            msg({ context: "settings search keyword" })`revoke`,
+            msg({ context: "settings search keyword" })`permissions`,
+          ],
+          open: openPage("Access"),
+        },
+        {
           id: "notifications",
           icon: "bell.badge",
           title: m(msg("Notifications")),

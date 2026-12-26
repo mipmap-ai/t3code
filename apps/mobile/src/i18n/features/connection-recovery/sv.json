@@ -16,7 +16,6 @@
   ],
   "35f0d032479a569c": "Tailscale VPN is off",
   "37594e7aadec2c39": "Phone",
-  "3b920b9d4a91546f": "Expired",
   "3d3faf0e644410ff": [
     "Testing your saved routes to ",
     ["host"],
@@ -45,7 +44,6 @@
   ],
   "8d70ceebf4477833": "Version mismatch",
   "915c92ecde05b381": "Pending",
-  "923433741e1c10a2": "Connected",
   "925715e0e2c2c1fb": "Connection check",
   "93f570853919aa5f": "Proxy error",
   "964c63c572a451ba": "Reached",

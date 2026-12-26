@@ -79,6 +79,7 @@ import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSear
 import { msg } from "gt-i18n";
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -160,6 +161,7 @@ import {
   openConnectionRecoverySheet,
   useWorkspaceConnectionRecovery,
 } from "../connection/ConnectionRecoverySheet.tsx";
+import { reviewPrompt } from "../appStore/reviewPrompt.ts";
 import { HostPressurePill } from "./HostPressurePill.tsx";
 import * as Actions from "./threadListActions.ts";
 import { ThreadListSelectionBar } from "./ThreadListSelectionBar.tsx";
@@ -268,8 +270,7 @@ type Rows = {
   empty: { readonly title: string; readonly detail: string };
 };
 
-// An iOS bottom toolbar also takes touches about 20 points above itself, which covered the shelf header there.
-const LIST_END_GAP = Platform.OS === "ios" ? 38 : 16;
+const LIST_END_GAP = 16;
 
 const SHELF_PREFERENCE = {
   activeBots: "threadListActiveBotsShelfExpanded",
@@ -684,6 +685,10 @@ function ChatsContent() {
   const splitRole = useSplitRole();
   const splitExpanded = useIsSplitExpanded();
   const inSidebar = splitRole === "sidebar" && splitExpanded;
+  // Split views keep the thread open beside the list, so nothing marks the end of reading it.
+  const listAlone = focused && !inSidebar;
+  // Asks the store for its rating sheet when a finished thread closes; drops the ask if covered.
+  useEffect(() => (listAlone ? reviewPrompt.threadListShown() : undefined), [listAlone]);
   const selectedSplitDetail = useSelectedSplitDetail("Chats");
   const openSplitThreadKey =
     splitRole === "sidebar" &&

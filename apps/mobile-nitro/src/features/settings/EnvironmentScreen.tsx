@@ -110,6 +110,15 @@ export function EnvironmentScreen() {
         />
       </GroupedSection>
       <RoutesSection environmentId={environmentId} />
+      <GroupedSection>
+        <GroupedRow
+          icon="person.2"
+          title={m(msg("Sharing & access"))}
+          subtitle={m(msg("Pairing links and the clients that can connect."))}
+          chevron
+          onPress={() => navigation.push("AccessEnvironment", { environmentId })}
+        />
+      </GroupedSection>
       {outdated ? (
         <ServerUpdateSection environmentId={environmentId} connected={connected} outdated />
       ) : null}

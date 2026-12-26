@@ -101,12 +101,12 @@ import {
 } from "../botFormHelpers";
 import { BotTriggerEditor } from "../components/BotTriggerEditor";
 import { SettingsSection } from "../components/SettingsSection";
+import { SettingsSelectRow } from "../components/SettingsSelectRow";
 import { useScheduledTaskEditor } from "../scheduled-task-editor";
 import { changeDraftProject, type ScheduledTaskDraft as Draft } from "../scheduledTaskDraft";
 import type { SettingsTarget } from "../settings-environment-filter";
 import {
   PickerRow,
-  SelectRow,
   THREAD_MODE_LABELS,
   WebhookScheduleDetails,
   type ScheduledTaskRoutes,
@@ -764,7 +764,7 @@ export function BotEditorForm({
         ) : null}
 
         <SettingsSection>
-          <SelectRow
+          <SettingsSelectRow
             label={gt`Runs on`}
             value={environmentLabel}
             valueIcon={
@@ -971,7 +971,7 @@ export function BotEditorForm({
             footer={gt`Requested explicitly when this Bot wakes up. Does not change permissions.`}
           >
             {discoveredSkills.length > 0 ? (
-              <SelectRow
+              <SettingsSelectRow
                 label={gt`Available skills`}
                 value={
                   botSkills.length > 0 ? gt`${{ count: botSkills.length }} selected` : gt`None`
@@ -1078,7 +1078,7 @@ export function BotEditorForm({
                     : gt`Runs locally on this host only.`
             }
           >
-            <SelectRow
+            <SettingsSelectRow
               label={gt`Run mode`}
               value={m(botCloudModeLabels[cloudModeKey])}
               actions={cloudOptions.map((option) => ({
@@ -1125,7 +1125,7 @@ export function BotEditorForm({
           </Pressable>
           {runSettingsOpen ? (
             <>
-              <SelectRow
+              <SettingsSelectRow
                 label={gt`Project`}
                 borderTop
                 value={projectLabel}
@@ -1187,7 +1187,7 @@ export function BotEditorForm({
                   />
                 </View>
               ) : null}
-              <SelectRow
+              <SettingsSelectRow
                 label={m(msg("Approval mode"))}
                 borderTop
                 value={runtimeModeLabel}
@@ -1204,7 +1204,7 @@ export function BotEditorForm({
                 }
               />
               {offersThreadModes || draft.threadMode !== "new_thread" ? (
-                <SelectRow
+                <SettingsSelectRow
                   label={gt`Conversation`}
                   borderTop
                   value={m(THREAD_MODE_LABELS[draft.threadMode])}
@@ -1257,7 +1257,7 @@ export function BotEditorForm({
                 borderTop
                 onChange={(limit) => setDraft((current) => ({ ...current, limit }))}
               />
-              <SelectRow
+              <SettingsSelectRow
                 label={m(msg("Scheduling permission"))}
                 borderTop
                 value={m(schedulingLabels[draft.scheduling ?? "disabled"])}

@@ -127,6 +127,11 @@ export function selectedSettingsRowId(
     case "Environment":
     case "AddEnvironment":
       return "environments";
+    case "Access":
+    case "AccessEnvironment":
+    case "AccessClient":
+    case "PairingLink":
+      return "access";
     case "Notifications":
       return "notifications";
     case "General":
@@ -147,7 +152,15 @@ export function selectedSettingsRowId(
     case "CloudVoice":
       return "voice";
     case "Providers":
+    case "ProviderEnvironments":
     case "Provider":
+    case "AddProvider":
+    case "AddProviderEnvironments":
+    case "AddProviderAgent":
+    case "AddProviderDetails":
+    case "AddProviderVariable":
+    case "AddProviderSecret":
+    case "AddProviderSignIn":
     case "ProviderSecret":
     case "ProviderVariable":
     case "ClaudeAccount":
@@ -168,6 +181,7 @@ export function selectedSettingsRowId(
     case "ScheduledTasks":
       return "scheduled-tasks";
     case "Tools":
+    case "ToolsServer":
     case "McpServer":
     case "McpServerVariable":
       return "tools";

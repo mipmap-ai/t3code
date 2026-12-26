@@ -96,7 +96,7 @@ import {
   toggleBotSkill,
 } from "../botFormHelpers.ts";
 import { BotTriggerForm } from "../BotTriggerScreen.tsx";
-import { ActionRow, Note, SettingsPage, Switch } from "../controls.tsx";
+import { ActionRow, Note, SettingsPage, Switch, ValueRow } from "../controls.tsx";
 import { settingsTargetsAtom } from "../EnvironmentPicker.tsx";
 import {
   changeDraftProject,
@@ -115,7 +115,6 @@ import {
   FormField,
   tasksAtom,
   THREAD_MODE_LABELS,
-  ValueRow,
   WebhookScheduleDetails,
 } from "../ScheduledTasksScreen.tsx";
 import {

@@ -333,6 +333,12 @@ export type SettingsRoutes = {
   Server: { readonly environmentId: EnvironmentId };
   /** apps/mobile's SettingsFleet: every saved host's health and routing at a glance. */
   Fleet: undefined;
+  /** `side` is the list it shows; the page opens without one, on Environments. */
+  Access: { readonly side?: "environments" | "clients" } | undefined;
+  AccessEnvironment: { readonly environmentId: EnvironmentId };
+  /** One client, by its row's key. */
+  AccessClient: { readonly clientKey: string };
+  PairingLink: { readonly environmentId: EnvironmentId };
   /** `pairingUrl` (from a pairing link) fills in the address and code. */
   AddEnvironment: { readonly pairingUrl?: string; readonly mode?: "direct" } | undefined;
   Notifications: undefined;
@@ -348,6 +354,8 @@ export type SettingsRoutes = {
   VoiceModels: { readonly environmentId: EnvironmentId };
   CloudVoice: { readonly environmentId: EnvironmentId };
   Providers: undefined;
+  /** One provider account on several environments, by the keys of its row. */
+  ProviderEnvironments: { readonly accountKeys: ReadonlyArray<string> };
   Provider: { readonly environmentId: EnvironmentId; readonly instanceId: ProviderInstanceId };
   /** Forms over the Provider page, which holds the instance they save to. */
   ProviderSecret: {
@@ -361,7 +369,14 @@ export type SettingsRoutes = {
     /** Null adds one. */
     readonly name: string | null;
   };
-  ClaudeAccount: { readonly environmentId: EnvironmentId };
+  /** The Add provider sheet and its pages, on the form `startAddProvider` made. */
+  AddProvider: undefined;
+  AddProviderEnvironments: undefined;
+  AddProviderAgent: undefined;
+  AddProviderDetails: undefined;
+  AddProviderSecret: { readonly settingId: string };
+  AddProviderVariable: { readonly variableId: number };
+  AddProviderSignIn: undefined;
   ServerSettings: { readonly page: ServerSettingsPage };
   SourceControlProvider: {
     readonly environmentId: EnvironmentId;
@@ -400,6 +415,8 @@ export type SettingsRoutes = {
   BotChange: { readonly planId: string };
   ScheduledTasks: undefined;
   Tools: undefined;
+  /** One MCP server, by its row's key; `everywhere` shows it past the Settings filter. */
+  ToolsServer: { readonly serverKey: string; readonly everywhere?: boolean };
   /** The MCP server form, on the draft `startMcpServerEditor` made. */
   McpServer: undefined;
   McpServerVariable: { readonly variableId: number };

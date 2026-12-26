@@ -502,7 +502,6 @@
   "78ab04884842f8c6": "Schedule permissions",
   "790edeb7840ea5f8": ["Time · ", ["zone"]],
   "792a5a0c72dd716a": "Pick a date and time in the future.",
-  "795f6b613f378165": "Usuń",
   "79c9709e46a90a89": "Interval unit",
   "79e4312bedc51c44": "Creates one Bot with a paused installation on each chosen environment. Choose each environment's project, model and triggers below. Triggers are copied only when you ask, and secrets never are.",
   "7a1dd6cbecbb619f": "Loading run data…",
@@ -554,7 +553,6 @@
       }
     ]
   ],
-  "870561906726e7b1": "No access",
   "87239018303f7bdb": "Open Bot",
   "87280f77ced2cb05": [["label"], " · edytowano"],
   "873218f592f8558a": "Stałe instrukcje",
@@ -970,7 +968,6 @@
   "e2122dc8bb37dbf5": "Podgląd statyczny. Animacja jest niedostępna na tym hoście.",
   "e21ac683bafb8043": "Utwórz i włącz",
   "e22183d8ec5178aa": "Edytowanie plików",
-  "e284e166130fb6fb": "Choose at least one environment.",
   "e327cf6588650584": ["Saved on ", ["count"], " environments."],
   "e3b4d0340c3768aa": "Fix what was refused, then review again. Environments where everything saved are not shown.",
   "e3bda7841c254d9e": "This environment runs an older version that does not support one-time schedules.",
