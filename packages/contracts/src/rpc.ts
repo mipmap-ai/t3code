@@ -173,6 +173,12 @@ import {
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
 import {
+  KeepWorkingError,
+  KeepWorkingGetInput,
+  KeepWorkingSetInput,
+  KeepWorkingSnapshot,
+} from "./keepWorking.ts";
+import {
   TurnBookmarksClearThreadInput,
   TurnBookmarksError,
   TurnBookmarksRemoveInput,
@@ -783,6 +789,8 @@ export const WS_METHODS = {
   scheduledTasksDelete: "scheduledTasks.delete",
   scheduledTasksRunNow: "scheduledTasks.runNow",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
+  keepWorkingGet: "keepWorking.get",
+  keepWorkingSet: "keepWorking.set",
   turnBookmarksSubscribe: "turnBookmarks.subscribe",
   turnBookmarksUpsert: "turnBookmarks.upsert",
   turnBookmarksRemove: "turnBookmarks.remove",
@@ -2867,6 +2875,18 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+const WsKeepWorkingGetRpc = Rpc.make(WS_METHODS.keepWorkingGet, {
+  payload: KeepWorkingGetInput,
+  success: KeepWorkingSnapshot,
+  error: Schema.Union([KeepWorkingError, EnvironmentAuthorizationError]),
+});
+
+const WsKeepWorkingSetRpc = Rpc.make(WS_METHODS.keepWorkingSet, {
+  payload: KeepWorkingSetInput,
+  success: KeepWorkingSnapshot,
+  error: Schema.Union([KeepWorkingError, EnvironmentAuthorizationError]),
+});
+
 const WsTurnBookmarksSubscribeRpc = Rpc.make(WS_METHODS.turnBookmarksSubscribe, {
   payload: TurnBookmarksSubscribeInput,
   success: TurnBookmarksSnapshot,
@@ -3248,6 +3268,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  WsKeepWorkingGetRpc,
+  WsKeepWorkingSetRpc,
   WsTurnBookmarksSubscribeRpc,
   WsTurnBookmarksUpsertRpc,
   WsTurnBookmarksRemoveRpc,

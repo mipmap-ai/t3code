@@ -44,6 +44,7 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
+import * as KeepWorking from "./keepWorking/KeepWorking.ts";
 import * as TurnBookmarks from "./turnBookmarks/TurnBookmarks.ts";
 import {
   AcpRegistryOperationError,
@@ -2479,6 +2480,7 @@ export const layerServerConfigWsRpc = (options: {
             : { managedPolicy: serverSettings.managedPolicy }),
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
+          keepWorking: true,
           threadLinkMetadata: true,
           shellOlderSettled: true,
           threadResumeCompletionMarker: true,
@@ -3576,6 +3578,7 @@ const layerWsRpc = (
           SourceControlRateLimit.Interactive,
           true,
         );
+        const keepWorking = yield* KeepWorking.KeepWorking;
         const turnBookmarks = yield* TurnBookmarks.serviceOrFallback;
         const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
         const triage = yield* TriageService.TriageService;
@@ -4145,6 +4148,11 @@ const layerWsRpc = (
           [WS_METHODS.scheduledTasksRotateWebhookToken]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.rotateWebhookToken(input)),
+            ),
+          [WS_METHODS.keepWorkingGet]: (input) => keepWorking.get(input),
+          [WS_METHODS.keepWorkingSet]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(keepWorking.set(input)),
             ),
           [WS_METHODS.turnBookmarksSubscribe]: (input) => turnBookmarks.subscribe(input),
           [WS_METHODS.turnBookmarksUpsert]: (input) =>

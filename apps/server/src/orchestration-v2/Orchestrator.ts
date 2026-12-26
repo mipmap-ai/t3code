@@ -8610,6 +8610,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
+      command.keepWorkingAfterRunId,
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
@@ -8638,6 +8639,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    if (command.keepWorkingAfterRunId !== undefined) {
+      const shell = threadShellFromProjection(projection);
+      if (
+        shell.latestRunId !== command.keepWorkingAfterRunId ||
+        (shell.status !== "completed" && shell.status !== "failed") ||
+        shell.activeRunId !== null ||
+        shell.archivedAt !== null ||
+        shell.deletedAt !== null ||
+        shell.settledOverride === "settled" ||
+        shell.goal?.status === "active" ||
+        shell.hasActionableProposedPlan ||
+        shell.latestRunStopRequested ||
+        shell.pendingRuntimeRequest !== null ||
+        (shell.snoozedUntil !== null &&
+          shell.snoozedUntil !== undefined &&
+          DateTime.toEpochMillis(shell.snoozedUntil) >
+            DateTime.toEpochMillis(yield* DateTime.now)) ||
+        projection.runs.some(
+          (run) => isLiveRun(run) || run.status === "queued" || run.status === "waiting",
+        ) ||
+        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        (yield* stopReachedRun(command, command.threadId, command.keepWorkingAfterRunId))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The thread changed before Keep working could continue.",
+        });
+      }
+    }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (

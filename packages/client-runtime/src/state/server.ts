@@ -59,6 +59,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
+import { createKeepWorkingAtoms } from "./keepWorking.ts";
 import { sameData } from "./sameData.ts";
 import {
   allWorkflowRunNodes,
@@ -113,6 +114,8 @@ function mapLifecycleResult<A, E>(
       : AsyncResult.success(value, { waiting: result.waiting });
   });
 }
+
+export { keepWorkingDescription } from "./keepWorking.ts";
 
 /** Whether an environment's server turned on a feature flag; unset flags and unloaded configs are off. */
 export function hasFeatureFlag(
@@ -1566,6 +1569,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:agent-mcp-servers",
       tag: WS_METHODS.toolsAgentMcpServers,
     }),
+    ...createKeepWorkingAtoms(runtime),
     threadStatusMap: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:server:thread-status-map",
       tag: WS_METHODS.threadStatusMap,

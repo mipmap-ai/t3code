@@ -68,6 +68,16 @@ describe("RPC authorization scopes", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.botsMutate)).toBe(AuthOrchestrationOperateScope);
     expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.botsMutate]).toBe(AuthOrchestrationOperateScope);
   });
+  it("allows readers to see Keep working but only operators to start or stop it", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.keepWorkingGet)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.keepWorkingSet)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.keepWorkingSet]).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
   it("shows the Bot Fleet to the same audience as the Bot list", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.botsFleet)).toBe(
       requiredScopeForRpcMethod(WS_METHODS.scheduledTasksSubscribe),

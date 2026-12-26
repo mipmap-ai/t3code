@@ -569,6 +569,8 @@ export interface ProjectionRecordFilter {
   readonly attemptIds?: ReadonlyArray<RunAttemptId>;
   readonly checkpointIds?: ReadonlyArray<CheckpointId>;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
+  /** Apply the limit to direct user prompts and scheduled assignments, excluding automated wakes. */
+  readonly assignmentMessagesOnly?: true;
   readonly recentMessageLimit?: number;
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
@@ -5232,6 +5234,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
     });
 
+    const assignmentMessages = sql`
+      AND role = 'user'
+      AND (
+        (json_extract(payload_json, '$.createdBy') = 'user'
+          AND json_extract(payload_json, '$.creationSource') IN ('web', 'mobile'))
+        OR json_extract(payload_json, '$.scheduledTaskId') IS NOT NULL
+      )
+      AND json_extract(payload_json, '$.context.guest') IS NULL
+      AND json_extract(payload_json, '$.senderThreadId') IS NULL
+      AND json_extract(payload_json, '$.linkedSender') IS NULL
+      AND json_extract(payload_json, '$.idleCompaction') IS NULL
+      AND json_extract(payload_json, '$.workflowScript') IS NOT TRUE
+      AND json_extract(payload_json, '$.notification') IS NULL
+      AND json_extract(payload_json, '$.delegatedCompletion') IS NULL
+    `;
+
     const readCanonicalProjection = Effect.fn("ProjectionStore.readCanonicalProjection")(
       function* (
         threadId: ThreadId,
@@ -6076,6 +6094,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${inRecentRuns("run_id")}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
+                  ${filter?.assignmentMessagesOnly === true ? assignmentMessages : sql``}
                   ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
@@ -6443,6 +6462,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           const loadedMessageIds =
             filter?.messageIds === undefined &&
             filter?.messageRunIds === undefined &&
+            filter?.assignmentMessagesOnly !== true &&
             (filter?.messageRoles === undefined ||
               (filter.messageRoles.includes("user") && filter.messageRoles.includes("assistant")))
               ? undefined
