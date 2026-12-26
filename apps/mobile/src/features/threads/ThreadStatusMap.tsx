@@ -15,6 +15,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { AppBar } from "../../components/ui/AppBar";
 import { SheetPane } from "../../components/ui/SheetPane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { useBarOverlap } from "../../components/ui/useBarInset";
+import { useThreadRibbonInset } from "../supernova/SupernovaThreadRibbon";
 import { useAppActive } from "../../lib/appState";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -88,6 +90,7 @@ export function ThreadStatusShortcut({
   const gt = useGT();
   const id = thread.environmentId;
   const enabled = useEnabled(id);
+  const top = useBarOverlap() + useThreadRibbonInset();
   const focused = useIsFocused();
   const active = useAppActive();
   const { map, stale } = useAtomValue(snapshots(id));
@@ -128,6 +131,7 @@ export function ThreadStatusShortcut({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={gt`Open status map` + ", " + status}
+      style={{ marginTop: top }}
       onPress={onPress}
       className="min-h-[48px] flex-row items-center justify-between gap-2 border-b border-border bg-header px-4 py-1"
     >
@@ -173,6 +177,7 @@ export function ThreadStatusInspector({
       />
       <ScreenContent insetHorizontal>
         <ScrollView
+          contentInsetAdjustmentBehavior="automatic"
           key={selected?.id ?? "list"}
           contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 48 }}
         >
