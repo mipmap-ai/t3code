@@ -39,7 +39,10 @@ import { compareSemverVersions } from "@t3tools/shared/semver";
 import type * as OpenCodeAdapter from "./adapter.ts";
 import { OpenCode2ProviderCapabilities, OpenCodeProviderCapabilities } from "./capabilities.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import {
+  botReplyUnsupported,
+  type ProviderTextGeneration,
+} from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
 import { withUsageAccess, workspaceUsage } from "@t3tools/provider-core/server/usageLimits";
@@ -219,6 +222,16 @@ function selectOpenCodeRuntimeTextGeneration(
   v2: ProviderTextGeneration,
 ): ProviderTextGeneration {
   return {
+    // A failed probe cannot establish that the selected runtime supports read-only chat.
+    generateBotReply: (input) =>
+      resolve.pipe(
+        Effect.mapError(botReplyUnsupported),
+        Effect.flatMap(
+          ({ generation }) =>
+            (generation === "v2" ? v2 : v1).generateBotReply?.(input) ??
+            Effect.fail(botReplyUnsupported()),
+        ),
+      ),
     generateCommitMessage: (input) =>
       byOpenCodeRuntime(resolve, {
         v1: v1.generateCommitMessage(input),
@@ -583,6 +596,7 @@ export const OpenCodeDriver: ProviderDriver<
       resolveRuntime,
       yield* makeLazyProviderTextGeneration({
         driver: DRIVER_KIND,
+        readOnlyBotChat: true,
         load: Effect.promise(() => import("./textGeneration.ts")).pipe(
           Effect.flatMap(({ makeOpenCodeTextGeneration }) =>
             makeOpenCodeTextGeneration(effectiveConfig).pipe(

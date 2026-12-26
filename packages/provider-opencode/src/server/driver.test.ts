@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
@@ -184,6 +185,16 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       yield* Effect.yieldNow;
       yield* instance.snapshot.refresh;
       serverStarts.length = 0;
+      const refusal = yield* Effect.flip(
+        instance.textGeneration.generateBotReply!({
+          cwd: process.cwd(),
+          projectId: ProjectId.make("project:bot"),
+          prompt: "Review this result.",
+          modelSelection: { instanceId: instance.instanceId, model: "opencode/big-pickle" },
+        }),
+      );
+      assert.equal(refusal.detail, "This provider cannot answer Bot questions read-only.");
+      assert.deepStrictEqual(serverStarts, []);
       yield* Effect.flip(
         instance.textGeneration.generateThreadTitle({
           cwd: process.cwd(),

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -275,8 +276,15 @@ it.effect(
       let shouldFail = true;
       const finalized: Array<string> = [];
 
+      const replyInput = {
+        cwd: "/tmp",
+        projectId: ProjectId.make("project:bot"),
+        prompt: "Check the last result.",
+        modelSelection: OPEN_INPUT.modelSelection,
+      };
       const textGen = yield* makeLazyProviderTextGeneration({
         driver: DRIVER,
+        readOnlyBotChat: true,
         load: Effect.gen(function* () {
           loadAttempts += 1;
           const attempt = loadAttempts;
@@ -293,6 +301,10 @@ it.effect(
           const unsupported = (operation: string) =>
             Effect.fail(new TextGenerationError({ operation, detail: "unused" }));
           return {
+            generateBotReply: (request) => {
+              assert.deepStrictEqual(request, replyInput);
+              return Effect.succeed({ answer: dep.label });
+            },
             generateCommitMessage: () => unsupported("generateCommitMessage"),
             generatePrContent: () => unsupported("generatePrContent"),
             generateBranchName: () => unsupported("generateBranchName"),
@@ -326,13 +338,19 @@ it.effect(
       assert.deepStrictEqual(finalized, ["attempt-1"]);
 
       const [r1, r2] = yield* Effect.all(
-        [textGen.generateThreadTitle(input), textGen.generateThreadTitle(input)],
+        [textGen.generateBotReply!(replyInput), textGen.generateThreadTitle(input)],
         { concurrency: "unbounded" },
       );
       assert.strictEqual(loadAttempts, 2);
-      assert.deepStrictEqual(r1, { title: "title:tg-service" });
+      assert.deepStrictEqual(r1, { answer: "tg-service" });
       assert.deepStrictEqual(r2, { title: "title:tg-service" });
       assert.deepStrictEqual(finalized, ["attempt-1"]);
+
+      const unsupported = yield* makeLazyProviderTextGeneration({
+        driver: DRIVER,
+        load: Effect.die("Not a read-only runner"),
+      }).pipe(Scope.provide(ownerScope));
+      assert.isUndefined(unsupported.generateBotReply);
 
       yield* Scope.close(ownerScope, Exit.void);
       assert.deepStrictEqual(finalized, ["attempt-1", "attempt-2"]);
