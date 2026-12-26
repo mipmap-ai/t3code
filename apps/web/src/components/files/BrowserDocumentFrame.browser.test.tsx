@@ -424,11 +424,13 @@ describe("HtmlRenderDocument", () => {
     window.addEventListener("message", (event) => reported(event.data), {
       signal: listener.signal,
     });
+    const onComplete = vi.fn();
     await using screen = await render(
-      <HtmlRenderDocument src={src} title="Zoom" className="h-72 w-60" />,
+      <HtmlRenderDocument src={src} title="Zoom" className="h-72 w-60" onComplete={onComplete} />,
     );
 
     const frame = page.frameLocator(screen.getByTitle("Zoom"));
+    await vi.waitFor(() => expect(onComplete).toHaveBeenCalled());
     await frame.getByAltText("Resized").click();
     await vi.waitFor(() => expect(reported).toHaveBeenCalledWith("zoomed resized"));
     await frame.getByAltText("Eased").click();

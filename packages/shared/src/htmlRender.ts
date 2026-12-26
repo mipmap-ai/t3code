@@ -315,6 +315,8 @@ export function readHtmlRenderContentSize(data: unknown) {
   if (typeof params !== "object" || params === null) return undefined;
   const { height, width } = params as Record<string, unknown>;
   if (typeof height !== "number" || !Number.isFinite(height) || height <= 0) return undefined;
+  // A fixed-size page can report a height before its frame has a width. Older pages omit width.
+  if (width === 0) return undefined;
   return {
     height,
     width:

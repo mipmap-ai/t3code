@@ -1,9 +1,11 @@
+import * as NodeVM from "node:vm";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   htmlRenderFrameHeight,
   htmlRenderFitHeight,
   injectHtmlRenderBootstrap,
+  readHtmlRenderContentSize,
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
 } from "./htmlRender.ts";
@@ -53,6 +55,34 @@ describe("htmlRenderFrameHeight", () => {
 });
 
 describe("injectHtmlRenderBootstrap", () => {
+  it("reports a fixed page once per width even when the frame is hidden and shown", () => {
+    const html = injectHtmlRenderBootstrap("<p>Report</p>");
+    const script = html.slice(html.indexOf("<script>") + 8, html.indexOf("</script>"));
+    const sizes: Array<unknown> = [];
+    const window = Object.assign(new EventTarget(), {
+      innerWidth: 0,
+      parent: { postMessage: (message: { params: unknown }) => sizes.push(message.params) },
+    });
+    const document = Object.assign(new EventTarget(), {
+      getElementById: () => ({}),
+      documentElement: {
+        clientHeight: 150,
+        scrollHeight: 600,
+        getBoundingClientRect: () => ({ height: 600.4 }),
+      },
+    });
+    NodeVM.runInNewContext(script, { window, document, location: { hash: "" } });
+    window.dispatchEvent(new Event("load"));
+    for (const width of [300, 0, 300, 400]) {
+      window.innerWidth = width;
+      window.dispatchEvent(new Event("resize"));
+    }
+    expect(sizes).toEqual([
+      { width: 300, height: 601 },
+      { width: 400, height: 601 },
+    ]);
+  });
+
   it("puts the theme ahead of the page's own head content", () => {
     const html =
       "<!doctype html><html><head><style>:root{--background:red}</style></head><body>x</body></html>";
@@ -85,6 +115,21 @@ describe("injectHtmlRenderBootstrap", () => {
       expect(injected.match(/name="viewport"/g)).toHaveLength(1);
     },
   );
+});
+
+describe("readHtmlRenderContentSize", () => {
+  it("ignores a frame awaiting layout but keeps reports from pages that predate widths", () => {
+    const report = (params: { height: number; width?: number }) =>
+      readHtmlRenderContentSize({
+        jsonrpc: "2.0",
+        method: "ui/notifications/size-changed",
+        params,
+      });
+
+    expect(report({ height: 601, width: 0 })).toBeUndefined();
+    expect(report({ height: 601, width: 300 })).toEqual({ height: 601, width: 300 });
+    expect(report({ height: 601 })).toEqual({ height: 601, width: undefined });
+  });
 });
 
 describe("readHtmlRenderLinkRequest", () => {

@@ -89,6 +89,7 @@ function reportSize() {
   let lastHeight;
   function measure() {
     const width = window.innerWidth;
+    if (width === 0) return;
     const root = document.documentElement;
     const boxHeight = root.getBoundingClientRect().height;
     // scrollHeight is rounded, so alone it can leave the frame a fraction short. Chromium then
