@@ -139,8 +139,11 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     (managedMcp) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-reply-" });
         yield* withFakeClaudeEnv(
           {
+            claudeConfig: { homePath: home },
+            configDirMustBe: home,
             output: JSON.stringify({ structured_output: { answer: "VERIFY Check the result." } }),
             managedMcp,
             cwdMustNotBe: process.cwd(),

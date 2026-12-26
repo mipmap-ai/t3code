@@ -133,7 +133,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         "if (check.requireArg !== null && !originalArgs.includes(` ${check.requireArg} `)) {",
         '  fail("missing arg: " + check.requireArg, 8);',
         "}",
-        "if (check.forbidArg !== null && originalArgs.includes(` ${check.forbidArg} `)) {",
+        "if (check.forbidArg !== null && (originalArgs.includes(` ${check.forbidArg} `) || args.some((arg) => arg.startsWith(`${check.forbidArg}=`)))) {",
         '  fail("forbidden arg: " + check.forbidArg, 9);',
         "}",
         'if (outputPath !== null) NodeFS.writeFileSync(outputPath, check.output + "\\n");',

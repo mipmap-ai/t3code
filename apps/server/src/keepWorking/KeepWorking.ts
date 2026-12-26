@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isCompactionCommandMessage,
   KeepWorkingError,
   MessageId,
   type KeepWorkingGetInput,
@@ -117,27 +118,47 @@ const make = Effect.gen(function* () {
   });
   const remove = (row: Row) =>
     sql`DELETE FROM ultra_keep_working WHERE thread_id = ${row.thread_id} AND generation = ${row.generation}`;
+  const disable = Effect.fnUntraced(function* (threadId: ThreadId) {
+    yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`;
+    running.get(threadId)?.();
+    return snapshot(threadId);
+  });
   const set: KeepWorking["Service"]["set"] = Effect.fn("KeepWorking.set")(
     function* ({ threadId, enabled }) {
-      if (enabled) {
-        const shell = yield* store.getThreadShell(threadId);
-        if (
-          !shell ||
-          shell.archivedAt ||
-          shell.deletedAt ||
-          (shell.handoff && shell.handoff.state !== "failed") ||
-          shell.delegatedFrom ||
-          shell.workflowRun ||
-          shell.goal?.status === "active"
-        ) {
-          return yield* new KeepWorkingError({ message: "This thread cannot start Keep working." });
-        }
-        const now = yield* Clock.currentTimeMillis;
-        yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, lower(hex(randomblob(16))), NULL, 'queued', '', ${now}, 0, '', 0, NULL) ON CONFLICT(thread_id) DO NOTHING`;
-      } else {
-        yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`;
-        running.get(threadId)?.();
+      if (!enabled) return yield* disable(threadId);
+      const shell = yield* store.getThreadShell(threadId);
+      if (
+        !shell ||
+        shell.archivedAt ||
+        shell.deletedAt ||
+        shell.settledOverride === "settled" ||
+        (shell.handoff && shell.handoff.state !== "failed") ||
+        shell.delegatedFrom ||
+        shell.workflowRun ||
+        shell.goal?.status === "active"
+      ) {
+        return yield* new KeepWorkingError({ message: "This thread cannot start Keep working." });
       }
+      // Rewind disarms the previous generation before its asynchronous work starts.
+      // Do not let a new generation act on the snapshot being discarded.
+      const [rewind] = yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE thread_id=${threadId} AND effect_type='provider-thread.rollback'
+          AND status IN ('pending','running') LIMIT 1`;
+      if (rewind) {
+        return yield* new KeepWorkingError({ message: "Wait for the thread rewind to finish." });
+      }
+      // Never leave a timer for a new message to inherit before the first tick.
+      if (
+        eligibility({
+          enabled,
+          status: shell.status,
+          stopped: shell.latestRunStopRequested === true,
+        }) === "off"
+      ) {
+        return yield* disable(threadId);
+      }
+      const now = yield* Clock.currentTimeMillis;
+      yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, lower(hex(randomblob(16))), NULL, 'queued', '', ${now}, 0, '', 0, NULL) ON CONFLICT(thread_id) DO NOTHING`;
       return yield* get({ threadId });
     },
     sql.withTransaction,
@@ -312,7 +333,7 @@ const make = Effect.gen(function* () {
       yield* save(row, row.status, row.detail);
       return;
     }
-    const { messages, thread } = yield* store.getThreadRecords(id, ["messages"], {
+    const { messages: candidates, thread } = yield* store.getThreadRecords(id, ["messages"], {
       assignmentMessagesOnly: true,
       recentMessageLimit: maxDirectMessages + 1,
     });
@@ -332,12 +353,15 @@ const make = Effect.gen(function* () {
         return;
       }
     }
+    // Compaction alone must never reopen work after a refusal.
+    const messages = candidates.filter((message) => !isCompactionCommandMessage(message));
     const current = initialMessage ?? (yield* store.getRunMessage(id, runId));
     if (
       messages.length === 0 ||
       !current ||
       current.context?.guest ||
       current.idleCompaction ||
+      isCompactionCommandMessage(current) ||
       current.workflowScript ||
       current.linkedSender ||
       current.senderThreadId
@@ -346,7 +370,7 @@ const make = Effect.gen(function* () {
       return;
     }
     const overflow = "Start a fresh context with the remaining assignment and constraints.";
-    if (messages.length > maxDirectMessages) {
+    if (candidates.length > maxDirectMessages) {
       yield* save(row, "needsInput", overflow);
       return;
     }

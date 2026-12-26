@@ -761,6 +761,8 @@ it.effect.each([
   "correction then status",
   "answer after clear",
   "decline then status",
+  "decline then manual compaction",
+  "decline then manual compaction then status",
   "decline then fresh assignment",
   "schedule",
   "scheduled restart",
@@ -778,6 +780,7 @@ it.effect.each([
     const declined = kind.startsWith("decline");
     const response = declined ? "Wrong fixture." : "Use only local fixtures.";
     const status = kind.endsWith("then status");
+    const compact = kind.includes("manual compaction");
     const fresh = kind === "decline then fresh assignment";
     const discarded = kind === "rollback" || kind === "side answer";
     const side = kind === "scheduled restart" || kind === "side answer" || kind === "schedule";
@@ -945,7 +948,9 @@ it.effect.each([
         ],
       });
     }
-    if (status) yield* appendDirect(["status?"]);
+    if (compact || status) {
+      yield* appendDirect([...(compact ? [" /COMPACT "] : []), ...(status ? ["status?"] : [])]);
+    }
     if (fresh) yield* appendDirect(["Check a different build."], true);
     const control = yield* enable;
     yield* TestClock.adjust("10 seconds");
@@ -953,6 +958,7 @@ it.effect.each([
       assert.equal(prompts.length, 1);
       const prompt = prompts[0] ?? "";
       if (declined) assert.include(prompt, "User refused");
+      assert.notInclude(prompt, "/COMPACT");
       assert.include(prompt, response);
       assert.isBelow(prompt.indexOf(response), prompt.indexOf("status?"));
     } else if (fresh) {
@@ -972,14 +978,17 @@ it.effect.each([
     assert.equal((yield* control.get({ threadId })).status, "needsInput");
     assert.equal(
       (yield* readThread).runs.length,
-      kind === "schedule" || status || fresh ? 2 : side || discarded || cleared ? 3 : 1,
+      (kind === "schedule" || status || fresh ? 2 : side || discarded || cleared ? 3 : 1) +
+        Number(compact),
     );
   }).pipe(
     Effect.provide(
       runtime((prompt) =>
         Effect.sync(() => {
           prompts.push(prompt);
-          return "INPUT Confirm fixture.";
+          return kind === "decline then manual compaction"
+            ? "CONTINUE Retry the task."
+            : "INPUT Confirm fixture.";
         }),
       ),
     ),
@@ -1576,4 +1585,72 @@ it.effect.each(["17 minutes", "18 minutes"] as const)(
       ),
     );
   },
+);
+it.effect("does not let a new generation start work during a rewind", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    const sink = yield* EventSink.EventSinkV2;
+    const outbox = yield* EffectOutboxV2;
+    const now = yield* DateTime.now;
+    const effectId = "effect:rollback";
+    const workerId = "rollback-worker";
+    const scopeId = CheckpointScopeId.make("scope:initial");
+    const checkpointId = CheckpointId.make("checkpoint:initial");
+    yield* sink.writeWithEffects({
+      events: [
+        {
+          id: EventId.make("event:rewind"),
+          type: "checkpoint.rollback-requested",
+          threadId,
+          occurredAt: now,
+          payload: { scopeId, checkpointId, requestedAt: now },
+        },
+      ],
+      effects: [
+        {
+          id: effectId,
+          commandId: CommandId.make("command:rewind"),
+          threadId,
+          request: {
+            type: "provider-thread.rollback",
+            providerThreadId: ProviderThreadId.make("provider:initial"),
+            scopeId,
+            checkpointId,
+          },
+        },
+      ],
+    });
+    assert.equal((yield* control.get({ threadId })).status, "off");
+    const pending = yield* Effect.isFailure(control.set({ threadId, enabled: true }));
+    yield* outbox.claimNext({ workerId });
+    const running = yield* Effect.isFailure(control.set({ threadId, enabled: true }));
+    yield* TestClock.adjust("10 seconds");
+    assert.equal((yield* readThread).runs.length, 1);
+    assert.isTrue(pending);
+    assert.isTrue(running);
+    assert.isTrue(yield* outbox.fail({ effectId, workerId, error: "rewind failed" }));
+    assert.equal((yield* control.get({ threadId })).status, "off");
+    yield* control.set({ threadId, enabled: true });
+    yield* TestClock.adjust("5 seconds");
+    assert.equal((yield* readThread).runs.length, 2);
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Check the parser.")))),
+);
+
+it.effect.each(["cancelled", "interrupted", "rolled_back"] as const)(
+  "reports off immediately when enabled on a stopped run (%s)",
+  (status) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const run = (yield* readThread).runs[0]!;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [runEvent("event:stopped", "run.updated", { ...run, status })],
+      });
+      const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      assert.equal((yield* control.set({ threadId, enabled: true })).status, "off");
+      yield* appendDirect(["Another task."]);
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* control.get({ threadId })).status, "off");
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Check the parser.")))),
 );
