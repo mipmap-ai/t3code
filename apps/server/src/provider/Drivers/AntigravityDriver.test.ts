@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { expect, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   EnvironmentId,
@@ -17,6 +17,7 @@ import {
   type ProviderInstallState,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { AcpScript } from "@t3tools/provider-acp/testing";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -131,6 +132,7 @@ const makeTestInstallation = (
 const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   options: {
     readonly config?: Partial<AntigravitySettings>;
+    readonly agentScript?: URL;
     /** Extra instance variables, such as ones a parent T3 turn already exported. */
     readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
     readonly installState?: ProviderInstallState;
@@ -159,7 +161,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-driver-" });
   const instanceId = ProviderInstanceId.make(path.basename(root));
   const mockAgentPath = yield* path.fromFileUrl(
-    new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+    options.agentScript ?? new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
   );
   const requestLog = path.join(root, "requests.jsonl");
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
@@ -429,6 +431,68 @@ const layerTest = ProviderHostLive.layer.pipe(
 );
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
+  it.effect.skipIf(windowsHost)(
+    "forwards a read-only Bot reply through the enabled driver to Neon",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const sessionId = "12345678-aaaa-4000-8123-111122223333";
+        const model = "gemini-4-neon";
+        const prompt = "Check the frozen archive.";
+        const answer = "VERIFY Inspect the archive.";
+        const models = ["gemini-test-low", model];
+        const entries = [
+          AcpScript.outbound("initialize"),
+          AcpScript.answer("initialize", { protocolVersion: 1, agentCapabilities: {} }),
+          AcpScript.outbound("authenticate", { methodId: "oauth-personal" }),
+          AcpScript.answer("authenticate", {}),
+          AcpScript.outbound("session/new", { cwd: "<workspace>", mcpServers: [] }),
+          AcpScript.answer("session/new", {
+            sessionId,
+            configOptions: [
+              AcpScript.selectOption("mode", "mode", "default", ["default"]),
+              AcpScript.selectOption("model", "model", "gemini-test-low", models),
+            ],
+          }),
+          ...AcpScript.setConfig(sessionId, "model", model, [
+            AcpScript.selectOption("model", "model", model, models),
+          ]),
+          AcpScript.outbound("session/prompt", {
+            sessionId,
+            prompt: [{ type: "text", text: `<any>${prompt}<any>` }],
+          }),
+          AcpScript.update(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: JSON.stringify({ answer }) },
+          }),
+          AcpScript.answer("session/prompt", { stopReason: "end_turn" }),
+        ];
+        const transcript = path.join(home, "transcript.json");
+        yield* fs.writeFileString(transcript, JSON.stringify({ scenario: "bot-reply", entries }));
+        const h = yield* makeHarness({
+          agentScript: new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
+          environment: [
+            { name: "HOME", value: home },
+            { name: "T3_ACP_REPLAY_TRANSCRIPT_PATH", value: transcript },
+            { name: "T3_ACP_REPLAY_STATUS_PATH", value: path.join(home, "status.json") },
+          ],
+        });
+        const { generateBotReply } = h.instance.textGeneration;
+        assert.isDefined(generateBotReply, "Antigravity must register read-only Bot replies");
+        const reply = yield* generateBotReply({
+          cwd: home,
+          projectId: ProjectId.make("project-a"),
+          modelSelection: { instanceId: h.instance.instanceId, model },
+          prompt,
+        });
+        expect(reply).toEqual({ answer });
+        expect(h.releases).toEqual([h.first.version]);
+        yield* h.assertClosed;
+      }),
+  );
+
   it.effect.skipIf(windowsHost)(
     "refreshes the selected executable and limits form capabilities to chat",
     () =>

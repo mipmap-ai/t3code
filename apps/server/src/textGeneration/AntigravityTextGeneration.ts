@@ -101,10 +101,22 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
     return true;
   });
 
-  const available = isAntigravityTextGenerationAvailable(options.profileDirectory).pipe(
-    Effect.provideService(FileSystem.FileSystem, fs),
-    Effect.provideService(Path.Path, path),
-  );
+  const requireSafeProfile = (operation: TextGenerationError["operation"]) =>
+    isAntigravityTextGenerationAvailable(options.profileDirectory).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.flatMap((available) =>
+        available
+          ? Effect.void
+          : Effect.fail(
+              new TextGenerationError({
+                operation,
+                detail:
+                  "Antigravity text generation is unavailable for profiles with hooks or MCP configuration. Select another system model.",
+              }),
+            ),
+      ),
+    );
 
   const runAntigravityJson = Effect.fn("AntigravityTextGeneration.runJson")(
     function* <S extends Schema.Top>(input: TextGenerationOperations.Request<S>) {
@@ -112,13 +124,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
       const scope = yield* Scope.make();
       yield* Effect.addFinalizer((exit) => Scope.close(scope, exit));
       const helper = Effect.gen(function* () {
-        if (!(yield* available)) {
-          return yield* new TextGenerationError({
-            operation,
-            detail:
-              "Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model.",
-          });
-        }
+        yield* requireSafeProfile(operation);
 
         const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-text-" });
         let sessionId: string | undefined;
@@ -208,6 +214,8 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
           );
 
           return yield* Effect.gen(function* () {
+            // Preparing the runtime can link or copy the user's MCP configuration.
+            yield* requireSafeProfile(operation);
             const started = yield* runtime.start();
             sessionId = started.sessionId;
             if (!isNativeSessionId(sessionId)) {
