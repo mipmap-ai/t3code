@@ -1,4 +1,4 @@
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import {
   botAutoSettle,

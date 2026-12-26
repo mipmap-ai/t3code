@@ -10,7 +10,8 @@ import {
 } from "@t3tools/client-runtime/state/thread-repositories";
 import { AuthFilesystemReadScope } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useMemo } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";

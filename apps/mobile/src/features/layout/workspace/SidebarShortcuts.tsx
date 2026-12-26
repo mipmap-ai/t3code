@@ -2,7 +2,7 @@ import { useNavigation } from "@react-navigation/native";
 import { openSettings } from "../../settings/settings-navigation";
 import { useAtomValue } from "@effect/atom-react";
 import { layoutShortcuts } from "@t3tools/client-runtime/navigation-entries";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { ScrollView } from "react-native";

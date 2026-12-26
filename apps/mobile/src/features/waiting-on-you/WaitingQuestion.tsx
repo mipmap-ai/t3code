@@ -20,7 +20,7 @@ import {
 } from "@t3tools/client-runtime/state/waiting-on-you";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { textDirection } from "@t3tools/shared/textDirection";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, Var } from "gt-react-native";
 import { Pressable, View } from "react-native";
 

@@ -7,7 +7,7 @@ import {
   toggleBotPin,
   type BotPreferences,
 } from "@t3tools/client-runtime/bot-preferences";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { mobilePreferencesAtom, saveMobilePreferences } from "./preferences";
 import { useAtomCommand } from "./use-atom-command";

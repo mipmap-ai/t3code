@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { botColor, botThreadDisplay, threadBot } from "@t3tools/client-runtime/bot-editor";
 import { serverEnvironment } from "../../state/server.ts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";

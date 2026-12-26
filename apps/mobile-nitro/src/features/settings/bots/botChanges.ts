@@ -24,7 +24,7 @@ import {
   type EnvironmentId,
   type ScheduledTaskListResult,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect } from "react";
 
 import { randomUUID, t3Platform } from "../../../platform/native.ts";

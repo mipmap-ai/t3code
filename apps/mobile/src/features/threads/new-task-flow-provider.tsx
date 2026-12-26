@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/load-balancing";
 import { neverAutoEnvironments } from "@t3tools/client-runtime/never-auto";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
@@ -38,7 +38,7 @@ import {
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
 import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triagePrompt";
 import * as Arr from "effect/Array";
-import { pipe } from "effect/Function";
+import * as Function from "effect/Function";
 
 import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
@@ -397,7 +397,7 @@ export function NewTaskFlowProvider(
     projects.some((project) => project.environmentId === selectedEnvironmentIdOverride)
       ? selectedEnvironmentIdOverride
       : (projects[0]?.environmentId ?? null));
-  const projectsForEnvironment = pipe(
+  const projectsForEnvironment = Function.pipe(
     projects,
     Arr.filter((project) => project.environmentId === selectedEnvironmentId),
   );
@@ -482,7 +482,7 @@ export function NewTaskFlowProvider(
   });
   const branchesLoading = branchState.isPending && branchState.data === null;
   const allBranchRefs = branchState.refs;
-  const availableBranches = pipe(
+  const availableBranches = Function.pipe(
     allBranchRefs,
     Arr.filter((branch) => !branch.isRemote),
   );

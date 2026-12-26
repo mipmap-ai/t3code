@@ -31,7 +31,8 @@ import {
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Share, View } from "react-native";

@@ -14,7 +14,7 @@ import type { BotFleetHost } from "@t3tools/client-runtime/bot-fleet";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useGT } from "gt-react-native";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import * as Dialog from "../../../components/ui/Dialog";
 

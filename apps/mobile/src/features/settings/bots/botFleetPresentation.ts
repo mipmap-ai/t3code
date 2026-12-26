@@ -13,7 +13,7 @@ import type {
   ScheduledTask,
   ScheduledTaskListResult,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, type Msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../../i18n/messages";

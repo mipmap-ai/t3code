@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useRoute } from "nitro-ui-navigation";
 
 import type { SettingsRoutes } from "../../../routes.ts";

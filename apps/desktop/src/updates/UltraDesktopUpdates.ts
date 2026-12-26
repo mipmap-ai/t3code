@@ -1,4 +1,5 @@
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type {
   DesktopUpdateActionResult,
   DesktopUpdateChannel,

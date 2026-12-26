@@ -11,7 +11,7 @@ import {
   isPrivateNetworkHost,
   isTailnetHost,
 } from "@t3tools/shared/hostClassification";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, type M } from "gt-react";
 
 import type { EnvironmentPresentation } from "../../state/environments";

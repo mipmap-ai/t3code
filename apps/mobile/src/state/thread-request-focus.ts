@@ -1,6 +1,6 @@
 import type { ScopedThreadRef, RuntimeRequestId } from "@t3tools/contracts";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 export interface ThreadRequestFocus extends ScopedThreadRef {
   readonly requestId: RuntimeRequestId;

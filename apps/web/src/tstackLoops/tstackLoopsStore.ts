@@ -7,8 +7,9 @@ import { TstackLoopsStatusResponse, type EnvironmentId } from "@t3tools/contract
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { Atom } from "effect/reactivity";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Atom from "effect/reactivity/Atom";
 
 import { environmentCatalog } from "../connection/catalog";
 import { layerForCurrentOrigin } from "../environments/primary/httpLayer";

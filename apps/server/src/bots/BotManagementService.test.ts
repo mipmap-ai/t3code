@@ -47,8 +47,11 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientResponse, HttpServer } from "effect/http";
-import { McpSchema, McpServer } from "effect/ai";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpServer from "effect/http/HttpServer";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 
 import * as ModelRoutingInMemory from "../../testkit/ModelRoutingInMemory.ts";
 import { ModelRoutingService } from "../modelRouting/service.ts";

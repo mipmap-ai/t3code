@@ -1,6 +1,6 @@
 import type { DesktopPatchUpdateState } from "@t3tools/contracts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { createDesktopPatchUpdateStateAtom } from "./desktopPatchUpdate";

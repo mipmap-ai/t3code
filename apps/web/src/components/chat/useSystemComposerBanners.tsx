@@ -8,7 +8,7 @@ import {
   AVAILABLE_CONNECTION_STATE,
   type EnvironmentConnectionPresentation,
 } from "@t3tools/client-runtime/connection";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";

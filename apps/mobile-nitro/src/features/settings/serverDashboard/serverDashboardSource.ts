@@ -6,7 +6,8 @@ import {
   type UltraDashboardSnapshot,
   type UltraHostResourceHistory,
 } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useNavigation } from "nitro-ui-navigation";
 import { useSyncExternalStore } from "react";
 

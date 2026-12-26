@@ -4,7 +4,8 @@ import {
   connectionCatalogDisplayUrl,
   hasRelayRoute,
 } from "@t3tools/client-runtime/connection";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useMessages } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
 import { memo } from "react";

@@ -15,7 +15,7 @@ import {
 } from "@t3tools/client-runtime/bot-run-live";
 import { createBotConfigurationScopeAtom } from "@t3tools/client-runtime/bot-configuration-scope";
 import type { EnvironmentId, ScopedThreadRef, ServerProvider } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 

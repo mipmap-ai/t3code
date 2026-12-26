@@ -1,5 +1,5 @@
 import { startNeverAutoMigration } from "@t3tools/client-runtime/never-auto";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { preferencesAtom } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";

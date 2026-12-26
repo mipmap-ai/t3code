@@ -13,7 +13,7 @@ import {
 } from "@t3tools/client-runtime/bot-configuration-scope";
 import { resolveManagedBot } from "@t3tools/client-runtime/bot-manage-groups";
 import type { EnvironmentId, ServerProvider, ServerProviderModel } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useMemo } from "react";
 
 import { msg } from "gt-i18n";

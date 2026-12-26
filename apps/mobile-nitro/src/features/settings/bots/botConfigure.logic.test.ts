@@ -23,7 +23,9 @@ import {
   type UltraBot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { m } from "../../../i18n/messages.ts";
 import {

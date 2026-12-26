@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { useEffect, useState } from "react";
 
 import { layerForCurrentOrigin } from "../../../environments/primary/httpLayer";

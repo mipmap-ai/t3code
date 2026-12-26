@@ -1,7 +1,7 @@
 import type { WaitingThread } from "@t3tools/client-runtime/state/waiting-on-you";
 import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { useRightPanelStore } from "../../rightPanelStore";

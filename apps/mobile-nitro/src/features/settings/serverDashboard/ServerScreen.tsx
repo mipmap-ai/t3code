@@ -33,7 +33,9 @@ import {
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg, part, plural } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 import { useRoute } from "nitro-ui-navigation";

@@ -12,7 +12,8 @@ import {
 } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useState, useSyncExternalStore } from "react";
 
 import { environmentCatalog } from "../connection/catalog";

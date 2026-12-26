@@ -6,7 +6,9 @@ import {
   type UltraQuestionLookup,
 } from "@t3tools/contracts";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { Effect, Schema, Option } from "effect";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
 const decodeQuestion = Schema.decodeUnknownOption(

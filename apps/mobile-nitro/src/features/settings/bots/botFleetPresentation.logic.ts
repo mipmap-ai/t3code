@@ -14,7 +14,7 @@ import type {
   BotFleetWindow,
   EnvironmentId,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 
 import type { MessageResolver } from "../../../i18n/messages.ts";

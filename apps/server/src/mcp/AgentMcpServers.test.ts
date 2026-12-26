@@ -1,4 +1,4 @@
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import { makeStatusReader } from "./ThreadStatusMap.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";

@@ -9,7 +9,7 @@ import {
   type UltraBot,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { buildBotFleet } from "./botFleet.ts";

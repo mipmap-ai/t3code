@@ -13,7 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/waiting-on-you";
 import type { ProviderApprovalDecision, ScopedThreadRef } from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
-import type { AtomRegistry } from "effect/reactivity";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import type { MessageResolver } from "../../i18n/messages";

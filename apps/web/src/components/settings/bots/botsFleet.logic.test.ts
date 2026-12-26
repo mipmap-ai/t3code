@@ -3,7 +3,7 @@ import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connect
 import { BotFleetResult, EnvironmentId, ScheduledTaskListResult } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

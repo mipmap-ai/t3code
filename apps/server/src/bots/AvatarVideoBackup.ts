@@ -1,9 +1,14 @@
 import { managedCapabilityDenial } from "@t3tools/contracts";
-import { McpClient, McpProtocol, type McpSchema } from "effect/ai";
+import * as McpClient from "effect/ai/McpClient";
+import * as McpProtocol from "effect/ai/McpProtocol";
+import type * as McpSchema from "effect/ai/McpSchema";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { FetchHttpClient, HttpClient, HttpClientResponse, HttpIncomingMessage } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";

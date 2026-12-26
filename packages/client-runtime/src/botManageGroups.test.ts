@@ -4,7 +4,7 @@ import {
   type BotConfigPatchResult,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it } from "vite-plus/test";
 
 import {

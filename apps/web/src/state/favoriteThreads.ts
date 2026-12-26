@@ -3,7 +3,7 @@ import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { environmentPresentations } from "./presentation";
 

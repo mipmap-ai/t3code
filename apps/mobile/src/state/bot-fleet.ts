@@ -13,7 +13,8 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { createBotCommandAccessAtom } from "../features/settings/bots/botFleetPresentation";
 import { appAtomRegistry } from "./atom-registry";

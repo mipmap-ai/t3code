@@ -23,8 +23,16 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Base64 from "effect/encoding/Base64";
 import { jpegPreview, thumbnail } from "./UltraPushThumbnail.ts";
-import { DateTime, Result, Effect, Fiber, FileSystem, Layer, Option, Ref } from "effect";
-import { HttpRouter, HttpServerRequest } from "effect/http";
+import * as DateTime from "effect/DateTime";
+import * as Result from "effect/Result";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as TestClock from "effect/testing/TestClock";
 import { makeDpopKey } from "../auth/dpop.testkit.ts";
 import * as Auth from "../auth/EnvironmentAuth.ts";

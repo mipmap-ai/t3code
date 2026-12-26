@@ -8,7 +8,7 @@ import {
   type ModelRoutingSettingsRoute,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
 

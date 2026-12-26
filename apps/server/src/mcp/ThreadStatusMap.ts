@@ -1,5 +1,7 @@
 import { ThreadStatusMap } from "@t3tools/contracts";
-import { Clock, Effect, Schema } from "effect";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 const response = Schema.Struct({
   result: Schema.Struct({

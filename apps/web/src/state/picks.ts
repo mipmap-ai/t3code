@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { createPicksEnvironmentAtoms } from "@t3tools/client-runtime/state/picks";
 import type { EnvironmentId, PicksBatchSummary } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";

@@ -8,7 +8,7 @@ import {
   ultraFleetRow,
   type UltraFleetRow,
 } from "@t3tools/client-runtime/state/ultra-server-dashboard";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

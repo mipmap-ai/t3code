@@ -7,8 +7,9 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { Atom } from "effect/reactivity";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Atom from "effect/reactivity/Atom";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { FlaskConicalIcon, LoaderCircleIcon } from "lucide-react";

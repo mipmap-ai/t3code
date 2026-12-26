@@ -1,5 +1,9 @@
 import { RunId, ThreadId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
-import { DateTime, Effect, Option, Schema, Semaphore } from "effect";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import type { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 
 const revision = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/));

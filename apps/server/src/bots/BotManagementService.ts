@@ -45,8 +45,8 @@ import * as Path from "effect/Path";
 import * as RcMap from "effect/RcMap";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
-import { Tool } from "effect/ai";
-import { HttpClient } from "effect/http";
+import * as Tool from "effect/ai/Tool";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
