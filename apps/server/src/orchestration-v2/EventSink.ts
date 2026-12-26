@@ -12,7 +12,6 @@ import {
   RuntimeRequestId,
   NodeId,
   type ProjectId,
-  ProviderUserInputAnswers,
   ThreadId,
   ThreadTokenUsageSnapshot,
 } from "@t3tools/contracts";
@@ -21,6 +20,7 @@ import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Deferred from "effect/Deferred";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as Statement from "effect/sql/Statement";
@@ -455,29 +455,33 @@ const layerBase: Layer.Layer<
         });
       });
 
-    // Live adapters report a resolved question from their own pending copy, which
-    // never carries the user's answer. Keep the answer the orchestrator recorded.
-    const decodeStoredAnswers = Schema.decodeUnknownEffect(
-      Schema.fromJsonString(ProviderUserInputAnswers),
-    );
     // The enclosing write span already traces this projection bookkeeping.
     const keepRecordedAnswer = Effect.fnUntraced(function* (
       event: OrchestrationV2DomainEvent,
     ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
-      if (
-        event.type === "runtime-request.updated" &&
-        event.payload.kind === "user_input" &&
-        event.payload.answers === undefined
-      ) {
-        const rows = yield* sql<{ readonly answers: string | null }>`
-          SELECT json_extract(payload_json, '$.answers') AS answers
-          FROM orchestration_v2_projection_runtime_requests
-          WHERE thread_id = ${event.threadId} AND runtime_request_id = ${event.payload.id}
-        `;
-        const stored = rows[0]?.answers;
-        if (stored != null) {
-          const answers = yield* decodeStoredAnswers(stored);
-          return { ...event, payload: { ...event.payload, answers } };
+      if (event.type === "runtime-request.updated") {
+        const echo = event.payload;
+        if (echo.status === "pending" || echo.responseCapability.type === "message") return event;
+        // Pi and OpenCode echo the pending snapshot after a response commits. A
+        // rejection can come back as cancellation. Session cleanup can also expire a
+        // stale snapshot. Neither may erase a response or move it past a later instruction.
+        const recorded = yield* projectionStore.getRuntimeRequest(event.threadId, echo.id);
+        if (
+          recorded?.status === "resolved" &&
+          recorded.responseCapability.type === "live" &&
+          (echo.responseCapability.type === "not_resumable" ||
+            recorded.responseCapability.providerSessionId ===
+              echo.responseCapability.providerSessionId) &&
+          Equal.equals(recorded.nativeRequestRef, echo.nativeRequestRef) &&
+          recorded.kind === echo.kind &&
+          recorded.nodeId === echo.nodeId &&
+          recorded.providerTurnId === echo.providerTurnId &&
+          DateTime.toEpochMillis(recorded.createdAt) === DateTime.toEpochMillis(echo.createdAt) &&
+          (recorded.answers !== undefined ||
+            recorded.decision !== undefined ||
+            recorded.feedback !== undefined)
+        ) {
+          return { ...event, payload: recorded };
         }
       }
       if (
