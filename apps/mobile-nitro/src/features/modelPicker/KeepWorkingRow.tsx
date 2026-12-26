@@ -20,15 +20,15 @@ export function KeepWorkingRow({ environmentId, threadId }: ScopedThreadRef) {
   const query = useAtomValue(serverEnvironment.keepWorking({ environmentId, input: { threadId } }));
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  const enabled = query._tag === "Success" && query.value.enabled;
-  const disabled = !allowed || saving || query._tag !== "Success";
+  const state = query._tag === "Success" ? query.value : null;
+  const disabled = !allowed || saving || !state;
 
   const toggle = async () => {
     if (disabled) return;
     setSaving(true);
     const result = await runAtomCommand(appAtomRegistry, serverEnvironment.setKeepWorking, {
       environmentId,
-      input: { threadId, enabled: !enabled },
+      input: { threadId, enabled: !state.enabled },
     });
     setFailed(result._tag === "Failure");
     setSaving(false);
@@ -50,18 +50,20 @@ export function KeepWorkingRow({ environmentId, threadId }: ScopedThreadRef) {
         <Text fontSize={16} color={theme.foreground}>
           {m(msg("Keep working"))}
         </Text>
-        {query._tag === "Success" ? (
-          <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
-            {keepWorkingDescription(query.value, m)}
-          </Text>
-        ) : null}
-        {failed || query._tag === "Failure" ? (
+        <Text fontSize={12} color={theme.secondary} numberOfLines={0}>
+          {state
+            ? keepWorkingDescription(state, m)
+            : query._tag === "Failure"
+              ? m(msg("Unavailable"))
+              : m(msg("Checking…"))}
+        </Text>
+        {failed && state ? (
           <Text fontSize={12} color={theme.warningForeground} numberOfLines={0}>
             {m(msg("Could not update Keep working."))}
           </Text>
         ) : null}
       </View>
-      <SwitchGlyph classic on={enabled} disabled={disabled} />
+      {state ? <SwitchGlyph classic on={state.enabled} disabled={disabled} /> : null}
     </Pressable>
   );
 }

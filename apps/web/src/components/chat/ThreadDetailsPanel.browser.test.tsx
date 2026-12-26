@@ -13,6 +13,7 @@ import {
   type ThreadPullRequestLink,
   type VcsRef,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -503,7 +504,9 @@ it("targets the current thread, follows host updates and can turn off during a w
     detail: "",
     nextCheckAt: null,
   };
-  const snapshot = Atom.make(AsyncResult.success<KeepWorkingSnapshot>(initial));
+  const snapshot = Atom.make<AsyncResult.AsyncResult<KeepWorkingSnapshot, Error>>(
+    AsyncResult.success(initial),
+  );
   state.keepWorking = snapshot;
   await using _screen = await render(<Panel fixture={fixture} />);
   const control = page.getByRole("checkbox", { name: "Keep working" });
@@ -531,4 +534,12 @@ it("targets the current thread, follows host updates and can turn off during a w
     environmentId: threadRef.environmentId,
     input: { threadId: threadRef.threadId, enabled: false },
   });
+  appAtomRegistry.set(snapshot, AsyncResult.initial(true));
+  await expect.element(control).not.toBeInTheDocument();
+  appAtomRegistry.set(snapshot, AsyncResult.failure(Cause.fail(new Error("Host unavailable"))));
+  await expect.element(page.getByText("Host unavailable")).toBeInTheDocument();
+  await expect.element(control).not.toBeInTheDocument();
+  appAtomRegistry.set(snapshot, AsyncResult.success(initial));
+  await expect.element(control).not.toBeChecked();
+  expect(state.recordChange).toHaveBeenCalledTimes(2);
 });

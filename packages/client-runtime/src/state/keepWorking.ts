@@ -2,22 +2,56 @@ import { type KeepWorkingSnapshot, WS_METHODS } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
-import type { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { type M, msg } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
-import { createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily } from "./runtime.ts";
+import type { EnvironmentConnection } from "./environmentSessions.ts";
+import {
+  createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
+  environmentConnectionAtom,
+} from "./runtime.ts";
 
 export function createKeepWorkingAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
-  const keepWorking = createEnvironmentRpcQueryAtomFamily(runtime, {
+  const read = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:thread:keep-working",
     tag: WS_METHODS.keepWorkingGet,
     staleTimeMs: 0,
     refreshIntervalMs: 10_000,
     idleTtlMs: 0,
   });
+  const views = new WeakMap<ReturnType<typeof read>, ReturnType<typeof read>>();
+  const keepWorking: typeof read = (target, mountScope) => {
+    const query = read(target, mountScope);
+    const existing = views.get(query);
+    if (existing) return existing;
+    const connection = environmentConnectionAtom(runtime, target.environmentId);
+    const view = Atom.transform(query, (get) => {
+      const result = get(query);
+      const current = AsyncResult.getOrElse(get(connection), () => null);
+      if (result._tag !== "Success") return { confirmed: null, result };
+
+      // Both polling and reconnect retain a waiting success. Only a poll has
+      // a settled answer from this same connection.
+      const previous = Option.getOrUndefined(
+        get.self<{ confirmed: EnvironmentConnection | null }>(),
+      );
+      if (
+        current === null ||
+        current[0].phase !== "connected" ||
+        Option.isNone(current[1]) ||
+        (result.waiting && previous?.confirmed !== current)
+      ) {
+        return { confirmed: null, result: AsyncResult.initial(true) };
+      }
+      return { confirmed: current, result };
+    }).pipe(Atom.map(({ result }) => result));
+    views.set(query, view);
+    return view;
+  };
   const setKeepWorking = createEnvironmentRpcCommand(runtime, {
     label: "environment-command:thread:keep-working",
     tag: WS_METHODS.keepWorkingSet,

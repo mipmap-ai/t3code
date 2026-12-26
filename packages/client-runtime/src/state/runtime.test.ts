@@ -3,6 +3,8 @@ import { vi } from "vite-plus/test";
 import {
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
   EnvironmentId,
+  ThreadId,
+  type KeepWorkingSnapshot,
   type ReviewDiffPreviewInput,
   type ReviewDiffPreviewResult,
   type PreviewEvent,
@@ -38,6 +40,7 @@ import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type * as RpcSession from "../rpc/session.ts";
+import { createKeepWorkingAtoms } from "./keepWorking.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
 import { createPreviewEnvironmentAtoms } from "./preview.ts";
 import type { QueryPersistence } from "./queryPersistence.ts";
@@ -2182,6 +2185,64 @@ describe("environment query lifecycle", () => {
           suspendOnWaiting: true,
         }),
       ).toBe("updated");
+    }),
+  );
+
+  it.effect("allows Keep working during polling but requires a fresh read after reconnect", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const threadId = ThreadId.make("thread");
+      const on: KeepWorkingSnapshot = {
+        threadId,
+        enabled: true,
+        status: "working",
+        detail: "",
+        nextCheckAt: null,
+      };
+      const off: KeepWorkingSnapshot = { ...on, enabled: false, status: "off" };
+      const poll = yield* Deferred.make<typeof on>();
+      const reconnect = yield* Deferred.make<typeof on, TestQueryError>();
+      const read = vi
+        .fn()
+        .mockReturnValueOnce(Effect.succeed(on))
+        .mockReturnValueOnce(Deferred.await(poll))
+        .mockReturnValueOnce(Deferred.await(reconnect))
+        .mockReturnValue(Effect.succeed(off));
+      const rpcSession = {
+        client: { [WS_METHODS.keepWorkingGet]: read },
+      } as unknown as RpcSession.RpcSession;
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, { rpcSession });
+      const { keepWorking } = createKeepWorkingAtoms(harness.runtime);
+      const atom = keepWorking({
+        environmentId: QUERY_ENVIRONMENT.environmentId,
+        input: { threadId },
+      });
+      const registry = yield* mountEnvironmentQuery(atom);
+      const answer = readEnvironmentQuery(registry, atom);
+      expect(yield* answer).toEqual(on);
+
+      vi.advanceTimersByTime(10_000);
+      expect(registry.get(atom)).toMatchObject({ _tag: "Success", waiting: true, value: on });
+      yield* Deferred.succeed(poll, on);
+      expect(yield* answer).toEqual(on);
+
+      yield* SubscriptionRef.set(
+        harness.supervisorState,
+        queryConnectionState({ phase: "connecting", stage: "opening" }),
+      );
+      yield* Effect.yieldNow;
+      expect(registry.get(atom)).toMatchObject({ _tag: "Initial", waiting: true });
+      yield* SubscriptionRef.set(harness.supervisorState, queryConnectionState({ generation: 2 }));
+      yield* Effect.yieldNow;
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(registry.get(atom)).toMatchObject({ _tag: "Initial", waiting: true });
+
+      yield* Deferred.fail(reconnect, new TestQueryError({ message: "Read failed" }));
+      yield* Effect.yieldNow;
+      expect(registry.get(atom)._tag).toBe("Failure");
+      registry.refresh(atom);
+      expect(yield* answer).toEqual(off);
     }),
   );
 

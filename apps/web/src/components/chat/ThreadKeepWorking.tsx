@@ -28,7 +28,7 @@ export function ThreadKeepWorking({ environmentId, threadId }: ScopedThreadRef) 
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const id = useId();
-  const state = query.data;
+  const state = query.isSuccess ? query.data : null;
   if (!supported || !allowed || (!state && !query.error)) return null;
 
   const change = async (enabled: boolean) => {
@@ -45,14 +45,16 @@ export function ThreadKeepWorking({ environmentId, threadId }: ScopedThreadRef) 
         htmlFor={id}
         className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-1.5 hover:bg-muted/50"
       >
-        <Checkbox
-          id={id}
-          aria-label={label}
-          aria-describedby={`${id}-status`}
-          checked={state?.enabled ?? false}
-          disabled={!query.isSuccess || saving}
-          onCheckedChange={(enabled) => void change(enabled)}
-        />
+        {state ? (
+          <Checkbox
+            id={id}
+            aria-label={label}
+            aria-describedby={`${id}-status`}
+            checked={state.enabled}
+            disabled={saving}
+            onCheckedChange={(enabled) => void change(enabled)}
+          />
+        ) : null}
         <span className="min-w-0 text-sm leading-4 font-medium text-foreground/80">
           {label}
           <span
