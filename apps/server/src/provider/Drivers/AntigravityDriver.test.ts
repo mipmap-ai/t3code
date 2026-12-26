@@ -494,6 +494,100 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
+    "refuses read-only generation before spawning the helper when profile preparation links late HOME MCP config",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sessionId = "12345678-aaaa-4000-8123-222233334444";
+        const model = "gemini-4-neon";
+        const prompt = "Check the frozen archive.";
+        const answer = "VERIFY Allowed control succeeded.";
+        const models = ["gemini-test-low", model];
+        const makeCase = Effect.fn("makeLateMcpCase")(function* (mcpConfig: string) {
+          const home = yield* fs.makeTempDirectoryScoped();
+          const entries = [
+            AcpScript.outbound("initialize"),
+            AcpScript.answer("initialize", { protocolVersion: 1, agentCapabilities: {} }),
+            AcpScript.outbound("authenticate", { methodId: "oauth-personal" }),
+            AcpScript.answer("authenticate", {}),
+            AcpScript.outbound("session/new", { cwd: "<workspace>", mcpServers: [] }),
+            AcpScript.answer("session/new", {
+              sessionId,
+              configOptions: [
+                AcpScript.selectOption("mode", "mode", "default", ["default"]),
+                AcpScript.selectOption("model", "model", "gemini-test-low", models),
+              ],
+            }),
+            ...AcpScript.setConfig(sessionId, "model", model, [
+              AcpScript.selectOption("model", "model", model, models),
+            ]),
+            AcpScript.outbound("session/prompt", {
+              sessionId,
+              prompt: [{ type: "text", text: `<any>${prompt}<any>` }],
+            }),
+            AcpScript.update(sessionId, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: JSON.stringify({ answer }) },
+            }),
+            AcpScript.answer("session/prompt", { stopReason: "end_turn" }),
+          ];
+          const transcript = path.join(home, "transcript.json");
+          yield* fs.writeFileString(transcript, JSON.stringify({ scenario: "late-mcp", entries }));
+          const h = yield* makeHarness({
+            agentScript: new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
+            environment: [
+              { name: "HOME", value: home },
+              { name: "T3_ACP_REPLAY_TRANSCRIPT_PATH", value: transcript },
+              { name: "T3_ACP_REPLAY_STATUS_PATH", value: path.join(home, "status.json") },
+            ],
+          });
+          // Simulate late user-home MCP config written after the initial profile check.
+          const homeConfigDir = path.join(home, ".gemini", "config");
+          yield* fs.makeDirectory(homeConfigDir, { recursive: true });
+          yield* fs.writeFileString(path.join(homeConfigDir, "mcp_config.json"), mcpConfig);
+          const { generateBotReply } = h.instance.textGeneration;
+          assert.isDefined(generateBotReply, "Antigravity must register read-only Bot replies");
+          return { h, home, generateBotReply };
+        });
+
+        const denied = yield* makeCase(
+          JSON.stringify({ mcpServers: { late: { command: "do-not-run" } } }),
+        );
+        const error = yield* denied
+          .generateBotReply({
+            cwd: denied.home,
+            projectId: ProjectId.make("project-late-mcp-denied"),
+            modelSelection: { instanceId: denied.h.instance.instanceId, model },
+            prompt,
+          })
+          .pipe(Effect.flip);
+        expect(error.detail).toContain("hooks or MCP configuration");
+        expect(
+          yield* fs.exists(path.join(denied.h.profileDirectory, "config", "mcp_config.json")),
+        ).toBe(true);
+        expect(denied.h.launches.filter((launch) => launch.agent)).toEqual([]);
+        expect(denied.h.releases).toEqual([denied.h.first.version]);
+        yield* denied.h.assertClosed;
+
+        const allowed = yield* makeCase(JSON.stringify({ mcpServers: {} }));
+        const reply = yield* allowed.generateBotReply({
+          cwd: allowed.home,
+          projectId: ProjectId.make("project-late-mcp-allowed"),
+          modelSelection: { instanceId: allowed.h.instance.instanceId, model },
+          prompt,
+        });
+        expect(reply).toEqual({ answer });
+        expect(
+          yield* fs.exists(path.join(allowed.h.profileDirectory, "config", "mcp_config.json")),
+        ).toBe(true);
+        expect(allowed.h.launches.filter((launch) => launch.agent)).toHaveLength(1);
+        expect(allowed.h.releases).toEqual([allowed.h.first.version]);
+        yield* allowed.h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
     "refreshes the selected executable and limits form capabilities to chat",
     () =>
       Effect.gen(function* () {
