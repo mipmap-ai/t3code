@@ -78,13 +78,14 @@ function isManualMaintenance(
   );
 }
 
-function snapshot(threadId: ThreadId, row?: Row): KeepWorkingSnapshot {
+function snapshot(threadId: ThreadId, revision: number, row?: Row): KeepWorkingSnapshot {
   return {
     threadId,
     enabled: row !== undefined,
     status: row?.status ?? "off",
     detail: row?.detail ?? "",
     nextCheckAt: row?.due_ms == null ? null : DateTime.formatIso(DateTime.makeUnsafe(row.due_ms)),
+    revision: String(revision),
   };
 }
 
@@ -118,31 +119,54 @@ const make = Effect.gen(function* () {
     sql<Row>`SELECT * FROM ultra_keep_working WHERE thread_id = ${id}`.pipe(
       Effect.map((rows) => rows[0]),
     );
+  const readRevision = (id: ThreadId) =>
+    sql<{ revision: number }>`
+      SELECT revision FROM ultra_keep_working_revisions WHERE thread_id = ${id}
+    `.pipe(Effect.map((rows) => rows[0]?.revision ?? 0));
+  const bumpRevision = (id: ThreadId) =>
+    sql<{ revision: number }>`
+      INSERT INTO ultra_keep_working_revisions (thread_id, revision)
+      VALUES (${id}, 1)
+      ON CONFLICT(thread_id) DO UPDATE SET revision = revision + 1
+      RETURNING revision
+    `.pipe(Effect.map((rows) => rows[0]!.revision));
   const get: KeepWorking["Service"]["get"] = Effect.fn("KeepWorking.get")(function* ({ threadId }) {
-    const [row] = yield* sql<Row & { snooze: string | null }>`
-      SELECT w.*, json_extract(t.payload_json, '$.snoozedUntil') AS snooze
-      FROM ultra_keep_working w LEFT JOIN orchestration_v2_projection_threads t
-        ON t.thread_id=w.thread_id WHERE w.thread_id=${threadId}
+    type SnapshotRow =
+      | (Row & { readonly snooze: string | null; readonly revision: number })
+      | { readonly thread_id: null; readonly snooze: null; readonly revision: number };
+    const [result] = yield* sql<SnapshotRow>`
+      SELECT
+        w.thread_id, w.generation, w.run_id, w.status, w.detail, w.due_ms,
+        w.attempts, w.last_action, w.repeats, w.wait_started_ms,
+        json_extract(t.payload_json, '$.snoozedUntil') AS snooze,
+        COALESCE(r.revision, 0) AS revision
+      FROM (SELECT ${threadId} AS thread_id) q
+      LEFT JOIN ultra_keep_working w ON w.thread_id = q.thread_id
+      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = w.thread_id
+      LEFT JOIN ultra_keep_working_revisions r ON r.thread_id = q.thread_id
     `.pipe(Effect.mapError(readError));
+    const revision = result?.revision ?? 0;
+    const row = result && result.thread_id !== null ? result : undefined;
     const until = row?.snooze ? Date.parse(row.snooze) : 0;
     if (row && row.due_ms !== null && until > (yield* Clock.currentTimeMillis)) {
-      return snapshot(threadId, {
+      return snapshot(threadId, revision, {
         ...row,
         status: "waiting",
         due_ms: Math.max(row.due_ms, until),
       });
     }
-    return snapshot(threadId, row);
+    return snapshot(threadId, revision, row);
   });
   const remove = (row: Row) =>
     sql`DELETE FROM ultra_keep_working WHERE thread_id = ${row.thread_id} AND generation = ${row.generation}`;
   const disable = Effect.fnUntraced(function* (threadId: ThreadId) {
     yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`;
+    const revision = yield* bumpRevision(threadId);
     running.get(threadId)?.cancel();
-    return snapshot(threadId);
+    return snapshot(threadId, revision);
   });
   const set: KeepWorking["Service"]["set"] = Effect.fn("KeepWorking.set")(
-    function* ({ threadId, enabled }) {
+    function* ({ threadId, enabled, expectedRevision }) {
       if (!enabled) return yield* disable(threadId);
       const shell = yield* store.getThreadShell(threadId);
       if (
@@ -173,10 +197,26 @@ const make = Effect.gen(function* () {
           stopped: shell.latestRunStopRequested === true,
         }) === "off"
       ) {
-        return yield* disable(threadId);
+        yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`;
+        running.get(threadId)?.cancel();
+        return yield* get({ threadId });
+      }
+      // Duplicate enables while already active stay idempotent without resetting progress.
+      if (yield* read(threadId)) {
+        return yield* get({ threadId });
+      }
+      // Only guard enables that would actually turn Keep working on.
+      if (expectedRevision !== undefined) {
+        const currentRevision = String(yield* readRevision(threadId));
+        if (expectedRevision !== currentRevision) {
+          return yield* new KeepWorkingError({
+            message: "Keep working changed before this request arrived.",
+          });
+        }
       }
       const now = yield* Clock.currentTimeMillis;
-      yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, lower(hex(randomblob(16))), NULL, 'queued', '', ${now}, 0, '', 0, NULL) ON CONFLICT(thread_id) DO NOTHING`;
+      yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, lower(hex(randomblob(16))), NULL, 'queued', '', ${now}, 0, '', 0, NULL)`;
+      yield* bumpRevision(threadId);
       return yield* get({ threadId });
     },
     sql.withTransaction,

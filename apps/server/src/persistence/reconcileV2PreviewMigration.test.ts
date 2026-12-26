@@ -157,6 +157,7 @@ describe("V2 preview upgrade", () => {
         [176, "UltraScheduledTaskRunsOn"],
         [177, "UltraBotRunModelChoice"],
         [178, "KeepWorking"],
+        [179, "UltraKeepWorkingRevisions"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
+  AuthOrchestrationOperateScope,
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
   EnvironmentId,
   ThreadId,
+  type AuthSessionState,
   type KeepWorkingSnapshot,
   type ReviewDiffPreviewInput,
   type ReviewDiffPreviewResult,
@@ -38,6 +40,7 @@ import {
 } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as RpcHttp from "../rpc/http.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { createKeepWorkingAtoms } from "./keepWorking.ts";
@@ -97,6 +100,8 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     persistence,
     initialState,
     rpcSession,
+    prepared,
+    httpLayer,
     isFinal,
     onAnswer,
   }: {
@@ -108,6 +113,8 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     readonly persistence?: QueryPersistence<A>;
     readonly initialState?: SupervisorConnectionState;
     readonly rpcSession?: RpcSession.RpcSession;
+    readonly prepared?: PreparedConnection;
+    readonly httpLayer?: ReturnType<typeof RpcHttp.layerRemoteHttpClient>;
   } = {},
 ) {
   const supervisorState = yield* SubscriptionRef.make(initialState ?? queryConnectionState());
@@ -119,7 +126,9 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     target: QUERY_ENVIRONMENT,
     state: supervisorState,
     session: supervisorSession,
-    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(Option.none()),
+    prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+      prepared === undefined ? Option.none() : Option.some(prepared),
+    ),
     connect: Effect.void,
     disconnect: Effect.void,
     retryNow: Effect.void,
@@ -140,8 +149,9 @@ const makeEnvironmentQueryHarness = Effect.fn("TestEnvironmentQuery.makeHarness"
     followStream,
     stateChanges: () => SubscriptionRef.changes(supervisorState),
   } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+  const baseLayer = Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry);
   const runtime = Atom.runtime(
-    Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+    httpLayer === undefined ? baseLayer : Layer.mergeAll(baseLayer, httpLayer),
   );
   const family = createEnvironmentQueryAtomFamily(runtime, {
     label: "test.environment-query",
@@ -2243,6 +2253,79 @@ describe("environment query lifecycle", () => {
       expect(registry.get(atom)._tag).toBe("Failure");
       registry.refresh(atom);
       expect(yield* answer).toEqual(off);
+    }),
+  );
+
+  it.effect("refreshes the Keep working snapshot after a stale enable rejection", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread");
+      const staleOff: KeepWorkingSnapshot = {
+        threadId,
+        enabled: false,
+        status: "off",
+        detail: "",
+        nextCheckAt: null,
+        revision: "0",
+      };
+      const refreshedOff: KeepWorkingSnapshot = { ...staleOff, revision: "2" };
+      const read = vi
+        .fn()
+        .mockReturnValueOnce(Effect.succeed(staleOff))
+        .mockReturnValue(Effect.succeed(refreshedOff));
+      const write = vi
+        .fn()
+        .mockReturnValueOnce(Effect.fail(new TestQueryError({ message: "Stale revision" })));
+      const rpcSession = {
+        client: {
+          [WS_METHODS.keepWorkingGet]: read,
+          [WS_METHODS.keepWorkingSet]: write,
+        },
+      } as unknown as RpcSession.RpcSession;
+      const session: AuthSessionState = {
+        authenticated: true,
+        auth: {
+          policy: "remote-reachable",
+          bootstrapMethods: [],
+          sessionMethods: [],
+          sessionCookieName: "t3_session",
+        },
+        scopes: [AuthOrchestrationOperateScope],
+      };
+      const harness = yield* makeEnvironmentQueryHarness(Effect.void, {
+        rpcSession,
+        prepared: {
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          label: QUERY_ENVIRONMENT.label,
+          httpBaseUrl: QUERY_ENVIRONMENT.httpBaseUrl,
+          socketUrl: QUERY_ENVIRONMENT.wsBaseUrl,
+          httpAuthorization: { _tag: "Bearer", token: "bearer-token" },
+          target: QUERY_ENVIRONMENT,
+        },
+        httpLayer: RpcHttp.layerRemoteHttpClient(
+          async () =>
+            new Response(JSON.stringify(session), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+        ),
+      });
+      const { keepWorking, setKeepWorking } = createKeepWorkingAtoms(harness.runtime);
+      const atom = keepWorking({
+        environmentId: QUERY_ENVIRONMENT.environmentId,
+        input: { threadId },
+      });
+      const registry = yield* mountEnvironmentQuery(atom);
+      expect(yield* readEnvironmentQuery(registry, atom)).toEqual(staleOff);
+
+      const exit = yield* Effect.exit(
+        setKeepWorking.run(registry, {
+          environmentId: QUERY_ENVIRONMENT.environmentId,
+          input: { threadId, enabled: true, expectedRevision: staleOff.revision! },
+        }),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(yield* readEnvironmentQuery(registry, atom)).toEqual(refreshedOff);
     }),
   );
 
