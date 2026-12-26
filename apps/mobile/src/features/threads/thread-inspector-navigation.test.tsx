@@ -43,7 +43,12 @@ const { StackRouter, StackActions } = requireNavigation("@react-navigation/route
   StackActions: typeof import("@react-navigation/native").StackActions;
 };
 
-function setup(fromAgents: boolean, fullscreen = false, inspectorSupported = true) {
+function setup(
+  fromAgents: boolean,
+  fullscreen = false,
+  inspectorSupported = true,
+  presentation: "adaptive" | "screen" = "adaptive",
+) {
   harness.inspectorSupported = inspectorSupported;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const router = StackRouter({});
@@ -85,8 +90,8 @@ function setup(fromAgents: boolean, fullscreen = false, inspectorSupported = tru
   let returnToThread: ReturnType<typeof useReturnToThread>;
   function Probe() {
     const open = useOpenThreadInspector();
-    const openLinked = useOpenLinkedThread();
-    const openLinkedRead = useOpenLinkedThreadRead();
+    const openLinked = useOpenLinkedThread(presentation);
+    const openLinkedRead = useOpenLinkedThreadRead(presentation);
     const returnTo = useReturnToThread();
     useLayoutEffect(() => {
       openInspector = open;
@@ -250,3 +255,26 @@ it.each([{ confirmFrom: "parent", routes: ["Home", "Thread"] }])(
     expect(screen.state.routes.at(-1)?.params).toMatchObject(thread);
   },
 );
+
+it("opens a status map destination above the original thread even on a split layout", () => {
+  using screen = setup(false, false, true, "screen");
+  screen.openLinked("destination");
+  expect(screen.state.routes.at(-1)).toMatchObject({
+    name: "Thread",
+    params: { ...screen.source, threadId: "destination" },
+  });
+  screen.dispatch(StackActions.pop());
+  expect(screen.state.routes.at(-1)).toMatchObject({
+    key: screen.parentKey,
+    params: { prompt: "retained prompt" },
+  });
+  screen.openLinkedRead(
+    { environmentId: EnvironmentId.make("other"), threadId: ThreadId.make("linked") },
+    { viaEnvironmentId: EnvironmentId.make(screen.source.environmentId), label: "Other" },
+    null,
+  );
+  expect(screen.state.routes.at(-1)).toMatchObject({
+    name: "LinkedThread",
+    params: { threadId: "linked", viaEnvironmentId: screen.source.environmentId },
+  });
+});
