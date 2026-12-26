@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
-import { openSideThread } from "../lib/sideChatPane";
+import { openSideThread, resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { isWindowsPlatform } from "../lib/utils";
 import {
   buildNotificationCenterItemId,
@@ -39,6 +39,7 @@ import {
   requestNotificationTimelineReveal,
   resolveNotificationCategory,
 } from "../notificationCenter";
+import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { forgetTimelinePosition } from "./chat/timelineScrollAnchoring";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
@@ -82,6 +83,19 @@ interface NotificationState extends ThreadNotificationObservation {
 
 type ToastId = ReturnType<typeof toastManager.add>;
 
+const RESTING_STATUSES: ReadonlySet<OrchestrationV2ThreadShell["status"]> = new Set([
+  "idle",
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
+
+/** No run is working or queued, and no background work holds the last run's completion. */
+const isAtRest = (thread: OrchestrationV2ThreadShell) =>
+  RESTING_STATUSES.has(thread.status) && (thread.pendingBackgroundTasks ?? []).length === 0;
+
 interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
@@ -119,6 +133,20 @@ export function startThreadNotifications(
       environmentId?: EnvironmentId;
       threadId?: ThreadId;
     };
+  /** Whether the main window shows the thread: on its own route, or a side chat as the open panel tab. */
+  const isOnScreen = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
+    const active = activeThread();
+    if (active.environmentId !== environmentId || active.threadId === undefined) return false;
+    if (active.threadId === thread.id) return true;
+    if (thread.lineage.sideChat !== true) return false;
+    const activeRef = { environmentId, threadId: active.threadId };
+    if (isThreadPoppedOut(activeRef)) return false;
+    const surface = selectActiveRightPanelSurface(
+      useRightPanelStore.getState().byThreadKey,
+      activeRef,
+    );
+    return surface?.kind === "thread" && surface.threadId === thread.id;
+  };
   const visitedAtMs = (thread: EnvironmentThreadShell) =>
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
   const forgetNotification = (tag: string, notification: Notification) => {
@@ -151,11 +179,8 @@ export function startThreadNotifications(
     if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) return;
     // Refocusing the already-open thread also marks it visited.
     if (macDesktop) {
-      const active = activeThread();
       if (
-        (document.hasFocus() &&
-          active.environmentId === environmentId &&
-          active.threadId === thread.id) ||
+        (document.hasFocus() && isOnScreen(environmentId, thread)) ||
         isThreadPopoutFocused(entry)
       )
         return;
@@ -247,11 +272,11 @@ export function startThreadNotifications(
 
   const openNotifiedThread = (
     environmentId: EnvironmentId,
-    threadId: ThreadId,
+    thread: EnvironmentThreadShell,
     childThread: NotificationChildThread | null,
     runId: RunId | null,
   ) => {
-    const parentRef = scopeThreadRef(environmentId, threadId);
+    const parentRef = scopeThreadRef(environmentId, thread.id);
     if (childThread !== null) {
       const childRef = scopeThreadRef(childThread.environmentId, childThread.threadId);
       const childKey = scopedThreadKey(childRef);
@@ -286,9 +311,13 @@ export function startThreadNotifications(
     const parentKey = scopedThreadKey(parentRef);
     forgetTimelinePosition(parentKey);
     requestNotificationTimelineReveal({ threadKey: parentKey, runId });
+    // A side chat opens beside its parent, so the route alone would leave its notification unread.
+    if (thread.lineage.sideChat === true) {
+      markStoredThreadNotificationsRead(environmentId, thread.id, new Date().toISOString());
+    }
     void router.navigate({
       to: "/$environmentId/$threadId",
-      params: { environmentId, threadId },
+      params: resolveThreadOpenRoute(parentRef, thread, false),
     });
   };
 
@@ -335,12 +364,8 @@ export function startThreadNotifications(
       !resolveThreadAlertKinds(notificationsOnlyWhenNeeded).notifyOnCompletion
         ? "off"
         : notificationMode;
-    const active = activeThread();
     const windowFocusedAndVisible = document.visibilityState === "visible" && document.hasFocus();
-    const viewingActiveThread =
-      windowFocusedAndVisible &&
-      active.environmentId === environmentId &&
-      active.threadId === thread.id;
+    const viewingActiveThread = windowFocusedAndVisible && isOnScreen(environmentId, thread);
     if (!viewingActiveThread) {
       const createdAt = new Date().toISOString();
       recordNotificationCenterItem({
@@ -392,9 +417,7 @@ export function startThreadNotifications(
       document.visibilityState === "visible" &&
       document.hasFocus() &&
       // The main window has only a placeholder for a popped-out thread.
-      (active.environmentId !== environmentId ||
-        active.threadId !== thread.id ||
-        isThreadPoppedOut(threadRef))
+      (!isOnScreen(environmentId, thread) || isThreadPoppedOut(threadRef))
     ) {
       const toastKey = threadKey({ environmentId, threadId: thread.id });
       const toastId: ToastId = toastManager.add({
@@ -422,7 +445,7 @@ export function startThreadNotifications(
           onClick: () => {
             toastManager.close(toastId);
             if (revealThreadPopout(threadRef)) return;
-            openNotifiedThread(environmentId, thread.id, childThread, targetRunId);
+            openNotifiedThread(environmentId, thread, childThread, targetRunId);
           },
         },
       });
@@ -454,7 +477,7 @@ export function startThreadNotifications(
         if (revealThreadPopout(threadRef)) return;
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
-        openNotifiedThread(environmentId, thread.id, childThread, targetRunId);
+        openNotifiedThread(environmentId, thread, childThread, targetRunId);
       });
     } catch {
       // Some browsers expose Notification but reject desktop presentation.
@@ -475,7 +498,9 @@ export function startThreadNotifications(
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
+      const sideChat = rawThread.lineage.sideChat === true;
       if (
+        !sideChat &&
         isShownUnderParent(
           { environmentId, threadId: rawThread.id },
           rawThread.lineage,
@@ -485,6 +510,8 @@ export function startThreadNotifications(
         continue;
       }
       const prior = previous.get(rawThread.id);
+      // A side chat first seen at rest has nothing to announce, so it is tracked from its next run.
+      if (sideChat && prior === undefined && isAtRest(rawThread)) continue;
       const subagentRequest = subagentRequests.get(rawThread.id) ?? null;
       if (
         !entry.reconnecting &&
@@ -497,13 +524,15 @@ export function startThreadNotifications(
       const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
       let status = resolveThreadListStatus(thread);
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
+      // A side chat's requests notify through its parent.
       const needsAttention =
-        status === "input" ||
-        status === "action" ||
-        status === "request" ||
-        status === "approval" ||
         status === "failed" ||
-        status === "limited";
+        status === "limited" ||
+        (!sideChat &&
+          (status === "input" ||
+            status === "action" ||
+            status === "request" ||
+            status === "approval"));
       const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
       // Queued messages become the latest run while a request stays pending, so a request
       // with an id is keyed by that id alone and announces once.

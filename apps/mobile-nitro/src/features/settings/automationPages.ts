@@ -64,6 +64,9 @@ export const AGENT_SETTINGS_ROWS: ReadonlyArray<AgentSettingsRowDescriptor> = [
       "opencode",
       msg({ context: "settings search keyword" })`sign in`,
       msg({ context: "settings search keyword" })`auth`,
+      msg({ context: "settings search keyword" })`environment variables`,
+      msg({ context: "settings search keyword" })`API key`,
+      msg({ context: "settings search keyword" })`binary path`,
     ],
     destination: { kind: "page", screen: "Providers" },
   },
@@ -144,6 +147,10 @@ export function selectedSettingsRowId(
     case "CloudVoice":
       return "voice";
     case "Providers":
+    case "Provider":
+    case "ProviderSecret":
+    case "ProviderVariable":
+    case "ClaudeAccount":
       return "providers";
     case "ServerSettings":
       return typeof detail.params.page === "string" ? detail.params.page : null;

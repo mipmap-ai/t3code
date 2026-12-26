@@ -6,13 +6,23 @@ import type * as SqlError from "effect/sql/SqlError";
 import {
   cjkSearchPairs,
   indexedMessageCondition,
+  readableSearchText,
 } from "../src/orchestration-v2/messageSearchIndex.ts";
 import type { migrationManifest } from "../src/persistence/Migrations.ts";
+
+/** Some derived fields depend on TypeScript parsers that SQL alone cannot reproduce. */
+export interface TextRewrite {
+  readonly select: string;
+  readonly predict: (
+    row: Readonly<Record<string, unknown>>,
+  ) => Readonly<Record<string, string | null>> | undefined;
+}
 
 /** What a migration does beyond leaving existing rows alone and new tables empty. */
 export interface MigrationRule {
   /** By table and column, the SQL that gives a rewritten column's new value from the old row. */
   readonly rewrites?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  readonly textRewrites?: Readonly<Record<string, TextRewrite>>;
   /** New tables it fills from other rows. */
   readonly fills?: ReadonlyArray<string>;
   /** Runs on the upgraded copy, must leave it as it was, and describes what is wrong, if anything. */
@@ -188,4 +198,21 @@ export const MIGRATION_RULES: {
   },
   UltraTaskRevisionSendMode: { check: checkRevisions },
   UltraScheduledTaskRunsOn: { check: checkRunsOnRevisions },
+  RefreshEscapeSearchText: {
+    textRewrites: {
+      orchestration_v2_projection_messages: {
+        select: `search_text AS old_search, CASE
+          WHEN streaming = 0
+            AND (search_text IS NOT NULL OR payload_json LIKE '%\\\\%' OR payload_json LIKE '%&#9%')
+            AND json_valid(payload_json) AND json_type(payload_json, '$.text') = 'text'
+          THEN json_extract(payload_json, '$.text') END AS message_text`,
+        predict: ({ message_text, old_search }) => {
+          if (typeof message_text !== "string") return;
+          const search = readableSearchText(message_text);
+          if (search === old_search) return;
+          return { search_text: search, cjk_bigrams: cjkSearchPairs(search ?? message_text) };
+        },
+      },
+    },
+  },
 };

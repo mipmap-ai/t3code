@@ -333,6 +333,45 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
     }),
   );
 
+  it.effect("accepts the exact search refresh from 0.1.17 and rejects a wrong derived value", () =>
+    Effect.gen(function* () {
+      const target = yield* makeHome;
+      yield* migrateTo(target, 177);
+      const payload = JSON.stringify({ text: "\\[数据库升级\\]", bookmarked: true });
+      yield* withDatabase(
+        target.database,
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`UPDATE orchestration_v2_projection_messages
+            SET payload_json = ${payload}, search_text = NULL`,
+        ),
+      );
+      yield* edit(
+        target,
+        `CREATE TRIGGER corrupt_pairs AFTER UPDATE OF search_text
+         ON orchestration_v2_projection_messages
+         BEGIN UPDATE orchestration_v2_projection_messages SET cjk_bigrams = 'wrong'
+           WHERE rowid = NEW.rowid; END`,
+      );
+      const error = yield* Effect.flip(apply(target));
+      assert.deepInclude(error, { reason: "changed" });
+      assert.include(error.message, "orchestration_v2_projection_messages");
+      yield* edit(target, "DROP TRIGGER corrupt_pairs");
+      yield* applied(target);
+      const messages = yield* withDatabase(
+        target.database,
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`SELECT payload_json, search_text, cjk_bigrams
+            FROM orchestration_v2_projection_messages`,
+        ),
+      );
+      assert.deepStrictEqual(messages, [
+        { payload_json: payload, search_text: "[数据库升级]", cjk_bigrams: "数据 据库 库升 升级" },
+      ]);
+    }),
+  );
+
   it.effect("asks for a rule when the upgrade changes rows that no rule covers", () =>
     Effect.gen(function* () {
       const target = yield* makeHome;

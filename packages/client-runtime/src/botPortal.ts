@@ -179,6 +179,14 @@ export function latestPortalCue(
   return entries.findLast(({ item }) => item.runId === runId)?.item;
 }
 
+/** As `latestPortalCue`, holding only what the portal shows, so equal steps compare equal. */
+export function portalCueSelector(runId: string | null | undefined) {
+  return (entries: readonly { readonly item: Cue }[]): Cue | undefined => {
+    const cue = latestPortalCue(entries, runId);
+    return cue && { type: cue.type, status: cue.status, runId: cue.runId };
+  };
+}
+
 /** A generated avatar's file for a pose: its clip while animating, otherwise (or if missing) the still. */
 export function generatedAvatarFile(
   avatar: UltraBot["avatar"],

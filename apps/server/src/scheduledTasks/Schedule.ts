@@ -5,4 +5,5 @@ export {
   isSameSchedule,
   nextScheduledRunAt,
   parseTimeOfDay,
+  rezonedFixedTimeSlot,
 } from "@t3tools/shared/scheduledTaskSchedule";

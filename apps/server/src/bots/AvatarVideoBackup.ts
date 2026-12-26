@@ -1,3 +1,4 @@
+import { managedCapabilityDenial } from "@t3tools/contracts";
 import { McpClient, McpProtocol, type McpSchema } from "effect/ai";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
@@ -86,7 +87,7 @@ export const makeBackup = Effect.gen(function* () {
       const current = yield* settings.getSettings;
       const server = current.mcpServers.openrouter;
       if (
-        !current.mcpGatewayEnabled ||
+        managedCapabilityDenial(settings.managedPolicy, "mcpGateway") !== undefined ||
         !server?.enabled ||
         server.transport.type !== "http" ||
         server.transport.url !== endpoint

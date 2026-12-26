@@ -13,7 +13,8 @@ import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { Command, Flag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import { deriveServerPaths } from "../src/config.ts";
 import * as DatabaseMaintenance from "../src/persistence/DatabaseMaintenance.ts";
@@ -31,7 +32,7 @@ import {
   copyWithoutOpening,
   syncFile,
 } from "../src/serviceLauncher.ts";
-import { MIGRATION_RULES, type MigrationRule } from "./migrate-ultra-db-rules.ts";
+import { MIGRATION_RULES, type MigrationRule, type TextRewrite } from "./migrate-ultra-db-rules.ts";
 
 const MiB = 1024 ** 2;
 const MANIFEST_FILE = "upgrade.json";
@@ -451,6 +452,7 @@ const DIGEST_PAGE_ROWS = 100;
 const digestTable = Effect.fn("migrateUltraDb.digestTable")(function* (
   table: Pick<TableDigest, "name" | "columns" | "keys">,
   replaced: Readonly<Record<string, string>> = {},
+  textRewrites: ReadonlyArray<TextRewrite> = [],
 ) {
   const sql = yield* SqlClient.SqlClient;
   const digest = yield* chainedDigest;
@@ -464,6 +466,7 @@ const digestTable = Effect.fn("migrateUltraDb.digestTable")(function* (
     : `(${order}) > (${table.keys.map(() => "?").join(", ")})`;
   const cells = table.columns
     .map((column, index) => cellSql(replaced[column] ?? quoted(column), index))
+    .concat(textRewrites.map((rule) => rule.select))
     .join(", ");
   let cursor: ReadonlyArray<unknown> | undefined;
   let rows = 0;
@@ -475,6 +478,17 @@ const digestTable = Effect.fn("migrateUltraDb.digestTable")(function* (
     );
     const parts: Array<Uint8Array> = [];
     for (const row of page) {
+      for (const rule of textRewrites) {
+        const values = rule.predict(row);
+        if (values === undefined) continue;
+        for (const [column, value] of Object.entries(values)) {
+          const index = table.columns.indexOf(column);
+          // A previous migration in this upgrade may add a column the original did not have.
+          if (index < 0) continue;
+          row[`t${index}`] = value === null ? "null" : "text";
+          row[`v${index}`] = value;
+        }
+      }
       if (byRowid) parts.push(Buffer.from(`#${String(row.k0)}`));
       for (let index = 0; index < table.columns.length; index += 1) {
         const value = row[`v${index}`];
@@ -538,9 +552,10 @@ const expectAfterUpgrade = Effect.fn("migrateUltraDb.expectAfterUpgrade")(functi
       const columns = rule.rewrites?.[table.name];
       return columns === undefined ? [] : [columns];
     });
-    return rewrites.length === 0
+    const textRewrites = rules.flatMap((rule) => rule.textRewrites?.[table.name] ?? []);
+    return rewrites.length === 0 && textRewrites.length === 0
       ? Effect.succeed(table)
-      : digestTable(table, Object.assign({}, ...rewrites));
+      : digestTable(table, Object.assign({}, ...rewrites), textRewrites);
   });
 });
 
