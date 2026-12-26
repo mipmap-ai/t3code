@@ -1,3 +1,22 @@
+import {
+  makeMcpAppHost,
+  McpAppHostRefusal,
+  mcpAppStyleVariables,
+  type McpAppHost,
+} from "@t3tools/client-runtime/mcp-apps";
+import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
+import { injectMcpAppCsp, injectMcpAppDocumentBootstrap } from "@t3tools/shared/mcpApp";
+import type { StatusAppInput, StatusAppResult } from "@t3tools/contracts";
+import { requestConfirmDialog } from "~/confirmDialog";
+import { APP_VERSION } from "~/branding";
+import { isElectron } from "~/env";
+import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
+import { useStableCallback } from "~/hooks/useStableCallback";
+import { randomUUID } from "~/lib/utils";
+import { readEnvironment } from "~/state/environments";
+import { useLinkedEnvironments } from "~/state/peerLinks";
+import { attachMcpAppDocumentLink } from "./mcpAppDocumentLink";
+import { attachMcpAppWheelZoom } from "./mcpAppWheelZoom";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type EnvironmentId,
@@ -7,11 +26,18 @@ import {
   type ThreadStatusMap,
 } from "@t3tools/contracts";
 import { hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
-import { useWorkflowThreadOpen } from "../workflows/useWorkflowThreadOpen";
 import { openLinkedThreadRead } from "../../lib/sideChatPane";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { createContext, use, useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogPanel } from "../ui/dialog";
@@ -101,7 +127,13 @@ export function StatusMapHost({
   return (
     <MapContext value={value}>
       {children}
-      {value && open && !hidden ? <StatusDialog close={() => setOpen(false)} /> : null}
+      {value && open && !hidden ? (
+        <StatusDialog
+          key={JSON.stringify([environmentId, threadId, url])}
+          panelRef={value.panelRef}
+          close={() => setOpen(false)}
+        />
+      ) : null}
     </MapContext>
   );
 }
@@ -204,20 +236,162 @@ export function StatusMiniMap({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function StatusDialog({ close }: { close: () => void }) {
-  const value = use(MapContext);
+function StatusDialog({ panelRef, close }: { panelRef: ScopedThreadRef; close: () => void }) {
   const gt = useGT();
-  const labels = useLabels();
+  const { environmentId } = panelRef;
+  const theme = useHtmlRenderTheme();
+  const navigate = useNavigate();
+  const linked = useLinkedEnvironments(environmentId);
+  const read = useAtomCommand(serverEnvironment.threadStatusApp, { reportFailure: false });
+  const [page, setPage] = useState<StatusAppResult | null>();
+  const [unavailable, setUnavailable] = useState(false);
+  const active = useRef<McpAppHost | null>(null);
+  const [proof] = useState(randomUUID);
+  const live = useStableCallback(() => ({ read, theme, linked, navigate, close }));
+  const request = useStableCallback(async (input: StatusAppInput, signal: AbortSignal) => {
+    const res = await live().read({ environmentId, input }, { signal });
+    return res._tag === "Success" ? res.value : null;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch the bot document only for the lifetime of the expanded view.
+  useEffect(() => {
+    const controller = new AbortController();
+    void request({ action: "open" }, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setPage(result?.html ? result : null);
+    });
+    return () => controller.abort();
+  }, [request]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize the separate bot document with Ultra's theme.
+  useEffect(() => {
+    active.current?.updateHostContext();
+  });
 
-  const [group, setGroup] = useState<"state" | "project" | "mac">("state");
-  const [selection, select] = useState<string | null>(null);
-  if (!value) return null;
-  const { map, stale, current } = value;
-  const nodes = map?.nodes ?? [];
-  const selected = nodes.find((n) => n.id === selection);
-  const missing = map?.macs.filter((m) => !m.reachable || m.partial).map((m) => m.name);
-  const target = selected ? parseThreadLinkHref(selected.link) : null;
-  const groups = { state: gt`By status`, project: gt`By project`, mac: gt`By Mac` };
+  const attach = useStableCallback((frame: HTMLIFrameElement) => {
+    if (!page?.html) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let detachZoom: (() => void) | undefined;
+    const link = attachMcpAppDocumentLink(
+      frame,
+      proof,
+      (data) => host.receive(data),
+      () => setPage(null),
+    );
+    const refuse = (): never => {
+      throw new McpAppHostRefusal({ message: "Unavailable in the status map." });
+    };
+    const requireClick = () => {
+      if (signal.aborted || document.activeElement !== frame || !navigator.userActivation?.isActive)
+        refuse();
+    };
+    let snapshot = page.structuredContent;
+    const host = makeMcpAppHost({
+      app: {
+        server: "status-bot",
+        tool: "live_status",
+        resourceUri: "ui://status-bot/map.html",
+        attachmentId: proof,
+      },
+      hostVersion: APP_VERSION,
+      post: link.post,
+      hostContext: () => ({
+        theme: live().theme.appearance,
+        styles: { variables: mcpAppStyleVariables(live().theme.variables) },
+        displayMode: "inline",
+        availableDisplayModes: ["inline"],
+        platform: isElectron ? "desktop" : "web",
+        containerDimensions: { width: frame.clientWidth, height: frame.clientHeight },
+      }),
+      callTool: async ({ name, arguments: args }) => {
+        if (typeof args.map !== "string" || args.map !== snapshot.id) return refuse();
+        let input: StatusAppInput;
+        if (name === "refresh_status") {
+          input = {
+            action: "refresh",
+            map: args.map,
+            ...(typeof args.since === "number" ? { since: args.since } : {}),
+          };
+        } else if (name === "tap" && typeof args.fix === "string") {
+          requireClick();
+          const nodes = snapshot.nodes;
+          if (!Array.isArray(nodes)) return refuse();
+          const fix = nodes
+            .flatMap((node) =>
+              node && typeof node === "object" && "fixes" in node && Array.isArray(node.fixes)
+                ? node.fixes
+                : [],
+            )
+            .find(
+              (item) => item && typeof item === "object" && "id" in item && item.id === args.fix,
+            );
+          if (!fix || typeof fix !== "object" || !("label" in fix) || typeof fix.label !== "string")
+            return refuse();
+          const detail = "detail" in fix && typeof fix.detail === "string" ? fix.detail : "";
+          if (
+            !(await requestConfirmDialog([fix.label, detail].filter(Boolean).join("\n"))) ||
+            signal.aborted ||
+            snapshot.id !== args.map
+          )
+            return refuse();
+          input = { action: "tap", map: args.map, fix: args.fix };
+        } else return refuse();
+        const result = await request(input, signal);
+        if (!result || signal.aborted) return refuse();
+        if (input.action === "refresh") snapshot = result.structuredContent;
+        return { content: [], structuredContent: result.structuredContent };
+      },
+      openLink: async (url) => {
+        requireClick();
+        const target = parseThreadLinkHref(url);
+        if (!target?.environmentId) return refuse();
+        const ref = { environmentId: target.environmentId, threadId: target.threadId };
+        const own = readEnvironment(ref.environmentId);
+        const label = live().linked.get(ref.environmentId);
+        const mode = resolveLinkedThreadOpen({
+          environmentId: ref.environmentId,
+          viaEnvironmentId: environmentId,
+          own: own ? { connected: own.connection.phase === "connected" } : undefined,
+          linked: label !== undefined,
+        });
+        if (mode === "unavailable") {
+          setUnavailable(true);
+          return;
+        }
+        live().close();
+        if (mode === "linked" && label !== undefined) {
+          openLinkedThreadRead({
+            panelRef,
+            target: { ...ref, viaEnvironmentId: environmentId, label, title: null },
+            intent: "primary",
+            navigate: live().navigate,
+          });
+        } else await live().navigate({ to: "/$environmentId/$threadId", params: ref });
+      },
+      readResource: refuse,
+      sendMessage: refuse,
+      downloadFile: refuse,
+      updateModelContext: refuse,
+      requestDisplayMode: async () => "inline",
+      onRequestTeardown: () => live().close(),
+      onSizeChanged: () => {},
+      onWheelZoomReady: (zoom) => {
+        detachZoom?.();
+        detachZoom = attachMcpAppWheelZoom(frame, zoom);
+      },
+    });
+    active.current = host;
+    host.setToolCall({
+      arguments: {},
+      result: { content: [], structuredContent: page.structuredContent },
+    });
+    frame.srcdoc = injectMcpAppDocumentBootstrap(injectMcpAppCsp(page.html, undefined), proof);
+    return () => {
+      controller.abort();
+      active.current = null;
+      detachZoom?.();
+      link.dispose();
+      host.dispose();
+    };
+  });
   return (
     <Dialog
       open
@@ -225,127 +399,25 @@ function StatusDialog({ close }: { close: () => void }) {
         if (!next) close();
       }}
     >
-      <DialogPopup className="max-w-2xl">
+      <DialogPopup className="max-w-5xl">
         <DialogHeader>
           <DialogTitle>{gt`Status map`}</DialogTitle>
         </DialogHeader>
         <DialogPanel>
-          <div className="mb-3 text-xs text-muted-foreground">
-            {map
-              ? new Date(map.at).toLocaleString()
-              : stale
-                ? gt`Status unavailable`
-                : gt`Loading…`}{" "}
-            {stale && map ? gt`Last known status` : null}{" "}
-            {missing?.length ? gt`Incomplete data for ${{ machines: missing.join(", ") }}` : null}
-          </div>
-          {selected ? (
-            <div className="space-y-3">
-              <button type="button" onClick={() => select(null)}>
-                ← {gt`All threads`}
-              </button>
-              <h3 className="font-semibold">{selected.title}</h3>
-              <p>
-                {selected.project} · {selected.mac} · {labels[selected.state]}
-              </p>
-              {[...new Set([selected.line, selected.now, selected.waiting, selected.next])]
-                .filter(Boolean)
-                .map((line) => (
-                  <p key={line}>{line}</p>
-                ))}
-              {target?.environmentId && (
-                <OpenStatusThread
-                  panelRef={value.panelRef}
-                  target={{ environmentId: target.environmentId, threadId: target.threadId }}
-                  title={selected.title}
-                  close={close}
-                />
-              )}
-            </div>
-          ) : map && nodes.length ? (
-            <>
-              <div className="mb-3 flex gap-2">
-                {(["state", "project", "mac"] as const).map((k) => (
-                  <button
-                    type="button"
-                    key={k}
-                    aria-pressed={k === group}
-                    className="cursor-pointer rounded-md px-2 py-1 aria-pressed:bg-accent"
-                    onClick={() => setGroup(k)}
-                  >
-                    {groups[k]}
-                  </button>
-                ))}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {nodes
-                  .toSorted((a, b) =>
-                    group === "state"
-                      ? order.indexOf(a.state) - order.indexOf(b.state)
-                      : a[group].localeCompare(b[group]),
-                  )
-                  .map((n) => (
-                    <button
-                      type="button"
-                      key={n.id}
-                      onClick={() => select(n.id)}
-                      className="cursor-pointer rounded-lg border p-2 text-left hover:bg-accent aria-current:border-primary"
-                      aria-current={n.link === current}
-                    >
-                      <span className="block truncate text-xs text-muted-foreground">
-                        <span
-                          className={`mr-1 inline-block size-2 rounded-full ${colors[n.state]}`}
-                        />
-                        {labels[n.state]} · {group === "mac" ? n.mac : n.project}
-                      </span>
-                      <span className="block truncate">{n.title}</span>
-                    </button>
-                  ))}
-              </div>
-            </>
-          ) : map ? (
-            gt`No open threads`
-          ) : null}
+          {unavailable ? <p>{gt`Connect to this Mac to open the thread.`}</p> : null}
+          {page ? (
+            <iframe
+              ref={attach}
+              title={gt`Status map`}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              className="block h-[min(75dvh,52rem)] w-full border-0"
+            />
+          ) : (
+            <p>{page === null ? gt`Status unavailable` : gt`Loading…`}</p>
+          )}
         </DialogPanel>
       </DialogPopup>
     </Dialog>
-  );
-}
-
-function OpenStatusThread({
-  panelRef,
-  target,
-  title,
-  close,
-}: {
-  panelRef: ScopedThreadRef;
-  target: ScopedThreadRef;
-  title: string;
-  close: () => void;
-}) {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const { open, label } = useWorkflowThreadOpen(panelRef.environmentId, target.environmentId);
-  if (open === "unavailable") return <p>{gt`Connect to this Mac to open the thread.`}</p>;
-  return (
-    <button
-      type="button"
-      className="cursor-pointer text-primary"
-      onClick={() => {
-        close();
-        if (open === "linked" && label !== null) {
-          openLinkedThreadRead({
-            panelRef,
-            target: { ...target, viaEnvironmentId: panelRef.environmentId, label, title },
-            intent: "primary",
-            navigate,
-          });
-        } else {
-          void navigate({ to: "/$environmentId/$threadId", params: target });
-        }
-      }}
-    >
-      {gt`Open thread`} ↗
-    </button>
   );
 }
