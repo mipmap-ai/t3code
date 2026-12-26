@@ -91,9 +91,10 @@ export async function resolveAutoEnvironmentTarget(
 > {
   const { environmentId, project } = source;
   if (environmentId === null || project === null) return null;
+  const lastModel = readPreferences().lastModelSelection;
   const selection =
     appAtomRegistry.get(composerSettingsAtom({ environmentId, threadId: source.draft.threadId }))
-      .modelSelection ?? defaultNewThreadModel(configOf(environmentId), project);
+      .modelSelection ?? defaultNewThreadModel(configOf(environmentId), project, lastModel);
   if (selection === null) return null;
   const target = await pickBalancedProject({
     now: Date.now,
