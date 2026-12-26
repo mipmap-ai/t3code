@@ -36,6 +36,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
+import { makeCompactionSql } from "./compactionSql.ts";
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
@@ -270,6 +271,8 @@ export interface EventSinkV2Shape {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
     readonly commandType: string;
+    readonly keepWorkingReviewSequence?: number;
+    readonly keepWorkingGeneration?: string;
     readonly rejectedAt: DateTime.Utc;
     readonly error: string;
   }) => Effect.Effect<CommandReceiptStore.CommandReceiptV2, EventSinkV2Error>;
@@ -1340,6 +1343,40 @@ const layerBase: Layer.Layer<
           };
           const inserted = yield* commandReceipts.insertIfAbsent(receipt);
           if (inserted) {
+            // A pending request or hidden compaction can win the turn during review.
+            // Retire the rejected key in this transaction so a restart cannot lose
+            // the retry. Maintenance keeps the original dependency and deadline.
+            const {
+              threadId,
+              keepWorkingGeneration: generation,
+              keepWorkingReviewSequence: since,
+            } = input;
+            if (generation !== undefined && since !== undefined && sequence > since) {
+              const { isSilentShellRun } = makeCompactionSql(sql);
+              yield* sql`
+                UPDATE ultra_keep_working
+                SET generation=lower(hex(randomblob(16))),
+                  status=CASE WHEN maintenance THEN status ELSE 'queued' END,
+                  detail=CASE WHEN maintenance THEN detail ELSE '' END,
+                  due_ms=${DateTime.toEpochMillis(input.rejectedAt)}
+                FROM (
+                  SELECT EXISTS (
+                    SELECT 1 FROM orchestration_events e INDEXED BY idx_orchestration_events_agent_stream_sequence
+                    JOIN orchestration_v2_projection_runs r
+                      ON r.thread_id=e.stream_id AND r.run_id=json_extract(e.payload_json,'$.id')
+                    WHERE e.application_event_version=2 AND e.aggregate_kind='thread' AND e.stream_id=${threadId}
+                      AND e.sequence>${since} AND e.sequence<=${sequence}
+                      AND e.event_type='run.created' AND ${isSilentShellRun("r")}
+                  ) AS maintenance
+                )
+                WHERE thread_id=${threadId} AND generation=${generation} AND (maintenance OR EXISTS (
+                  SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+                  WHERE application_event_version=2 AND aggregate_kind='thread' AND stream_id=${threadId}
+                    AND sequence>${since} AND sequence<=${sequence}
+                    AND event_type='runtime-request.updated' AND json_extract(payload_json,'$.status')='pending'
+                ))
+              `;
+            }
             return receipt;
           }
           const existing = yield* commandReceipts.getByCommandId(input.commandId);

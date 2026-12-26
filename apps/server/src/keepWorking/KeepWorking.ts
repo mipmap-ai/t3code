@@ -524,7 +524,7 @@ const make = Effect.gen(function* () {
       // must not prevent another thread from starting or being disabled.
       running.set(id, null);
       const key = `keep-working:${row.generation}:${runId}`;
-      const dispatch = threads.dispatch({
+      yield* threads.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(key),
         messageId: MessageId.make(key),
@@ -538,34 +538,6 @@ const make = Effect.gen(function* () {
         attachments: [],
         dispatchMode: { type: "start_immediately" },
       });
-      // A pending request or idle compaction can win the slot during review.
-      // Compaction may finish before we observe the rejection. Only retry a
-      // conflict recorded between this review and its rejection receipt.
-      const recheckPending = () => sql`
-        UPDATE ultra_keep_working
-        SET generation=lower(hex(randomblob(16))),
-          status=CASE WHEN maintenance THEN status ELSE 'queued' END,
-          detail=CASE WHEN maintenance THEN detail ELSE '' END, due_ms=${now}
-        FROM (
-          SELECT c.result_sequence AS cutoff, EXISTS (
-            SELECT 1 FROM orchestration_events e INDEXED BY idx_orchestration_events_agent_stream_sequence
-            JOIN orchestration_v2_projection_runs r
-              ON r.thread_id=e.stream_id AND r.run_id=json_extract(e.payload_json,'$.id')
-            WHERE e.application_event_version=2 AND e.aggregate_kind='thread' AND e.stream_id=${id}
-              AND e.sequence>${reviewSequence} AND e.sequence<=c.result_sequence
-              AND e.event_type='run.created' AND ${isSilentShellRun("r")}
-          ) AS maintenance
-          FROM orchestration_command_receipts c
-          WHERE c.command_id=${key} AND c.aggregate_id=${id} AND c.status='rejected'
-        ) AS conflict
-        WHERE thread_id=${id} AND generation=${row.generation} AND (maintenance OR EXISTS (
-          SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
-          WHERE application_event_version=2 AND aggregate_kind='thread' AND stream_id=${id}
-            AND sequence>${reviewSequence} AND sequence<=conflict.cutoff
-            AND event_type='runtime-request.updated' AND json_extract(payload_json,'$.status')='pending'
-        ))
-      `;
-      yield* dispatch.pipe(Effect.tapError(recheckPending));
       yield* save(row, "working", "", (yield* Clock.currentTimeMillis) + 5000);
     });
     if (state === "retry") {

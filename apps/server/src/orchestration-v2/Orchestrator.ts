@@ -19865,6 +19865,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    const review =
+      command.type === "message.dispatch" &&
+      command.keepWorkingAfterRunId !== undefined &&
+      command.keepWorkingGeneration !== undefined &&
+      command.keepWorkingReviewSequence !== undefined
+        ? {
+            keepWorkingReviewSequence: command.keepWorkingReviewSequence,
+            keepWorkingGeneration: command.keepWorkingGeneration,
+          }
+        : {};
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
       Effect.filterOrFail(
@@ -19933,6 +19943,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandId: command.commandId,
               threadId: commandThreadId(command),
               commandType: command.type,
+              ...review,
               rejectedAt,
               error:
                 userFacingDispatchErrorMessage(cause) ??
@@ -20023,12 +20034,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: commandThreadId(command),
         commandType: command.type,
         acceptedAt,
-        ...(command.type === "message.dispatch" && command.keepWorkingAfterRunId !== undefined
-          ? {
-              keepWorkingReviewSequence: command.keepWorkingReviewSequence!,
-              keepWorkingGeneration: command.keepWorkingGeneration!,
-            }
-          : {}),
+        ...review,
         events:
           cancelledTask === undefined
             ? plan.events

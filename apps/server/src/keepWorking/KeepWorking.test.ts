@@ -1793,3 +1793,56 @@ it.effect.each(["review", "timer", "disable", "expired"] as const)(
     );
   },
 );
+
+it.effect("resumes a due dependency after shutdown at a compaction rejection", () => {
+  let reviews = 0;
+  return Effect.gen(function* () {
+    yield* seed;
+    const manager = yield* ThreadManagement.ThreadManagementService;
+    const ready = yield* Deferred.make<void>();
+    const rejected = yield* Deferred.make<void>();
+    const finish = yield* Effect.gen(function* () {
+      const control = Context.get(
+        yield* Layer.build(worker).pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ...manager,
+            dispatch: (command) =>
+              Deferred.await(ready).pipe(
+                Effect.andThen(() => manager.dispatch(command)),
+                Effect.tapError(() =>
+                  Deferred.succeed(rejected, undefined).pipe(Effect.andThen(Effect.never)),
+                ),
+              ),
+          }),
+        ),
+        KeepWorking.KeepWorking,
+      );
+      yield* control.set({ threadId, enabled: true });
+      yield* TestClock.adjust("125 seconds");
+      const complete = yield* startIdleCompaction;
+      yield* Deferred.succeed(ready, undefined);
+      yield* TestClock.adjust("5 seconds");
+      assert.isTrue(yield* Deferred.isDone(rejected));
+      return complete;
+    }).pipe(Effect.scoped);
+    yield* finish;
+    yield* Layer.build(worker);
+    yield* TestClock.adjust("30 seconds");
+    const { runs, messages } = yield* readThread;
+    assert.equal(runs.length, 3);
+    assert.include(
+      messages.find((message) => message.id === runs[2]!.userMessageId)!.text,
+      "Check build 42.",
+    );
+    assert.equal(reviews, 1);
+  }).pipe(
+    Effect.provide(
+      runtime(() =>
+        Effect.sync(() => {
+          reviews++;
+          return "WAIT Check build 42.";
+        }),
+      ),
+    ),
+  );
+});
