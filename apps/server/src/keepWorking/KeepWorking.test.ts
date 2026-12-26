@@ -24,6 +24,8 @@ import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import {
   TEST_PROVIDER_DRIVER,
   TEST_MODEL_SELECTION,
+  makeNode,
+  nodeUpdatedEvent,
   makeMessage,
   makeProviderThread,
   makeRun,
@@ -614,6 +616,7 @@ it.effect.each([
   "decline",
   "correction",
   "correction then status",
+  "answer after clear",
   "decline then status",
   "decline then fresh assignment",
   "schedule",
@@ -624,6 +627,8 @@ it.effect.each([
   const prompts: string[] = [];
   return Effect.gen(function* () {
     yield* seed;
+    const cleared = kind === "answer after clear";
+    if (cleared) yield* appendDirect(["Check another build."], true);
     yield* TestClock.adjust("1 second");
     const now = yield* DateTime.now;
     const sink = yield* EventSink.EventSinkV2;
@@ -710,21 +715,45 @@ it.effect.each([
     if (!side || discarded) {
       const runId = RunId.make(discarded ? "run:schedule" : "run:initial");
       const id = RuntimeRequestId.make("request:resolved");
+      // A message-based question stays on its original node when its answer
+      // goes to a separate run. Neither run alone establishes eligibility.
+      const nodeId = NodeId.make("node:resolved");
+      const original = RunId.make("run:initial");
+      const split = cleared || kind === "rollback";
+      const answer = makeRun(threadId, RunId.make("run:async"), now, {
+        ordinal: 3,
+        userMessageId: MessageId.make("async-answer:" + id),
+      });
+      if (split) {
+        const question = makeNode(threadId, nodeId, DateTime.makeUnsafe(Date.parse(at)), {
+          runId: original,
+          kind: "user_input_request",
+          runtimeRequestId: id,
+          status: "completed",
+          completedAt: now,
+        });
+        yield* sink.write({
+          events: [
+            nodeUpdatedEvent("event:question", question, now),
+            ...(cleared ? [runEvent("event:async", "run.created", answer)] : []),
+          ],
+        });
+      }
       yield* sink.write({
         events: [
           {
             id: EventId.make("event:resolved"),
             type: "runtime-request.updated",
             threadId,
-            runId,
+            runId: split ? original : runId,
             occurredAt: now,
             payload: {
               id,
-              nodeId: NodeId.make("node:resolved"),
+              nodeId,
               providerTurnId: null,
               nativeRequestRef: null,
               status: "resolved",
-              createdAt: now,
+              createdAt: split ? DateTime.makeUnsafe(Date.parse(at)) : now,
               resolvedAt: now,
               responseCapability: { type: "message" },
               ...(declined
@@ -748,7 +777,7 @@ it.effect.each([
               {
                 role: "user",
                 creationSource: "server",
-                runId,
+                runId: cleared ? answer.id : runId,
                 text: response,
               },
             ),
@@ -800,7 +829,7 @@ it.effect.each([
     assert.equal((yield* control.get({ threadId })).status, "needsInput");
     assert.equal(
       (yield* readThread).runs.length,
-      kind === "schedule" || status || fresh ? 2 : side || discarded ? 3 : 1,
+      kind === "schedule" || status || fresh ? 2 : side || discarded || cleared ? 3 : 1,
     );
   }).pipe(
     Effect.provide(
@@ -1056,3 +1085,90 @@ it.effect("resumes once when a registered child clears after thirty minutes", ()
     ),
   );
 });
+
+it.effect.each([true, false])(
+  "retains the refusal when queue order changes (items=%s)",
+  (items) => {
+    const prompts: string[] = [];
+    return Effect.gen(function* () {
+      yield* seed;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const at = (seconds: number) => DateTime.add(now, { seconds });
+      // Queue the status first, then start the newer assignment before it.
+      const first = makeRun(threadId, RunId.make("run:fresh"), at(2), {
+        ordinal: 3,
+        freshContext: true,
+        startedAt: at(3),
+        completedAt: at(5),
+      });
+      const last = makeRun(threadId, RunId.make("run:status"), at(1), {
+        ordinal: 4,
+        startedAt: at(6),
+        completedAt: at(7),
+      });
+      const inputs = (run: typeof first, text: string) => {
+        const [message] = inputEvents(run, run.requestedAt, text, false);
+        const [, item] = inputEvents(run, run.startedAt!, text, false);
+        return items ? [message!, item!] : [message!];
+      };
+      const id = RuntimeRequestId.make("request:order");
+      yield* sink.write({
+        events: [
+          runEvent("event:fresh", "run.created", first),
+          ...inputs(first, "Check the export."),
+          {
+            id: EventId.make("event:refused"),
+            type: "runtime-request.updated",
+            threadId,
+            runId: first.id,
+            occurredAt: at(4),
+            payload: {
+              id,
+              nodeId: NodeId.make("node:order"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              status: "resolved",
+              createdAt: at(3),
+              resolvedAt: at(4),
+              responseCapability: { type: "message" },
+              kind: "command",
+              decision: "decline",
+              feedback: "No upload.",
+            },
+          },
+          messageUpdatedEvent(
+            "event:denial",
+            makeMessage(threadId, MessageId.make("approval-feedback:" + id), at(4), {
+              role: "user",
+              creationSource: "server",
+              runId: first.id,
+              text: "No upload.",
+            }),
+          ),
+          runEvent("event:status", "run.created", last),
+          ...inputs(last, "Status?"),
+        ],
+      });
+      yield* TestClock.adjust("8 seconds");
+      yield* enable;
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(prompts.length, 1);
+      const { instructions } = JSON.parse(prompts[0]!.split("\n").at(-1)!);
+      assert.deepEqual(instructions, [
+        "Check the export.",
+        "User refused the previous request. Do not retry it. No upload.",
+        "Status?",
+      ]);
+    }).pipe(
+      Effect.provide(
+        runtime((prompt) =>
+          Effect.sync(() => {
+            prompts.push(prompt);
+            return "INPUT Which artifact?";
+          }),
+        ),
+      ),
+    );
+  },
+);

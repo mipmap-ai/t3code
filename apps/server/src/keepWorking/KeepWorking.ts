@@ -310,11 +310,8 @@ const make = Effect.gen(function* () {
       }
     }
     const current = initialMessage ?? (yield* store.getRunMessage(id, runId));
-    const first = messages[0];
-    const assignment = messages.at(-1);
     if (
-      !first?.runId ||
-      !assignment ||
+      messages.length === 0 ||
       !current ||
       current.context?.guest ||
       current.idleCompaction ||
@@ -336,19 +333,53 @@ const make = Effect.gen(function* () {
       yield* save(row, "needsInput", "Start a direct assignment to continue.");
       return;
     }
-    // A queued fresh message can predate a decision made in the old context.
-    // Compare the request's originating run too, before limiting the replies.
-    const origin = sql`COALESCE(n.run_id, m.run_id)`;
+    // Queued prompts can run in a different order than they were authored.
+    // Use the first executed assignment as the floor for response origins and
+    // place each queued instruction no earlier than its actual start.
+    const directRuns = yield* sql<{ id: RunId; ordinal: number; started: string }>`
+      SELECT run_id AS id, ordinal, json_extract(payload_json, '$.startedAt') AS started
+      FROM orchestration_v2_projection_runs WHERE thread_id=${id}
+        AND run_id IN ${sql.in(messages.map((message) => message.runId))}
+      ORDER BY ordinal`;
+    const first = directRuns[0];
+    if (!first) {
+      yield* save(row, "needsInput", "No assignment found.");
+      return;
+    }
+    const starts = new Map(directRuns.map((run) => [run.id, run.started]));
+    const timeline: Array<{ at: string; text: string }> = [];
+    for (const message of messages) {
+      const started = message.runId && starts.get(message.runId);
+      if (!started) {
+        yield* save(row, "needsInput", "Check the latest assignment before continuing.");
+        return;
+      }
+      const written = DateTime.formatIso(message.createdAt);
+      timeline.push({ at: written < started ? started : written, text: message.text });
+    }
+    const latest = timeline.reduce((last, item) => (item.at > last ? item.at : last), "");
+    // The answer to a non-live question can start a separate run. Both
+    // the request and the answer must belong to this assignment.
+    const eligibleOrigin = (source: "n.run_id" | "m.run_id") => sql`EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_runs owner
+      WHERE owner.thread_id=${id} AND owner.run_id=${sql.literal(source)}
+        AND owner.ordinal >= ${first.ordinal}
+        AND NOT ${outsideAssignment(sql, id, sql`owner.run_id`, "review")}
+    )`;
     // Read stamped user replies only. Provider arguments and raw answer objects can
     // contain unrelated data. A refusal also vetoes the fast retry and timer paths.
     const replies = yield* sql<{
-      at: string;
+      at: string | null;
+      messageId: string | null;
+      hasFeedback: number;
       denied: number;
       answer: string | null;
       origin: RunId | null;
     }>`
       SELECT r.resolved_at AS at, COALESCE(json_extract(r.payload_json, '$.decision') IN ('decline', 'cancel'), 0) AS denied,
-        json_extract(m.payload_json, '$.text') AS answer, ${origin} AS origin
+        json_extract(r.payload_json, '$.feedback') IS NOT NULL AS hasFeedback,
+        m.message_id AS messageId, json_extract(m.payload_json, '$.text') AS answer,
+        COALESCE(n.run_id, m.run_id) AS origin
       FROM orchestration_v2_projection_runtime_requests r
       LEFT JOIN orchestration_v2_projection_nodes n ON n.thread_id = r.thread_id AND n.node_id = r.node_id
       LEFT JOIN orchestration_v2_projection_messages m
@@ -356,35 +387,37 @@ const make = Effect.gen(function* () {
           (CASE WHEN r.kind = 'user_input' THEN 'async-answer:' ELSE 'approval-feedback:' END) || r.runtime_request_id
         AND m.role = 'user' AND json_extract(m.payload_json, '$.createdBy') = 'user'
       WHERE r.thread_id = ${id} AND r.status = 'resolved'
-        AND r.created_at >= ${DateTime.formatIso(first.createdAt)}
-        AND r.resolved_at IS NOT NULL
-        AND (${origin} IS NULL OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_runs owner
-          WHERE owner.thread_id=${id} AND owner.run_id=${origin}
-            AND owner.ordinal >= (SELECT ordinal FROM orchestration_v2_projection_runs
-              WHERE thread_id=${id} AND run_id=${first.runId})
-            AND NOT ${outsideAssignment(sql, id, sql`owner.run_id`, "review")}
-        ))
+        AND COALESCE(r.resolved_at, r.created_at) >= ${first.started}
+        AND (n.run_id IS NULL OR ${eligibleOrigin("n.run_id")})
+        AND (m.run_id IS NULL OR m.run_id IS n.run_id OR ${eligibleOrigin("m.run_id")})
         AND (r.kind = 'user_input' OR json_extract(r.payload_json, '$.feedback') IS NOT NULL
           OR json_extract(r.payload_json, '$.decision') IN ('decline', 'cancel'))
       ORDER BY r.resolved_at, r.runtime_request_id LIMIT ${maxResponses + 1}`;
+    if (
+      current.id.startsWith("async-answer:") &&
+      !replies.some((reply) => reply.messageId === current.id)
+    ) {
+      yield* save(row, "needsInput", "Check the answer before continuing this assignment.");
+      return;
+    }
     // A status question does not revoke a prior correction. Keep answers in
     // chronological order. A refusal on the current assignment always stops
     // dispatch, and earlier refusals remain explicit constraints on later work.
-    const latest = DateTime.formatIso(assignment.createdAt);
-    const timeline = messages.map(({ createdAt, text }) => ({
-      at: DateTime.formatIso(createdAt),
-      text,
-    }));
-    for (const { at, denied, origin, answer } of replies) {
-      if (!origin || (at >= latest && (denied || !answer))) {
+    for (const { at, denied, origin, answer, hasFeedback } of replies) {
+      if (
+        !origin ||
+        !at ||
+        (hasFeedback && !denied && !answer) ||
+        (at >= latest && (denied || !answer))
+      ) {
         yield* save(row, "needsInput", "Check the latest decision before continuing.");
         return;
       }
       timeline.push({
         at,
         text: denied
-          ? "User refused the previous request. Do not retry it. " + (answer ?? "")
+          ? "User refused the previous request. Do not retry it. " +
+            (answer ?? "Details unavailable. Ask before taking any related action.")
           : answer
             ? "User response to a previous request: " + answer
             : "Earlier answer unavailable. Do not infer consent or a choice.",
