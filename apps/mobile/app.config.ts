@@ -389,9 +389,7 @@ const config: ExpoConfig = {
     ...(iosAppleTeamId !== undefined ? { appleTeamId: iosAppleTeamId } : {}),
     ...(iosAssociatedDomains !== undefined ? { associatedDomains: iosAssociatedDomains } : {}),
     entitlements: {
-      "keychain-access-groups": [
-        `$(AppIdentifierPrefix)${isUltraIosTestFlightBuild ? iosBundleIdentifier : variant.iosBundleIdentifier}`,
-      ],
+      "keychain-access-groups": [`$(AppIdentifierPrefix)${iosBundleIdentifier}`],
     },
     infoPlist: {
       UISupportedInterfaceOrientations: [

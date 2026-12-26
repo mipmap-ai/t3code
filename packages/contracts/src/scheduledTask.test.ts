@@ -4,10 +4,12 @@ import * as Schema from "effect/Schema";
 import { GitRefName, ThreadId } from "./baseSchemas.ts";
 import {
   ScheduledTaskListResult,
+  ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
   UltraBot,
   scheduledTaskStaysHere,
 } from "./scheduledTask.ts";
+const decodeSchedule = Schema.decodeUnknownSync(ScheduledTaskSchedule);
 const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
 const decodeBot = Schema.decodeUnknownSync(UltraBot);
 const decodeListResult = Schema.decodeUnknownSync(ScheduledTaskListResult);
@@ -240,5 +242,36 @@ describe("scheduledTaskStaysHere", () => {
         },
       }),
     ).toBe("workspace");
+  });
+});
+
+describe("WebhookFilterPath", () => {
+  it.each(["body", "headers.x-event", "body.items[].name", "body.[].id"])(
+    "accepts valid filter path %s",
+    (path) => {
+      expect(decodeUpsertSchedule({ type: "webhook", filters: [{ path, op: "exists" }] })).toEqual({
+        type: "webhook",
+        filters: [{ path, op: "exists" }],
+      });
+    },
+  );
+
+  it.each(["body.", "body..action", "body.action.", "query.", "body.a. .b", "unknown.action"])(
+    "rejects invalid filter path %s on save",
+    (path) => {
+      expect(() =>
+        decodeUpsertSchedule({ type: "webhook", filters: [{ path, op: "exists" }] }),
+      ).toThrow();
+    },
+  );
+
+  it.each(["body..action", "body.action."])("keeps legacy filter path %s readable", (path) => {
+    expect(
+      decodeSchedule({ type: "webhook", signature: null, filters: [{ path, op: "exists" }] }),
+    ).toEqual({
+      type: "webhook",
+      signature: null,
+      filters: [{ path, op: "exists" }],
+    });
   });
 });

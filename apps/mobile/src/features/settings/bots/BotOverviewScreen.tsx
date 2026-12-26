@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import {
   botCloudModeLabels,
   needsBotHostUpdate,
@@ -47,7 +48,6 @@ import { ScreenScrollView as ScrollView } from "../../../components/ui/ScreenScr
 import { SegmentedControl } from "../../../components/ui/SegmentedControl";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { useNowMinuteMs } from "../../../lib/clock";
-import { relativeTime } from "../../../lib/time";
 import {
   botFleetCatalogsAtom,
   botRunShellsAtom,
@@ -642,7 +642,7 @@ function ReliabilitySection(props: {
           <Text textRole="footnote" className="text-foreground-muted">
             {gt`Latest · ${{ outcome: m(botRunOutcomeLabels[latest.outcome]) }} on ${{
               host: fleet.hostLabel(latest.environmentId),
-            }} · ${{ time: relativeTime(latest.occurredAt, props.now, m) }}`}
+            }} · ${{ time: formatCompactRelativeTime(latest.occurredAt, m, props.now) }}`}
           </Text>
         ) : null}
         {evidence.lastProblem &&
@@ -651,7 +651,7 @@ function ReliabilitySection(props: {
           <Text textRole="footnote" style={{ color: props.palette.problem }}>
             {gt`Last problem · ${{ outcome: m(botRunOutcomeLabels[evidence.lastProblem.outcome]) }} on ${{
               host: fleet.hostLabel(evidence.lastProblem.environmentId),
-            }} · ${{ time: relativeTime(evidence.lastProblem.occurredAt, props.now, m) }}`}
+            }} · ${{ time: formatCompactRelativeTime(evidence.lastProblem.occurredAt, m, props.now) }}`}
           </Text>
         ) : null}
       </View>

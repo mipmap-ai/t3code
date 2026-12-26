@@ -1,3 +1,4 @@
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type BotCloudMode,
@@ -101,7 +102,6 @@ import {
   createDraft,
   editDraft,
   readScheduledTaskEditorSession,
-  scheduledTaskDefaultModel,
   type ScheduledTaskDraft,
   setScheduledTaskEditorSession,
   updateScheduledTaskEditorDraft,

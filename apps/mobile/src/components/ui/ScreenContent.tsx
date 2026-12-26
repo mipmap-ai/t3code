@@ -5,6 +5,7 @@ import { useAdaptiveWorkspaceLayout } from "../../features/layout/adaptive-works
 import { useSupernovaFlat } from "../../features/supernova/useSupernovaFlat";
 import { cn } from "../../lib/cn";
 import { BottomSheetContext } from "./BottomSheetContext";
+import { KeyboardPaddedBody } from "./KeyboardPaddedBody";
 import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
 
 const SURFACE_CLASS_NAMES = {
@@ -23,6 +24,7 @@ export function ScreenContent({
   surface = "sheet",
   insetHorizontal,
   fitToContents = false,
+  avoidsKeyboard = false,
   onLayout,
 }: {
   readonly children: ReactNode;
@@ -30,6 +32,7 @@ export function ScreenContent({
   /** Keeps the card off the window edge. Defaults to on wherever the workspace is split. */
   readonly insetHorizontal?: boolean;
   readonly fitToContents?: boolean;
+  readonly avoidsKeyboard?: boolean;
   readonly onLayout?: (event: LayoutChangeEvent) => void;
 }) {
   const { layout } = useAdaptiveWorkspaceLayout();
@@ -58,7 +61,11 @@ export function ScreenContent({
           marginHorizontal: !flat && (insetHorizontal ?? layout.usesSplitView) ? 4 : 0,
         }}
       >
-        {children}
+        {avoidsKeyboard && !fitToContents ? (
+          <KeyboardPaddedBody>{children}</KeyboardPaddedBody>
+        ) : (
+          children
+        )}
       </View>
     </View>
   );

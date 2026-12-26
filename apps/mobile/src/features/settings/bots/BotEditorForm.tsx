@@ -1,3 +1,4 @@
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -100,7 +101,6 @@ import { SettingsSection } from "../components/SettingsSection";
 import { useScheduledTaskEditor } from "../scheduled-task-editor";
 import {
   changeDraftProject,
-  scheduledTaskDefaultModel,
   type ScheduledTaskDraft as Draft,
 } from "../scheduledTaskDraft";
 import type { SettingsTarget } from "../settings-environment-filter";

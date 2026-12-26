@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   userInputDraftKey,
@@ -18,7 +19,6 @@ import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { useNowMinuteMs } from "../../lib/clock";
-import { relativeTime } from "../../lib/time";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import {
@@ -100,7 +100,7 @@ function WaitingMeta({
           {[project?.title, machine].filter(Boolean).join(" · ")}
         </AppText>
         <AppText textRole="footnote" className="text-foreground-muted">
-          {relativeTime(new Date(entry.askedAt).toISOString(), nowMs, messages)}
+          {formatCompactRelativeTime(new Date(entry.askedAt).toISOString(), messages, nowMs)}
         </AppText>
       </View>
       <Pressable

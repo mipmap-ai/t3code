@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { pickSaveQueue } from "@t3tools/client-runtime/picks";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -33,7 +34,6 @@ import { cn } from "~/lib/utils";
 import { type OpenPickBatch, picksEnvironment, useOpenPicks } from "~/state/picks";
 import { useEnvironmentQuery } from "~/state/query";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { PickBatchGate } from "./PickBatchGate";
 import { PickMediaElement } from "./PickMedia";
 import { PicksBatchFrame } from "./PicksBatchFrame";
@@ -109,11 +109,7 @@ function PicksList() {
             <PicksListItem
               key={`${batch.environmentId}:${batch.batchId}`}
               batch={batch}
-              age={formatRelativeTimeLabel(
-                DateTime.formatIso(batch.createdAt),
-                undefined,
-                messages,
-              )}
+              age={formatRelativeTimeLabel(DateTime.formatIso(batch.createdAt), messages)}
               showEnvironment={distinctEnvironments}
             />
           ))}

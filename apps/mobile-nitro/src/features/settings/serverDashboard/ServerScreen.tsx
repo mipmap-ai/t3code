@@ -1,5 +1,6 @@
 import { pressureLabel } from "./pressureLabel.ts";
 import { Pressable } from "../../../ui/Pressable.tsx";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import {
   nearestReading,
   sampleValue,
@@ -57,7 +58,6 @@ import { GroupedSection } from "../../../ui/Grouped.tsx";
 import { SegmentedControl } from "../../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../../ui/theme.ts";
 import { confirmAlert, shareFile } from "../../../ui/uikit.ts";
-import { relativeTime } from "../../home/threadRowStatus.ts";
 import { hostPressureAgentUsage } from "../../home/hostPressureAgentUsage.ts";
 import { ActionRow, ChoiceRow, Note, SettingsPage, TextBlock } from "../controls.tsx";
 import {
@@ -411,7 +411,7 @@ function HistorySection(props: {
         : m(msg("Loading history…"))
     : since !== null && since > end - windowMs + 2 * history.value.sampleIntervalMs
       ? m(
-          msg`History starts ${{ time: relativeTime(new Date(since).toISOString(), end, m) }}, when the server started. Peak of each one-minute sample.`,
+          msg`History starts ${{ time: formatCompactRelativeTime(new Date(since).toISOString(), m, end) }}, when the server started. Peak of each one-minute sample.`,
         )
       : m(msg("Peak of each one-minute sample."));
   return (
@@ -1182,7 +1182,7 @@ function DiagnosticsSection(props: {
                   {kindLabel(event.kind)}
                 </Text>
                 <Text fontSize={13} color={theme.secondary}>
-                  {relativeTime(new Date(event.at).toISOString(), now, m)}
+                  {formatCompactRelativeTime(new Date(event.at).toISOString(), m, now)}
                 </Text>
               </View>
               <Text fontSize={14} color={theme.secondary} numberOfLines={3}>

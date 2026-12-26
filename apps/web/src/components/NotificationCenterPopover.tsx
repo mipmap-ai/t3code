@@ -1,4 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -35,7 +36,6 @@ import {
 import { useProject, useQuietThreadShell } from "../state/entities";
 import { environmentThreadShells } from "../state/threads";
 import { textDirection } from "../textDirection";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import { forgetTimelinePosition } from "./chat/timelineScrollAnchoring";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { useGuideRunStore } from "./pullRequest/guide/guideRunStore";
@@ -199,7 +199,7 @@ const NotificationRelativeAge = memo(function NotificationRelativeAge({
   const nowMs = Date.parse(`${nowMinute}:59.999Z`);
   return (
     <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-      {formatRelativeTimeLabel(isoDate, nowMs, messages)}
+      {formatRelativeTimeLabel(isoDate, messages, nowMs)}
     </span>
   );
 });

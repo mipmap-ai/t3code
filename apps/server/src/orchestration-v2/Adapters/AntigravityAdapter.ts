@@ -499,7 +499,6 @@ export function makeAntigravityAcpAdapterFlavor(
     // Antigravity can leave a prompt open without updates. Approvals and other tools pause this;
     // a running command is detached.
     promptInactivityTimeout: "15 minutes",
-    reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,
     ...(profileDirectory === undefined
       ? {}

@@ -1,3 +1,4 @@
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import type { BotFleetTimeline } from "@t3tools/client-runtime/bot-fleet-health";
 import {
   botActivity,
@@ -37,7 +38,6 @@ import { Textarea } from "../../ui/textarea";
 import { stackedThreadToast, toastManager } from "../../ui/toast";
 import { ScheduledTaskThreadLink } from "../BotDirectory";
 import { useNowMinute } from "../../../hooks/useNowMinute";
-import { formatRelativeTimeLabel } from "../../../timestampFormat";
 import { SettingsGroup } from "../SettingsGroup";
 import { BotFleetWindowSelect } from "./BotFleetChart";
 import {
@@ -1070,5 +1070,5 @@ function PastRelativeLabel({ value }: { readonly value: string }) {
   const messages = useMessages();
   const nowMinute = useNowMinute();
   const nowMs = Math.max(Date.parse(`${nowMinute}:00.000Z`), Date.parse(value));
-  return formatRelativeTimeLabel(value, nowMs, messages);
+  return formatRelativeTimeLabel(value, messages, nowMs);
 }

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import {
   botRunLiveState,
   botRunStatusLabel,
@@ -24,7 +25,6 @@ import { ScreenScrollView as ScrollView } from "../../../components/ui/ScreenScr
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { useNowMinuteMs } from "../../../lib/clock";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
-import { relativeTime } from "../../../lib/time";
 import { botRunShellsAtom } from "../../../state/bot-fleet";
 import { useEnvironments } from "../../../state/environments";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -141,7 +141,7 @@ export function BotHistoryScreen(props: StaticScreenProps<SettingsBotHistoryPara
                 botRunShellOf(shells, { environmentId, threadId: run.threadId }),
               );
               const status = m(botRunStatusLabel(state));
-              const when = relativeTime(run.requestedAt, now, m);
+              const when = formatCompactRelativeTime(run.requestedAt, m, now);
               const trigger = run.triggerName ?? gt`Manual`;
               const hint =
                 state.phase === "needs_input"

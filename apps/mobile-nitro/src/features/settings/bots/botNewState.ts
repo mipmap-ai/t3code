@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { clampManagedRuntimeMode, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
@@ -10,7 +11,6 @@ import { randomUUID } from "../../../platform/native.ts";
 import { appAtomRegistry } from "../../../state/registry.ts";
 import { serverEnvironment } from "../../../state/server.ts";
 import { environmentProjects } from "../../../state/threads.ts";
-import { scheduledTaskDefaultModel } from "../scheduledTaskDraft.ts";
 import {
   emptyNewBotDraft,
   newBotHostStatus,

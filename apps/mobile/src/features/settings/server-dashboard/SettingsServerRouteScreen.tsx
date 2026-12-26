@@ -7,6 +7,7 @@ import {
   type EnvironmentConnectionPhase,
 } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   ultraFreshness,
@@ -31,7 +32,7 @@ import { formatBytes } from "@t3tools/shared/formatBytes";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { AsyncResult, AtomRegistry } from "effect/reactivity";
-import { part, plural, useGT } from "gt-react-native";
+import { part, plural, useGT, useMessages } from "gt-react-native";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Share, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -44,7 +45,6 @@ import { ScreenScrollView } from "../../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../../components/ui/SegmentedControl";
 import { cn } from "../../../lib/cn";
 import { appAtomRegistry } from "../../../state/atom-registry";
-import { relativeTime } from "../../../lib/time";
 import { useQuietThreadShell } from "../../../state/entities";
 import { environmentPresentations } from "../../../state/presentation";
 import { serverEnvironment } from "../../../state/server";
@@ -319,6 +319,7 @@ function HistorySection(props: {
   readonly fallback: HostResourcesSnapshot | null;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const [range, setRange] = useState<ServerDashboardRange>("1h");
   const windowMs = rangeWindowMs(range);
   const history = useServerHistory(props.environmentId, windowMs, props.live);
@@ -447,7 +448,7 @@ function HistorySection(props: {
               ? gt`No machine readings yet.`
               : gt`Loading history…`
           : since !== null && since > end - windowMs + 2 * history.value.sampleIntervalMs
-            ? gt`History starts ${{ time: relativeTime(new Date(since).toISOString(), end) }}, when the server started. Peak of each one-minute sample.`
+            ? gt`History starts ${{ time: formatCompactRelativeTime(new Date(since).toISOString(), messages, end) }}, when the server started. Peak of each one-minute sample.`
             : gt`Peak of each one-minute sample.`}
       </Text>
     </SettingsSection>
@@ -1075,6 +1076,7 @@ function DiagnosticsSection(props: {
   readonly events: readonly UltraDiagnosticEvent[];
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const now = useSyncExternalStore(holdTick, secondTick.getSnapshot, secondTick.getSnapshot);
@@ -1128,7 +1130,7 @@ function DiagnosticsSection(props: {
                   {kindLabel(event.kind)}
                 </Text>
                 <Text className="text-xs text-foreground-muted">
-                  {relativeTime(new Date(event.at).toISOString(), now)}
+                  {formatCompactRelativeTime(new Date(event.at).toISOString(), messages, now)}
                 </Text>
               </View>
               <Text selectable numberOfLines={3} className="text-sm text-foreground-muted">

@@ -1,3 +1,4 @@
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { useAtomValue } from "@effect/atom-react";
 import {
   planBotMutation,
@@ -36,7 +37,6 @@ import { uuidv4 } from "../../../lib/uuid";
 import { useProjects, useServerConfigs } from "../../../state/entities";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
-import { scheduledTaskDefaultModel } from "../scheduledTaskDraft";
 import { useBotTriggerPreviewText } from "./BotMutationParts";
 import {
   newBotSessionAtom,

@@ -22,6 +22,7 @@ import {
   type BotSaveTarget,
   type UltraBotWithFeatures,
 } from "@t3tools/client-runtime/bot-editor";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import {
   buildBotTriggerUpsertInput,
   computeBotTriggerForecast,
@@ -149,7 +150,6 @@ import { useBotMutationRunner } from "./bots/useBotMutations";
 import {
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
-  scheduledTaskDefaultModel,
 } from "./scheduledTasksSettings.logic";
 import { SettingResetButton, SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -398,11 +398,8 @@ function BotEditorForm({
   const offersThreadModes =
     environment?.serverConfig?.environment.capabilities.scheduledTaskThreadModes === true;
   const botBlocked = needsBotHostUpdate(environment?.serverConfig?.environment);
-  const webhookDenial = managedCapabilityDenial(
-    useManagedPolicy(environmentId),
-    "webhookTasks",
-    messages,
-  );
+  const managedPolicy = useManagedPolicy(environmentId);
+  const webhookDenial = managedCapabilityDenial(managedPolicy, "webhookTasks", messages);
 
   const allProjects = useProjects();
   const projectsOn = (id: EnvironmentId) =>
@@ -556,7 +553,7 @@ function BotEditorForm({
       (entry) => entry.instanceId === form.modelSelection?.instanceId && entry.enabled,
     )
       ? form.modelSelection
-      : scheduledTaskDefaultModel(settings, selectedProject ?? null, instanceEntries);
+      : scheduledTaskDefaultModel({ settings, providers, managedPolicy }, selectedProject ?? null);
   const activeInstanceId =
     activeSelection?.instanceId ?? firstInstance?.instanceId ?? ("" as ProviderInstanceId);
   const activeModel = activeSelection?.model ?? "";

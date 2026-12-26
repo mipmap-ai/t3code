@@ -5,6 +5,7 @@ import { ThreadBookmarksSheet } from "../supernova/ThreadBookmarksSheet";
 import { ThreadTagPills } from "../supernova/ThreadTagPills";
 import { ThreadTagsSheet } from "../supernova/ThreadTagsSheet";
 import { requestThreadMessageJump } from "./threadMessageJump";
+import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -125,6 +126,7 @@ import { useMissingWorkspace } from "./useThreadWorkspace";
 import { useThreadComposerState } from "../../state/use-thread-composer-state";
 import { resolveMergeBackTargetThreadId } from "@t3tools/client-runtime/state/thread-relationships";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
+import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
 import {
   type EnvironmentProject,
   SYNCING_SHOW_DELAY_MS,
@@ -743,12 +745,14 @@ function ThreadRouteHeader(
     readonly originLabel: string | null;
   },
 ) {
+  const m = useMessages();
   const projects = useProjects();
   const projectGroupingSettings = useMobileProjectGroupingSettings();
   const { project, statusLabel, statusAccent, environmentLabel, originLabel, ...headerProps } =
     props;
   const projectTitle = project
-    ? resolveProjectDisplayTitle(project, projects, projectGroupingSettings)
+    ? (scratchProjectDefaultLabel(project, m) ??
+      resolveProjectDisplayTitle(project, projects, projectGroupingSettings))
     : null;
   const subtitle =
     statusLabel ?? [projectTitle, environmentLabel, originLabel].filter(Boolean).join(" · ");
@@ -1086,7 +1090,9 @@ function ThreadRouteContent(
     const params = {
       environmentId: String(selectedThread.environmentId),
       threadId: String(selectedThread.id),
-      path: path.split("/").filter((segment) => segment.length > 0),
+      path: projectPanelPath(path)
+        .split("/")
+        .filter((segment) => segment.length > 0),
     };
     navigation.navigate("ThreadFile", params);
   };

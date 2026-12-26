@@ -18,6 +18,7 @@ import {
   type BotTriggerPreview,
 } from "@t3tools/client-runtime/bot-trigger-preview";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -55,10 +56,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../../ui/textarea";
 import { stackedThreadToast, toastManager } from "../../ui/toast";
 import { BotTriggerDraftEditor } from "../BotTriggerDraftEditor";
-import {
-  matchesScheduledTaskScope,
-  scheduledTaskDefaultModel,
-} from "../scheduledTasksSettings.logic";
+import { matchesScheduledTaskScope } from "../scheduledTasksSettings.logic";
 import { SettingResetButton, SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settingsLayout";
 import { useSettingsScope } from "../SettingsScopeContext";
 import { RUNTIME_MODE_LABELS } from "./botConfigure.logic";
@@ -209,9 +207,12 @@ export function BotCreate({
     const project =
       projectsOn(host.environmentId).find((entry) => entry.id === host.projectId) ?? null;
     return scheduledTaskDefaultModel(
-      facts.settings,
+      {
+        settings: facts.settings,
+        providers: facts.providers,
+        managedPolicy: serverConfigs.get(host.environmentId)?.managedPolicy,
+      },
       project,
-      providerInstanceEntriesFor(facts.providers, facts.settings, project?.id ?? null),
     );
   };
   const ownTitle = (host: BotCreateHost, trigger: BotTriggerDraft) =>

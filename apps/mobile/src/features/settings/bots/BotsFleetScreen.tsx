@@ -1,3 +1,4 @@
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
 import { BOT_MUTATION_VERSION } from "@t3tools/contracts";
 import type { LogicalBotHealth } from "@t3tools/client-runtime/bot-fleet-health";
@@ -26,7 +27,6 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../../components/EnvironmentMachineSymbol";
 import { useRetryEnvironment } from "../../connection/useRetryEnvironment";
 import { useNowMinuteMs } from "../../../lib/clock";
-import { relativeTime } from "../../../lib/time";
 import { useBotPreferences } from "../../../state/botPreferences";
 import { useSettingsEnvironmentMenu } from "../components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "../components/SettingsScreen";
@@ -237,7 +237,7 @@ export function BotsFleetScreen(props: {
           <Text textRole="caption" className="text-foreground-muted" numberOfLines={2}>
             {lastSuccessAt === null
               ? gt`No successful run yet`
-              : gt`Last success ${{ when: relativeTime(lastSuccessAt, now, m) }}`}
+              : gt`Last success ${{ when: formatCompactRelativeTime(lastSuccessAt, m, now) }}`}
           </Text>
         }
         action={
@@ -426,7 +426,7 @@ export function BotsFleetScreen(props: {
                 }}
                 detail={[
                   m(botRunOutcomeLabels[entry.evidence.outcome]),
-                  relativeTime(entry.evidence.occurredAt, now, m),
+                  formatCompactRelativeTime(entry.evidence.occurredAt, m, now),
                   // The latest run is the last success when it completed; say it only when not.
                   ...(entry.evidence.outcome === "completed"
                     ? []
@@ -434,10 +434,10 @@ export function BotsFleetScreen(props: {
                         entry.bot.evidence.lastCompleted === null
                           ? gt`No successful run yet`
                           : gt`Last success ${{
-                              when: relativeTime(
+                              when: formatCompactRelativeTime(
                                 entry.bot.evidence.lastCompleted.occurredAt,
-                                now,
                                 m,
+                                now,
                               ),
                             }}`,
                       ]),

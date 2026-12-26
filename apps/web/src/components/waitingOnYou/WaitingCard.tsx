@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   fullAccessOverrideExplanation,
@@ -30,7 +31,6 @@ import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails } from "../../state/threads";
 import { waitingOnYou } from "../../state/waitingOnYou";
 import { textDirection } from "../../textDirection";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { ApprovalText } from "../chat/ApprovalText";
 import { ComposerPendingApprovalActions } from "../chat/ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "../chat/PushHooksApprovalDetails";
@@ -106,8 +106,8 @@ function WaitingMeta({
         <span className="ms-auto shrink-0 tabular-nums">
           {formatRelativeTimeLabel(
             new Date(entry.askedAt).toISOString(),
-            Date.parse(`${nowMinute}:59.999Z`),
             messages,
+            Date.parse(`${nowMinute}:59.999Z`),
           )}
         </span>
       </div>
