@@ -8,6 +8,9 @@ import * as Schema from "effect/Schema";
 const MAX_MESSAGE_BYTES = 256 * 1024;
 const MAX_PENDING_REQUESTS = 16;
 const TEARDOWN_TIMEOUT_MS = 2000;
+// Not in the MCP Apps spec, so an app opts in through `appCapabilities.experimental`.
+const MCP_APP_WHEEL_ZOOM_CAPABILITY = "ultra/wheelZoom";
+const MCP_APP_WHEEL_ZOOM_METHOD = "ultra/notifications/wheel-zoom";
 const encoder = new TextEncoder();
 
 type JsonRpcId = string | number;
@@ -101,6 +104,8 @@ export interface McpAppHostOptions {
   readonly downloadFile: (files: ReadonlyArray<McpAppDownload>) => Promise<void>;
   readonly onRequestTeardown: () => void;
   readonly onSizeChanged: (size: { readonly width?: number; readonly height?: number }) => void;
+  /** An app that zooms is ready: `zoom` sends it a zoom scroll made outside its frame, in pixels. */
+  readonly onWheelZoomReady?: (zoom: (deltaY: number) => void) => void;
 }
 
 export interface McpAppHost {
@@ -185,6 +190,7 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
   let pending = 0;
   let sentContext: McpAppHostContext | undefined;
   let appDisplayModes: ReadonlyArray<string> | undefined;
+  let appZoomsByWheel = false;
   let nextHostRequestId = 0;
   const hostRequests = new Map<string, () => void>();
 
@@ -229,9 +235,13 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
     switch (method) {
       case "ui/initialize": {
         const requested = params.protocolVersion;
-        const declared = Predicate.isObject(params.appCapabilities)
-          ? params.appCapabilities.availableDisplayModes
-          : undefined;
+        const appCapabilities = Predicate.isObject(params.appCapabilities)
+          ? params.appCapabilities
+          : {};
+        const declared = appCapabilities.availableDisplayModes;
+        appZoomsByWheel =
+          Predicate.isObject(appCapabilities.experimental) &&
+          Predicate.isObject(appCapabilities.experimental[MCP_APP_WHEEL_ZOOM_CAPABILITY]);
         appDisplayModes = Array.isArray(declared)
           ? declared.filter((mode): mode is string => typeof mode === "string")
           : undefined;
@@ -387,6 +397,9 @@ export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
         initialized = true;
         sendToolCall();
         hostHandle.updateHostContext();
+        if (appZoomsByWheel) {
+          options.onWheelZoomReady?.((deltaY) => notify(MCP_APP_WHEEL_ZOOM_METHOD, { deltaY }));
+        }
         return;
       }
       case "ui/notifications/size-changed": {

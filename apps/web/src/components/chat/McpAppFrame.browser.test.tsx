@@ -301,6 +301,96 @@ parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params
   });
 });
 
+describe("zoom scrolls outside an app", () => {
+  const zoomingApp = (height: number, experimental: object) =>
+    injectMcpAppDocumentBootstrap(
+      `<script>
+addEventListener("message", (event) => {
+  if (event.data?.id === "init") {
+    parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
+    ${sizeChanged(height)}
+  } else if (event.data?.method === "ultra/notifications/wheel-zoom") {
+    parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: ${height} + event.data.params.deltaY } }, "*");
+  }
+});
+parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params: { appCapabilities: { experimental: ${JSON.stringify(experimental)} } } }, "*");
+</script>`,
+      DOCUMENT_PROOF,
+    );
+  const app = (name: string) => (
+    <McpAppFrame
+      environmentId={EnvironmentId.make("environment")}
+      threadId={ThreadId.make("thread")}
+      conversationThreadId={ThreadId.make("thread")}
+      itemId={TurnItemId.make(name)}
+      revision="1"
+      app={{
+        attachmentId: name,
+        server: name,
+        tool: "show",
+        resourceUri: `ui://demo/${name}`,
+      }}
+      onSendMessage={undefined}
+    />
+  );
+  /** Scrolls over the composer and reports whether the page kept the event from the browser. */
+  const scroll = (init: WheelEventInit) => {
+    const event = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      deltaY: 20,
+      ...init,
+    });
+    document.querySelector("[data-composer]")!.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  it("zooms the most visible app on Ctrl or Cmd+scroll and leaves plain scrolling alone", async () => {
+    setup(zoomingApp(200, { "ultra/wheelZoom": {} }));
+    await using screen = await render(
+      <>
+        <div style={{ height: 250, overflowY: "auto" }}>
+          <div>{app("First")}</div>
+          <div>{app("Second")}</div>
+        </div>
+        <div data-composer="">Composer</div>
+      </>,
+    );
+    const row = (name: string) =>
+      (screen.getByTitle(`${name} app`).element() as HTMLIFrameElement).parentElement!
+        .parentElement!;
+    await expect.element(row("First")).toHaveStyle({ height: "200px" });
+    await expect.element(row("Second")).toHaveStyle({ height: "200px" });
+
+    expect(scroll({})).toBe(false);
+    expect(scroll({ ctrlKey: true })).toBe(true);
+    await expect.element(row("First")).toHaveStyle({ height: "220px" });
+    // The second app is on the page, but its scroller hides all but 50px of it.
+    expect(row("Second").style.height).toBe("200px");
+
+    row("First").closest<HTMLElement>("[style*='overflow']")!.scrollTop = 1000;
+    expect(scroll({ metaKey: true, deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_LINE })).toBe(true);
+    await expect.element(row("Second")).toHaveStyle({ height: "216px" });
+    expect(row("First").style.height).toBe("220px");
+
+    await screen.rerender(<div data-composer="">Composer</div>);
+    expect(scroll({ ctrlKey: true })).toBe(false);
+  });
+
+  it("leaves Ctrl+scroll to the browser for an app that did not ask for it", async () => {
+    setup(zoomingApp(200, {}));
+    await using screen = await render(
+      <>
+        {app("Plain")}
+        <div data-composer="">Composer</div>
+      </>,
+    );
+    const frame = screen.getByTitle("Plain app").element() as HTMLIFrameElement;
+    await expect.element(frame.parentElement!.parentElement!).toHaveStyle({ height: "200px" });
+    expect(scroll({ ctrlKey: true })).toBe(false);
+  });
+});
+
 describe("McpApp document link", () => {
   it("closes a port with the wrong document proof", () => {
     const frame = document.createElement("iframe");

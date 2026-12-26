@@ -47,6 +47,7 @@ import { mcpAppEnvironment } from "~/state/mcpApps";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { observeResize } from "~/lib/observeResize";
 import { attachMcpAppDocumentLink } from "./mcpAppDocumentLink";
+import { attachMcpAppWheelZoom } from "./mcpAppWheelZoom";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
@@ -284,11 +285,13 @@ export function McpAppFrame(props: {
         throw new McpAppHostRefusal({ message: "The app document was closed." });
       }
     };
+    let detachWheelZoom: (() => void) | undefined;
     const documentLink = attachMcpAppDocumentLink(
       frame,
       appDocument.proof,
       (data) => host.receive(data),
       (reason) => {
+        detachWheelZoom?.();
         hostRef.current = null;
         host.dispose();
         if (reason === "missing") setBridgeMissing(true);
@@ -458,11 +461,15 @@ export function McpAppFrame(props: {
         if (readLive().displayMode === "fullscreen") return;
         if (size.height !== undefined) setHeight(clampMcpAppHeight(size.height));
       },
+      onWheelZoomReady: (zoom) => {
+        detachWheelZoom = attachMcpAppWheelZoom(frame, zoom);
+      },
     });
     hostRef.current = host;
     return () => {
       hostRef.current = null;
       frameRef.current = null;
+      detachWheelZoom?.();
       void host.teardown();
       host.dispose();
       documentLink.dispose();
