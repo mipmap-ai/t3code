@@ -762,6 +762,8 @@ it.effect.each([
   "answer after clear",
   "decline then status",
   "decline then manual compaction",
+  "decline then manual compaction with focus",
+  "decline then manual compaction with focus then status",
   "decline then manual compaction then status",
   "decline then fresh assignment",
   "schedule",
@@ -949,7 +951,8 @@ it.effect.each([
       });
     }
     if (compact || status) {
-      yield* appendDirect([...(compact ? [" /COMPACT "] : []), ...(status ? ["status?"] : [])]);
+      const command = kind.includes("with focus") ? "/compact focus on tests" : " /COMPACT ";
+      yield* appendDirect([...(compact ? [command] : []), ...(status ? ["status?"] : [])]);
     }
     if (fresh) yield* appendDirect(["Check a different build."], true);
     const control = yield* enable;
@@ -958,7 +961,7 @@ it.effect.each([
       assert.equal(prompts.length, 1);
       const prompt = prompts[0] ?? "";
       if (declined) assert.include(prompt, "User refused");
-      assert.notInclude(prompt, "/COMPACT");
+      assert.notInclude(prompt.toLowerCase(), "/compact");
       assert.include(prompt, response);
       assert.isBelow(prompt.indexOf(response), prompt.indexOf("status?"));
     } else if (fresh) {
@@ -986,7 +989,7 @@ it.effect.each([
       runtime((prompt) =>
         Effect.sync(() => {
           prompts.push(prompt);
-          return kind === "decline then manual compaction"
+          return kind.startsWith("decline then manual compaction") && !kind.endsWith("then status")
             ? "CONTINUE Retry the task."
             : "INPUT Confirm fixture.";
         }),

@@ -1,6 +1,5 @@
 import {
   CommandId,
-  isCompactionCommandMessage,
   KeepWorkingError,
   MessageId,
   type KeepWorkingGetInput,
@@ -65,6 +64,12 @@ interface Row {
   last_action: string;
   repeats: number;
   wait_started_ms: number | null;
+}
+
+// Pi also compacts with focus instructions or attachments. These commands
+// must neither reopen declined work nor become instructions for later reviews.
+function isManualCompaction(message: { readonly role: string; readonly text: string }): boolean {
+  return message.role === "user" && /^\/compact(?:\s|$)/i.test(message.text.trimStart());
 }
 
 function snapshot(threadId: ThreadId, row?: Row): KeepWorkingSnapshot {
@@ -354,15 +359,14 @@ const make = Effect.gen(function* () {
         return;
       }
     }
-    // Compaction alone must never reopen work after a refusal.
-    const messages = candidates.filter((message) => !isCompactionCommandMessage(message));
+    const messages = candidates.filter((message) => !isManualCompaction(message));
     const current = initialMessage ?? (yield* store.getRunMessage(id, runId));
     if (
       messages.length === 0 ||
       !current ||
       current.context?.guest ||
       current.idleCompaction ||
-      isCompactionCommandMessage(current) ||
+      isManualCompaction(current) ||
       current.workflowScript ||
       current.linkedSender ||
       current.senderThreadId
