@@ -48,6 +48,15 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("restricts the cross-environment status map to maintainers", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.threadStatusMap)).toBe(
+      AuthEnvironmentMaintainScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.threadStatusMap]).toBe(
+      AuthEnvironmentMaintainScope,
+    );
+  });
+
   it("requires thread operation permission for Bot changes, assignments and history", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.botCommand)).toBe(AuthOrchestrationOperateScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.botsPatchConfig)).toBe(

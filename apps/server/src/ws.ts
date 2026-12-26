@@ -4558,6 +4558,7 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(peerLinkRequests.answer(input)),
             ),
+          [WS_METHODS.threadStatusMap]: () => agentMcpServers.statusMap,
           [WS_METHODS.toolsAgentMcpServers]: () => agentMcpServers.list,
           [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
             const thread =

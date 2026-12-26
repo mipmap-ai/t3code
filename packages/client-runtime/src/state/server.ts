@@ -1560,6 +1560,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:agent-mcp-servers",
       tag: WS_METHODS.toolsAgentMcpServers,
     }),
+    threadStatusMap: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:server:thread-status-map",
+      tag: WS_METHODS.threadStatusMap,
+    }),
     mcpGatewaySignInStart: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:mcp-gateway-sign-in-start",
       tag: WS_METHODS.mcpGatewaySignInStart,

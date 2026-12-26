@@ -1,3 +1,4 @@
+import { ThreadStatusMap } from "./statusMap.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -692,6 +693,7 @@ export const WS_METHODS = {
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
   toolsList: "tools.list",
+  threadStatusMap: "tools.threadStatusMap",
   toolsAgentMcpServers: "tools.agentMcpServers",
   serverGetProviderRuntimeModeLimits: "server.getProviderRuntimeModeLimits",
   serverUpdateProvider: "server.updateProvider",
@@ -1089,6 +1091,12 @@ const WsServerCommitDesktopUpdateRpc = Rpc.make(WS_METHODS.serverCommitDesktopUp
   payload: DesktopUpdateCommitInput,
   success: ServerSelfUpdateResult,
   error: Schema.Union([ServerSelfUpdateError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadStatusMapRpc = Rpc.make(WS_METHODS.threadStatusMap, {
+  payload: Schema.Struct({}),
+  success: Schema.NullOr(ThreadStatusMap),
+  error: EnvironmentAuthorizationError,
 });
 
 const WsToolsListRpc = Rpc.make(WS_METHODS.toolsList, {
@@ -3008,6 +3016,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
+  WsThreadStatusMapRpc,
   WsToolsAgentMcpServersRpc,
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,

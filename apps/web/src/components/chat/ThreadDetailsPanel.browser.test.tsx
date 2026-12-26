@@ -348,10 +348,6 @@ function Panel({
           activeProjectName={state.workspaceRoot === SCRATCH_ROOT ? "No project" : "plain"}
           activeProjectScripts={withScripts ? [] : undefined}
           preferredScriptId={null}
-          keybindings={[]}
-          availableEditors={[]}
-          showOpenInPicker={false}
-          openInShortcutEnabled={false}
           gitCwd={state.folder}
           workspaceMutationId={null}
           isGitRepo={isGitRepo}

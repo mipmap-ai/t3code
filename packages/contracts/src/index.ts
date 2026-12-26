@@ -83,6 +83,7 @@ export * from "./worktreeMcp.ts";
 export * from "./resourceTelemetry.ts";
 export * from "./ultraServerDashboard.ts";
 export * from "./rpc.ts";
+export * from "./statusMap.ts";
 export * from "./worktreeSetup.ts";
 export * from "./secretRequest.ts";
 export * from "./agentFeedback.ts";

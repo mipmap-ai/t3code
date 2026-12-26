@@ -1,6 +1,14 @@
+import { TestClock } from "effect/testing";
+import { makeStatusReader } from "./ThreadStatusMap.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProjectId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  statusMapConnection,
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -421,3 +429,67 @@ it.effect("expands ~/ in an instance CLAUDE_CONFIG_DIR as Claude's launch does",
     assert.deepStrictEqual(names, ["custom-home"]);
   }),
 );
+
+it.effect("shares live reads, keeps action IDs private and reconnects after expiration", () =>
+  Effect.gen(function* () {
+    const requests: string[] = [];
+    const read = makeStatusReader(async (_url, options) => {
+      requests.push(String(options?.body));
+      if (requests.length === 2) return Response.json({ result: { isError: true } });
+      return Response.json({
+        result: {
+          structuredContent: {
+            id: "private",
+            at: "2026-01-01",
+            macs: [],
+            nodes: [],
+            fixes: ["private"],
+          },
+        },
+      });
+    });
+    const url = "https://status.example/mcp";
+    assert.isNull(yield* read(undefined));
+    const pair = yield* Effect.all([read(url), read(url)], { concurrency: "unbounded" });
+    assert.deepStrictEqual(pair[0], { at: "2026-01-01", macs: [], nodes: [] });
+    assert.deepStrictEqual(pair[1], pair[0]);
+    assert.strictEqual(requests.length, 1);
+    yield* TestClock.adjust("10 seconds");
+    assert.isNull(yield* read(url));
+    assert.match(requests[1]!, /refresh_status/);
+    assert.match(requests[1]!, /private/);
+    assert.deepStrictEqual(yield* read(url), pair[0]);
+    assert.match(requests[2]!, /live_status/);
+  }),
+);
+
+it("uses only the host connection when a project opts into Status Bot", () => {
+  const transport = { type: "http" as const, url: "https://example.org/mcp", headers: [] };
+  const host = {
+    ...DEFAULT_SERVER_SETTINGS,
+    mcpServers: { "status-bot": { enabled: false, transport } },
+  };
+  assert.isUndefined(statusMapConnection(host));
+  const project = { mcpServers: { "status-bot": { enabled: true } } };
+  assert.strictEqual(
+    statusMapConnection({
+      ...host,
+      projectSettingsOverrides: { [ProjectId.make("project")]: project },
+    }),
+    transport.url,
+  );
+  const replacement = {
+    mcpServers: {
+      "status-bot": {
+        enabled: true,
+        transport: { ...transport, url: "https://other.example/mcp" },
+      },
+    },
+  };
+  assert.isUndefined(
+    statusMapConnection({
+      ...host,
+      projectSettingsOverrides: { [ProjectId.make("project")]: replacement },
+    }),
+  );
+});
