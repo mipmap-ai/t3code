@@ -213,6 +213,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const refuseBanned = yield* bannedModelRefusal;
       const owner = bots?.find((bot) => bot.id === requested.botId);
       yield* refuseBanned((owner ?? requested).modelSelection);
+      if (owner?.fallbackModelSelection) yield* refuseBanned(owner.fallbackModelSelection);
       const { task, threadId } = yield* scheduler
         .runNow({ id: input.taskId })
         .pipe(
@@ -222,14 +223,19 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           ),
         );
       const scope = yield* McpInvocationContext.McpInvocationContext;
+      const linkEnvironmentId = task.lastRunElsewhere?.environmentId ?? scope.environmentId;
       return {
         taskId: task.id,
         threadId,
         ...(threadId === null
           ? {}
           : {
-              link: McpInvocationContext.threadLinkFor(scope, threadId),
+              link: McpInvocationContext.threadLinkFor(
+                { environmentId: linkEnvironmentId, client: scope.client },
+                threadId,
+              ),
             }),
+        ...(task.lastRunElsewhere === undefined ? {} : { lastRunElsewhere: task.lastRunElsewhere }),
         lastRunStatus:
           task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
             ? "running"

@@ -437,9 +437,10 @@ export function makeAntigravityAcpAdapterFlavor(
     replyEndsWithUsageUpdate: true,
     toolOutlivesPrompt: antigravityToolOutlivesPrompt,
     // agy sometimes loses the terminal update or wake for a background command, which would
-    // hold the turn in Working forever. 30 minutes still leaves long commands room.
+    // hold the turn in Working forever. The command keeps running after either timeout.
     postSettleCommandHold: {
-      timeout: "30 minutes",
+      timeout: "15 minutes",
+      awaitedTimeout: "30 minutes",
       isCommand: antigravityCommandOutlivesPrompt,
     },
     // session/cancel ends the agent's running commands, so only Stop sends it once the prompt
@@ -495,7 +496,8 @@ export function makeAntigravityAcpAdapterFlavor(
     requiresSignIn: isAntigravitySignInRequiredError,
     promptFailure: antigravityPromptFailure,
     checksVersionAtHandshake: true,
-    // Antigravity can leave a prompt open without updates; long tools and approvals pause this.
+    // Antigravity can leave a prompt open without updates. Approvals and other tools pause this;
+    // a running command is detached.
     promptInactivityTimeout: "15 minutes",
     reportsPerTurnPromptUsage: true,
     geminiPromptUsage: true,

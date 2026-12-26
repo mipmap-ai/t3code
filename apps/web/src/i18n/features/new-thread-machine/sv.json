@@ -1,11 +1,19 @@
 {
+  "009ebac69530e544": "Anslut till den här miljön för att ändra ”Aldrig automatiskt”.",
   "295650e65c5773dc": "Nya trådar startar på",
+  "3d751f9276328598": "Uppgifter med ett gate-skript körs alltid på den här datorn.",
   "3e1a3a62ec89be47": "Aldrig automatiskt",
+  "54e66b99a5fece84": "Endast uppgifter som startar en ny tråd vid varje körning kan köras på en annan dator.",
   "57d8044d716d2202": "Senast använd",
   "59d417619d8c80f0": "Kunde inte kontrollera basgrenen",
   "67518bedbd841f59": [["environment"], ": aldrig automatiskt"],
+  "6edc144b71da6de9": "Starta körningar på",
+  "6f9af3f4a60c7a9b": "Bot-utlösare hanterar var de körs i inställningarna för Bots.",
   "74eeeb5701ee6d81": "Dator för nya trådar",
   "77e62c2b3174e084": "lastbalansering automatisk balansering senast använd kom ihåg standard dator miljö resurser cpu minne kapacitet historik delade projekt",
+  "7812a7001cddb7d3": ["Startar på ", ["label"]],
+  "782a0d6996d0bfad": "Startar varje körning på den länkade dator som har mest utrymme och hoppar över datorer med Aldrig automatiskt.",
+  "8640907318778be2": ["Senaste körning på ", ["label"]],
   "95ca797463a47c57": "Projektets dator",
   "9ba3ae2fc727da60": [
     "Tråden kan bara starta på ",
@@ -14,8 +22,13 @@
     ["branch"],
     "” finns där."
   ],
+  "9dafabfa20cfc9a0": "Startar varje körning på den här datorn.",
+  "a21e141b38c76b09": "Auto",
   "a2f64d906fbbdbb7": [["environment"], ": automatisk balansering"],
+  "aae65ba24fc0040c": "Den här datorn",
+  "b460b7ab11af75a7": "Aldrig automatiskt hindrar Automatisk balansering från att välja en dator, på alla dina enheter.",
   "cbb7ff4a503c6de0": "Automatisk balansering startar nya trådar i delade projekt på den dator som har mest ledig CPU och minne, bedömt utifrån aktuell mätning och belastningen den senaste timmen. Senast använd startar dem på datorn du valde senast. En dators eget val gäller när den var ditt senaste val.",
+  "d7e4ad7fa0701897": "Aldrig automatiskt gäller bara på den här enheten.",
   "db6a81ac6d091489": [["environment"], ": senast använd"],
   "eb4e9d6290a7faaf": [
     "Auto valde ",
@@ -24,6 +37,8 @@
     ["branch"],
     "” finns där. Försök igen eller välj en dator."
   ],
+  "ef42a12d1dd00357": "Endast uppgifter som använder ett nytt worktree från origin kan köras på en annan dator.",
+  "f599bcbe15603dab": "Dator med mest utrymme",
   "faf2bcca0dacb180": [["environment"], ": dator för nya trådar"],
   "ff0f2bf8576869f9": "Standard"
 }

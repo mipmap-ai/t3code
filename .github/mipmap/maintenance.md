@@ -15,6 +15,10 @@ This repository tracks `pingdotgg/t3code`. Use short-lived branches and pull req
 - Resolve conflicts deliberately, preserving upstream fixes and the fork's intended behavior, then run affected checks. Keep unresolved updates as drafts.
 - Keep upstream-facing improvements separable when practical. Publishing contributions to upstream still requires the maintainer's authorization.
 
+## Merging into `ultra`
+
+`ultra` uses a GitHub merge queue. When a PR is ready, add it to the queue once and leave its branch alone. GitHub tests it together with `ultra` and the PRs ahead of it, then merges it with a merge commit. Being behind `ultra` is fine: do not merge `ultra` into the branch just to catch up, because each push restarts its check. Update the branch only for a conflict, or when newer work on `ultra` affects the change. If the queue drops a PR, read the failed check on the queue's commit before adding it again.
+
 ## Updating Ultra to a stable release
 
 1. Run `./ultra updates` to compare the published `origin/ultra` base with stable T3 tags. Check for an existing update PR first. When the branch that follows upstream (below) is up to date, finish the release there and skip to step 4.

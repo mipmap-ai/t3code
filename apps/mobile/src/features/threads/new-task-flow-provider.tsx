@@ -3,6 +3,7 @@ import {
   pickBalancedProject,
   resolveBalancedModelSelection,
 } from "@t3tools/client-runtime/load-balancing";
+import { neverAutoEnvironments } from "@t3tools/client-runtime/never-auto";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -364,9 +365,6 @@ export function NewTaskFlowProvider(
   const preferences = useAtomValue(mobilePreferencesAtom);
   const prefersAutoEnvironment =
     AsyncResult.isSuccess(preferences) && preferences.value.newThreadAutoEnvironment === true;
-  const autoExcludedEnvironments = new Set(
-    AsyncResult.isSuccess(preferences) ? preferences.value.newThreadAutoExcludedEnvironments : [],
-  );
   // Continuations read the flow at use time, with the route's draft applied.
   const readFlow = (): NewTaskFlowState => {
     const stored = readNewTaskFlowState(flowKey);
@@ -423,6 +421,12 @@ export function NewTaskFlowProvider(
   const projectDefaults = useNewTaskProjectDefaults(selectedProject);
   const isScratchDraft = projectDefaults.isScratch;
   const serverConfigs = useServerConfigs();
+  const autoExcludedEnvironments = neverAutoEnvironments(
+    serverConfigs,
+    AsyncResult.isSuccess(preferences)
+      ? (preferences.value.newThreadAutoExcludedEnvironments ?? [])
+      : [],
+  );
   const { connectedEnvironments } = useRemoteConnectionStatus();
   // A bound draft keeps its content while it waits for its project to be picked again.
   const selectedProjectDraftKey =

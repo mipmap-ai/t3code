@@ -1727,6 +1727,13 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Empty uses the machine's name. */
   environmentName: EnvironmentName.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /**
+   * Keeps automatic placement off this machine, for every client and linked machine. Null until
+   * someone chooses, so a client may still carry over the choice it used to keep to itself.
+   */
+  neverAuto: ForwardCompatibleNullable(Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   /** Null inherits t3.json, then local; omit it on the wire for older clients requiring a literal. */
   defaultThreadEnvMode: OmittedWhenNull(ThreadEnvMode),
   newWorktreesStartFromOrigin: Schema.Boolean.pipe(
@@ -2485,6 +2492,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultSidebarRowLayoutSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   environmentIcon: Schema.optionalKey(Schema.NullOr(EnvironmentMachineKind)),
   environmentName: Schema.optionalKey(EnvironmentName),
+  neverAuto: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
   defaultThreadEnvMode: Schema.optionalKey(Schema.NullOr(ThreadEnvMode)),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: Schema.optionalKey(Schema.NullOr(WorktreeSubmodules)),

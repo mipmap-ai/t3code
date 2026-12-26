@@ -55,6 +55,7 @@ import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+import * as ThreadWaitWakes from "../../threadWaitWakes/ThreadWaitWakes.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -71,6 +72,8 @@ const linkingDependencies = [
 ];
 /** A send there may record a follow-up to a remote task. */
 const sendDependencies = [...dependencies, RemoteDelegation.RemoteDelegation];
+/** A wait that times out may record a wake. */
+const waitDependencies = [...dependencies, ThreadWaitWakes.ThreadWaitWakes];
 const threadMetadataDependencies = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
@@ -308,7 +311,7 @@ const ThreadWaitTool = Tool.make("t3_thread_wait", {
   success: OrchestratorMcpThreadWaitResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies,
+  dependencies: waitDependencies,
 })
   .annotate(Tool.Title, "Wait for a T3 thread")
   .annotate(Tool.Readonly, true)

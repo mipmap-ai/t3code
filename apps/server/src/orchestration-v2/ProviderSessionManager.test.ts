@@ -48,6 +48,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as ThreadWaitWakeStore from "../mcp/threadWaitWakes/ThreadWaitWakeStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -848,6 +849,7 @@ function layerTest(input: {
           layerRegistry.pipe(Layer.provideMerge(McpProviderSessions.layer)),
           layerCommandOutputHub,
           layerConfiguredEventSink,
+          ThreadWaitWakeStore.layer.pipe(Layer.provide(layerTestDatabase)),
           IdAllocator.layer,
           layerProviderEventIngestorTest,
           layerConfiguredMcpRegistry,
@@ -2103,8 +2105,13 @@ it.effect(
         );
 
         assert.isFalse(yield* captured!.hasPendingWake!);
-        // A Bot this thread started through MCP will report back, so the session stays pinned.
         const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO thread_wait_wakes(id,caller_thread_id,caller_provider_instance_id,environment_id,thread_id,run_id,until_delegated_work_settled,until_output,created_at_ms)
+          VALUES('wake-1',${threadId},${modelSelection.instanceId},NULL,'thread:other','run:other',0,0,0)`;
+        assert.isTrue(yield* captured!.hasPendingWake!);
+        yield* sql`DELETE FROM thread_wait_wakes`;
+        assert.isFalse(yield* captured!.hasPendingWake!);
+        // A Bot this thread started through MCP will report back, so the session stays pinned.
         yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,requested_at,mode,invoker_thread_id,invoker_status)
           VALUES('bot-message:pending','bot-1','thread:bot-run','','Review','2026-01-01T00:00:00.000Z','new_thread',${threadId},'pending')`;
         assert.isTrue(yield* captured!.hasPendingWake!);

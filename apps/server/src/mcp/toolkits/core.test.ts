@@ -16,6 +16,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
@@ -53,6 +54,7 @@ import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapter
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../../provider/testUtils/providerRegistryMock.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -119,6 +121,11 @@ interface CoreSupportOptions {
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly prefix?: string;
   readonly providers?: ReadonlyArray<ServerProvider>;
+  readonly seedProjects?: ReadonlyArray<{
+    readonly id: ProjectId;
+    readonly title: string;
+    readonly workspaceRoot: string;
+  }>;
   readonly seedThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly wrapThreads?: (
     real: ThreadManagement.ThreadManagementService["Service"],
@@ -127,6 +134,28 @@ interface CoreSupportOptions {
     real: ScheduledTaskService.ScheduledTaskService["Service"],
   ) => Partial<ScheduledTaskService.ScheduledTaskService["Service"]>;
 }
+
+const seedProjectsLayer = (
+  projects: ReadonlyArray<{
+    readonly id: ProjectId;
+    readonly title: string;
+    readonly workspaceRoot: string;
+  }>,
+) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      if (projects.length === 0) return;
+      const service = yield* ProjectService.ProjectService;
+      for (const [index, project] of projects.entries()) {
+        yield* service.create({
+          commandId: CommandId.make(`seed:core:project:${index}`),
+          projectId: project.id,
+          title: project.title,
+          workspaceRoot: project.workspaceRoot,
+        });
+      }
+    }),
+  );
 
 const seedThreadsLayer = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) =>
   Layer.effectDiscard(
@@ -188,9 +217,10 @@ const layerCoreSupport = (options: CoreSupportOptions = {}) => {
       capabilities: { repositoryIdentity: false },
     },
   });
-  const layerSupport = seedThreadsLayer(options.seedThreads ?? []).pipe(
-    Layer.provideMerge(layerBase),
-  );
+  const layerSupport = Layer.mergeAll(
+    seedProjectsLayer(options.seedProjects ?? []),
+    seedThreadsLayer(options.seedThreads ?? []),
+  ).pipe(Layer.provideMerge(layerBase));
   const layerThreads =
     options.wrapThreads === undefined
       ? Layer.empty
@@ -1008,6 +1038,27 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
     expect(steering.structuredContent).toMatchObject({ sendMode: "queue" });
     const incomplete = yield* call("schedule_task", { prompt: "Run nightly" });
     expect(declaredFailure(incomplete)).toMatchObject({ code: "invalid_request" });
+    const runsOnAuto = yield* call("schedule_task", {
+      scheduledTaskId: "task-auto",
+      runsOn: "auto",
+    });
+    expect(runsOnAuto.isError).toBe(false);
+    expect(upserts.at(-1)).toMatchObject({ runsOn: "auto" });
+    expect(runsOnAuto.structuredContent).toMatchObject({ runsOn: "auto" });
+    const listed = yield* call("list_scheduled_tasks", { projectId: "project-a" });
+    expect(listed.structuredContent).toMatchObject({
+      tasks: expect.arrayContaining([
+        expect.objectContaining({
+          scheduledTaskId: "task-auto",
+          runsOn: "auto",
+          lastRunElsewhere: {
+            environmentId: "00000000-0000-4000-8000-000000000099",
+            label: "Studio",
+            threadId: "thread-remote",
+          },
+        }),
+      ]),
+    });
   }).pipe(
     Effect.provide(
       layerOrchestratorServer({
@@ -1016,7 +1067,15 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
             Effect.succeed({
               tasks: [
                 scheduledTask("task-full-access", "full-access"),
-                scheduledTask("task-auto", "auto"),
+                {
+                  ...scheduledTask("task-auto", "auto"),
+                  runsOn: "auto",
+                  lastRunElsewhere: {
+                    environmentId: EnvironmentId.make("00000000-0000-4000-8000-000000000099"),
+                    label: "Studio",
+                    threadId: ThreadId.make("thread-remote"),
+                  },
+                },
               ],
             }),
           upsert: (input) =>
@@ -1032,6 +1091,7 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
                   ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
                   ...(input.threadMode === undefined ? {} : { threadMode: input.threadMode }),
                   ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+                  ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }),
                   ...(input.workspaceStrategy === undefined
                     ? {}
                     : { workspaceStrategy: input.workspaceStrategy }),
@@ -1050,6 +1110,154 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
     ),
   );
 });
+
+it.effect(
+  "schedule_task with runsOn auto defaults unbound and run_scheduled_task_now links remotely",
+  () => {
+    const upserts: Array<unknown> = [];
+    const callerThreadId = ThreadId.make("caller-thread-runs-on");
+    const callerScope: McpInvocationContext.McpInvocationScope = {
+      ...scope,
+      thread: { ...scope.thread!, threadId: callerThreadId },
+    };
+    const remoteEnvId = EnvironmentId.make("00000000-0000-4000-8000-000000000099");
+    const remoteThreadId = ThreadId.make("thread-remote-run-now");
+    return Effect.gen(function* () {
+      const orchestrator = yield* McpServer.McpServer;
+      const created = yield* orchestrator
+        .callTool({
+          name: "schedule_task",
+          arguments: {
+            prompt: "Run on any machine",
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            runsOn: "auto",
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, callerScope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(declaredFailure(created)).toBeUndefined();
+      expect(created.isError).toBe(false);
+      expect(upserts.at(-1)).toMatchObject({
+        threadId: null,
+        threadMode: "new_thread",
+        runsOn: "auto",
+        workspaceStrategy: { type: "worktree", startFromOrigin: true },
+      });
+      expect(created.structuredContent).toMatchObject({ boundThreadId: null, runsOn: "auto" });
+
+      const refused = yield* orchestrator
+        .callTool({
+          name: "schedule_task",
+          arguments: {
+            prompt: "Bind and auto",
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            bindToCurrentThread: true,
+            runsOn: "auto",
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, callerScope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(declaredFailure(refused)).toMatchObject({ code: "invalid_request" });
+    }).pipe(
+      Effect.provide(
+        layerOrchestratorServer({
+          seedProjects: [
+            {
+              id: ProjectId.make("project:mcp-test"),
+              title: "Project A",
+              workspaceRoot: process.cwd(),
+            },
+          ],
+          seedThreads: [McpToolAccessTestkit.liveThreadShell(callerThreadId)],
+          wrapScheduledTasks: () => ({
+            upsert: (input) =>
+              input.runsOn === "auto" && input.threadMode !== "new_thread"
+                ? Effect.fail(
+                    new ScheduledTaskError({
+                      message:
+                        "Only schedules that start a new thread for each run can run on another machine.",
+                    }),
+                  )
+                : Effect.sync(() => {
+                    upserts.push(input);
+                    const base = scheduledTask(input.id ?? "task-created", "full-access");
+                    return {
+                      task: {
+                        ...base,
+                        threadId: input.threadId ?? null,
+                        threadMode: input.threadMode ?? "new_thread",
+                        runsOn: input.runsOn ?? "here",
+                        workspaceStrategy: input.workspaceStrategy,
+                      },
+                    };
+                  }),
+          }),
+        }),
+      ),
+      Effect.andThen(
+        Effect.gen(function* () {
+          const threadServer = yield* McpServer.McpServer;
+          const ran = yield* threadServer
+            .callTool({
+              name: "run_scheduled_task_now",
+              arguments: { taskId: "task-remote-now" },
+            })
+            .pipe(
+              Effect.provideService(
+                McpInvocationContext.McpInvocationContext,
+                clientScope("full-access"),
+              ),
+              Effect.provideService(McpSchema.McpServerClient, client),
+            );
+          expect(ran.isError).toBe(false);
+          expect(ran.structuredContent).toMatchObject({
+            taskId: "task-remote-now",
+            threadId: remoteThreadId,
+            link: McpInvocationContext.threadLinkFor(
+              { environmentId: remoteEnvId, client: undefined },
+              remoteThreadId,
+            ),
+            lastRunElsewhere: {
+              environmentId: remoteEnvId,
+              label: "Studio",
+              threadId: remoteThreadId,
+            },
+          });
+        }).pipe(
+          Effect.provide(
+            layerThreadServer({
+              wrapScheduledTasks: () => ({
+                list: () =>
+                  Effect.succeed({
+                    tasks: [scheduledTask("task-remote-now", "full-access")],
+                  }),
+                runNow: () =>
+                  Effect.succeed({
+                    threadId: remoteThreadId,
+                    task: {
+                      ...scheduledTask("task-remote-now", "full-access"),
+                      runsOn: "auto",
+                      lastRunStatus: "succeeded",
+                      lastRunInProgress: true,
+                      lastRunElsewhere: {
+                        environmentId: remoteEnvId,
+                        label: "Studio",
+                        threadId: remoteThreadId,
+                      },
+                    },
+                  }),
+              }),
+            }),
+          ),
+        ),
+      ),
+    );
+  },
+);
 
 it.effect.each([
   { toolName: "t3_thread_interrupt", args: {} },

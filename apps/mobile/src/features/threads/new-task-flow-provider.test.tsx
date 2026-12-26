@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   writeSettings: vi.fn(),
   writeText: vi.fn(),
   serverConfig: vi.fn(),
+  serverConfigs: vi.fn(),
   openScratch: vi.fn(),
   prepareTriage: vi.fn(),
   repositoryChoices: vi.fn(),
@@ -56,7 +57,7 @@ vi.mock("../../state/entities", () => ({
   useProjects: mocks.projects,
   useThreadShells: () => [],
   useEnvironmentServerConfig: () => mocks.serverConfig() ?? null,
-  useServerConfigs: () => new Map(),
+  useServerConfigs: mocks.serverConfigs,
 }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { hostResources: vi.fn() } }));
 vi.mock("../../state/preferences", () => ({
@@ -258,6 +259,7 @@ function setup() {
   );
   mocks.session.mockReturnValue(session);
   mocks.readScope.mockReturnValue(true);
+  mocks.serverConfigs.mockReturnValue(new Map());
   const file = Atom.make(AsyncResult.success({ exists: true, contents: "{}" }));
   mocks.readFile.mockReturnValue(file);
 
@@ -671,6 +673,12 @@ it("offers Auto only while another machine is left to it", async () => {
     ),
   );
   expect(screen.current.autoEnvironmentSelected).toBe(true);
+
+  // Never auto as the machine has it, which this phone's own list does not say.
+  mocks.serverConfigs.mockReturnValue(new Map([[two, { settings: { neverAuto: true } }]]));
+  await screen.render(true, undefined, screen.current.draftKey!);
+  expect(screen.current.pickAutoEnvironment).toBeNull();
+  expect(screen.current.autoEnvironmentSelected).toBe(false);
 });
 
 it("never offers Auto a machine this phone may only view", async () => {

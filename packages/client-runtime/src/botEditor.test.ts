@@ -474,16 +474,33 @@ describe("Bot skills, cloudMode, and old-host capability handling", () => {
   });
 
   it("defaults botFeatures to false on older hosts and reads advertised flags", () => {
-    expect(readBotFeatures(null)).toEqual({ skills: false, cloud: false });
-    expect(readBotFeatures({ tasks: [] })).toEqual({ skills: false, cloud: false });
+    const off = { skills: false, cloud: false, fallbackModel: false };
+    expect(readBotFeatures(null)).toEqual(off);
+    expect(readBotFeatures({ tasks: [] })).toEqual(off);
     expect(readBotFeatures({ tasks: [], botFeatures: { skills: true, cloud: false } })).toEqual({
+      ...off,
       skills: true,
-      cloud: false,
     });
-    expect(readBotFeatures({ tasks: [], botFeatures: { skills: true, cloud: true } })).toEqual({
-      skills: true,
-      cloud: true,
-    });
+    const on = { skills: true, cloud: true, fallbackModel: true };
+    expect(readBotFeatures({ tasks: [], botFeatures: on })).toEqual(on);
+  });
+
+  it("saves, keeps and clears the fallback model without changing what an older host is sent", () => {
+    const fallbackModelSelection = { ...bot.modelSelection, model: "fallback" };
+    const withFallback = { ...bot, fallbackModelSelection };
+    const save = (
+      fields: Parameters<typeof saveBot>[0],
+      features = { skills: true, cloud: true, fallbackModel: true },
+    ) => saveBot(fields, baseUpsert, () => "new-bot", features)?.bot;
+
+    const fields = botPreset({ kind: "edit", bot: withFallback });
+    expect(save(fields)?.fallbackModelSelection).toEqual(fallbackModelSelection);
+    expect(save({ ...fields, fallbackModelSelection: null })?.fallbackModelSelection).toBeNull();
+    // An editor without the field leaves the saved one alone.
+    expect(save({ bot: withFallback })?.fallbackModelSelection).toEqual(fallbackModelSelection);
+    expect(
+      save(botPreset({ kind: "new" }), { skills: true, cloud: true, fallbackModel: false }),
+    ).not.toHaveProperty("fallbackModelSelection");
   });
 
   it("normalizes skill names by trimming, deduplicating, and dropping invalid entries", () => {

@@ -54,7 +54,7 @@ import { loopbackUrlForDevice } from "../browser/browserTabs";
 import { useOpenLocalPreview } from "../browser/useOpenLocalPreview";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { mcpAppRelayDocument } from "./mcpAppRelayDocument";
-import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { useOpenThreadLink } from "./useOpenThreadLink";
 import { MCP_APP_INLINE_MAX_HEIGHT, mcpAppInlineHeight } from "./mcpAppSizing";
 
 const ROW_BOTTOM_MARGIN = 8;
@@ -138,7 +138,7 @@ export function ThreadMcpApp(props: {
   }
   const fullscreen = props.displayMode === "fullscreen";
   const navigation = useNavigation();
-  const openThread = useOpenLinkedThread();
+  const openThreadLink = useOpenThreadLink(props.environmentId);
   const openLocalPreview = useOpenLocalPreview();
   const previewTunnelOff = useEnvironmentPreviewTunnelOff(props.environmentId);
   const insets = useSafeAreaInsets();
@@ -233,7 +233,7 @@ export function ThreadMcpApp(props: {
     insets,
     toolDefinition,
     navigation,
-    openThread,
+    openThreadLink,
     openLocalPreview,
     previewTunnelOff,
   };
@@ -380,14 +380,11 @@ export function ThreadMcpApp(props: {
         requireCurrentDocument();
         const { environmentId, conversationThreadId } = latest.current.props;
         const link = parseThreadLinkHref(url);
-        if (link !== null && (link.environmentId ?? environmentId) === environmentId) {
+        if (link !== null) {
           const ref =
             resolveThreadLink((atom) => appAtomRegistry.get(atom), link, environmentId) ??
             scopeThreadRef(environmentId, link.threadId);
-          latest.current.openThread({
-            environmentId: String(ref.environmentId),
-            threadId: String(ref.threadId),
-          });
+          latest.current.openThreadLink(ref);
           return;
         }
         const loopback = latest.current.previewTunnelOff ? null : loopbackUrlForDevice(url);

@@ -15,6 +15,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+import * as ThreadWaitWakes from "../../threadWaitWakes/ThreadWaitWakes.ts";
 
 // A linked machine with Thread groups on answers with groups; this machine's setting still decides.
 const groupsHidden = Effect.map(
@@ -139,6 +140,7 @@ const handlers = {
         freshSession,
         bindToCurrentThread,
         sendMode,
+        runsOn,
       }) =>
         Effect.gen(function* () {
           if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
@@ -153,6 +155,7 @@ const handlers = {
             freshSession,
             bindToCurrentThread,
             sendMode,
+            runsOn,
           });
         }),
     ),
@@ -193,10 +196,27 @@ const handlers = {
         return yield* service.listThreads(scope, input);
       }),
     ),
-    (_input, _environmentId, listed) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...listed, threads: listed.threads.map(withoutGroup) } : listed,
-      ),
+    (input, environmentId, listed) =>
+      Effect.gen(function* () {
+        let resolved = listed;
+        if (input.clientRequestId !== undefined && listed.threads.length === 0) {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const stableIdentity = McpInvocationContext.stableRequestCallerIdentity(scope);
+          const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+          if (stableIdentity !== scope.requestNamespace && Option.isSome(forwarding)) {
+            // Auto launches forward with the stable caller identity; fall back on empty lookup.
+            resolved = yield* forwarding.value.call(
+              { ...scope, requestNamespace: stableIdentity },
+              OrchestratorToolkit.tools.t3_thread_list,
+              environmentId,
+              { ...input, environmentId },
+            );
+          }
+        }
+        return (yield* groupsHidden)
+          ? { ...resolved, threads: resolved.threads.map(withoutGroup) }
+          : resolved;
+      }),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(
     McpToolAccess.readsHistory((input) =>
@@ -279,12 +299,27 @@ const handlers = {
         return yield* remote.followUp(scope, environmentId, input, sent);
       }),
   ),
-  t3_thread_wait: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.waitForThread(scope, input);
-    }),
+  t3_thread_wait: McpToolAccess.afterForwarding(
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const wakes = yield* ThreadWaitWakes.ThreadWaitWakes;
+        return yield* wakes.afterWait(
+          scope,
+          input,
+          null,
+          yield* service.waitForThread(scope, input),
+        );
+      }),
+    ),
+    // Only this side can wake the caller.
+    (input, environmentId, waited) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const wakes = yield* ThreadWaitWakes.ThreadWaitWakes;
+        return yield* wakes.afterWait(scope, input, environmentId, waited);
+      }),
   ),
   t3_thread_handoff: McpToolAccess.writesThreads(
     () => [],

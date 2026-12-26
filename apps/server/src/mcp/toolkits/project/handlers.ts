@@ -57,6 +57,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { bannedModelRefusal } from "../../bannedModels.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import * as AutoLaunch from "../../../peer/AutoLaunch.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
@@ -351,8 +352,56 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
 );
 
+type LaunchInput = Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>;
+
+/** What a thread just launched in another environment still needs from this one. */
+const afterLaunchElsewhere = Effect.fn("mcp.afterLaunchElsewhere")(
+  function* (
+    input: LaunchInput,
+    environmentId: EnvironmentId,
+    launched: Tool.Success<typeof ProjectToolkit.tools.t3_thread_launch>,
+  ) {
+    const { scope, threads, caller } = yield* loadCaller();
+    const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+    if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+      yield* notifyWhenLaunchEnds(
+        {
+          callerId: caller.id,
+          threadId: launched.threadId,
+          projectId: launched.projectId,
+          runId: launched.runId,
+          link: launched.link,
+        },
+        environmentId,
+      );
+    // A task or a workflow step there belongs to its run here, not to a group.
+    if (
+      caller === undefined ||
+      Option.isNone(forwarding) ||
+      input.delegatedFrom !== undefined ||
+      input.workflowRun !== undefined
+    )
+      return launched;
+    // The machine there refuses while its Thread groups is off, and an older one has no such tool.
+    yield* SpawnGroup.groupSpawnedThread(
+      scope,
+      threads,
+      caller.id,
+      (group) =>
+        forwarding.value.call(scope, ThreadToolkit.tools.t3_thread_group, environmentId, {
+          threadId: launched.threadId,
+          action: "group",
+          group,
+        }),
+      `${environmentId}:${launched.threadId}`,
+    );
+    return launched;
+  },
+  (effect, _input, _environmentId, launched) => Effect.orElseSucceed(effect, () => launched),
+);
+
 const launchesThread = McpToolAccess.startsThreads(
-  (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
+  (input: LaunchInput) => input,
   (input, { runtimeMode, interactionMode, linkOrigin }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -397,11 +446,17 @@ const launchesThread = McpToolAccess.startsThreads(
             );
       // A retry with the same key replays the first launch: the ids derive
       // from the caller and the key, and the launch service replays a
-      // command it already accepted.
+      // command it already accepted. Auto-placed launches use the stable
+      // caller identity so retries survive provider session replacement.
       const commandId =
         input.clientRequestId === undefined
           ? yield* newCommandId()
-          : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+          : yield* launchCommandId(
+              input.environmentId === PeerForwarding.AUTO_ENVIRONMENT
+                ? McpInvocationContext.stableRequestCallerIdentity(scope)
+                : scope.requestNamespace,
+              input.clientRequestId,
+            );
       const threadId = ThreadId.make(commandId);
       const messageId = MessageId.make(commandId);
       const attachments = input.attachments ?? [];
@@ -734,6 +789,26 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
+      const autoLaunch = yield* Effect.serviceOption(AutoLaunch.AutoLaunch);
+      const placed =
+        input.environmentId === PeerForwarding.AUTO_ENVIRONMENT && Option.isSome(autoLaunch)
+          ? yield* autoLaunch.value.launch(scope, input, {
+              startedHere: launched !== null,
+              projectId,
+              strategy,
+              modelSelection,
+              runtimeMode: startedRuntimeMode,
+              interactionMode,
+              toolOverrides: caller?.toolOverrides,
+              linkOrigin,
+            })
+          : undefined;
+      if (placed?.launched !== undefined)
+        return yield* afterLaunchElsewhere(
+          input,
+          placed.environment.environmentId,
+          placed.launched,
+        );
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -822,6 +897,7 @@ const launchesThread = McpToolAccess.startsThreads(
         modelSelection: thread.modelSelection,
         runId: run?.id ?? null,
         status: run?.status ?? null,
+        ...(placed === undefined ? {} : { environment: placed.environment }),
       };
     }),
   // The launched thread carries the caller's link, if it has one.
@@ -829,47 +905,7 @@ const launchesThread = McpToolAccess.startsThreads(
 );
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
-  t3_thread_launch: McpToolAccess.afterForwarding(
-    launchesThread,
-    (input, environmentId, launched) =>
-      Effect.gen(function* () {
-        const { scope, threads, caller } = yield* loadCaller();
-        const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
-          yield* notifyWhenLaunchEnds(
-            {
-              callerId: caller.id,
-              threadId: launched.threadId,
-              projectId: launched.projectId,
-              runId: launched.runId,
-              link: launched.link,
-            },
-            environmentId,
-          );
-        // A task or a workflow step there belongs to its run here, not to a group.
-        if (
-          caller === undefined ||
-          Option.isNone(forwarding) ||
-          input.delegatedFrom !== undefined ||
-          input.workflowRun !== undefined
-        )
-          return launched;
-        // The machine there refuses while its Thread groups is off, and an older one has no such tool.
-        yield* SpawnGroup.groupSpawnedThread(
-          scope,
-          threads,
-          caller.id,
-          (group) =>
-            forwarding.value.call(scope, ThreadToolkit.tools.t3_thread_group, environmentId, {
-              threadId: launched.threadId,
-              action: "group",
-              group,
-            }),
-          `${environmentId}:${launched.threadId}`,
-        );
-        return launched;
-      }).pipe(Effect.orElseSucceed(() => launched)),
-  ),
+  t3_thread_launch: McpToolAccess.afterForwarding(launchesThread, afterLaunchElsewhere),
   t3_thread_import: McpToolAccess.startsThreads(
     (input) => input,
     (input, { runtimeMode, interactionMode, linkOrigin }) =>

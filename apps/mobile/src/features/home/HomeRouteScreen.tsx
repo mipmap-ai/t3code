@@ -151,6 +151,8 @@ export function HomeRouteScreen() {
     options: listOptions,
     setSelectedEnvironmentId,
     setSelectedProjectKey,
+    setSupernovaFilter,
+    setSelectedTagKey,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
   const projectScopes = useMemo(
@@ -282,6 +284,10 @@ export function HomeRouteScreen() {
         searchQuery={searchQuery}
         selectedEnvironmentId={selectedEnvironmentId}
         selectedProjectKey={selectedProjectKey}
+        supernovaFilter={listOptions.supernovaFilter}
+        selectedTagKey={listOptions.selectedTagKey}
+        onSupernovaFilterChange={setSupernovaFilter}
+        onSelectedTagKeyChange={setSelectedTagKey}
         selection={effectiveSelection}
         threads={threads}
         visible={visible}

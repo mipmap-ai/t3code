@@ -1,11 +1,19 @@
 {
+  "009ebac69530e544": "Verbinde dich mit dieser Umgebung, um „Nie automatisch“ zu ändern.",
   "295650e65c5773dc": "Neue Threads starten auf",
+  "3d751f9276328598": "Aufgaben mit einem Gate-Skript laufen immer auf diesem Gerät.",
   "3e1a3a62ec89be47": "Nie automatisch",
+  "54e66b99a5fece84": "Nur Aufgaben, die bei jedem Lauf einen neuen Thread starten, können auf einem anderen Gerät laufen.",
   "57d8044d716d2202": "Zuletzt verwendet",
   "59d417619d8c80f0": "Basis-Branch konnte nicht geprüft werden",
   "67518bedbd841f59": [["environment"], " nie automatisch"],
+  "6edc144b71da6de9": "Läufe starten auf",
+  "6f9af3f4a60c7a9b": "Bot-Trigger verwalten ihren Ausführungsort in den Bot-Einstellungen.",
   "74eeeb5701ee6d81": "Rechner für neue Threads",
   "77e62c2b3174e084": "lastverteilung automatisch ausgleichen zuletzt verwendet merken standard rechner umgebung ressourcen cpu speicher kapazität verlauf gemeinsame projekte",
+  "7812a7001cddb7d3": ["Startet auf ", ["label"]],
+  "782a0d6996d0bfad": "Startet jeden Lauf auf dem verknüpften Gerät mit den meisten freien Ressourcen und überspringt Geräte mit „Nie automatisch“.",
+  "8640907318778be2": ["Letzter Lauf auf ", ["label"]],
   "95ca797463a47c57": "Rechner des Projekts",
   "9ba3ae2fc727da60": [
     "Der Thread kann auf ",
@@ -14,8 +22,13 @@
     ["branch"],
     "“ gibt."
   ],
+  "9dafabfa20cfc9a0": "Startet jeden Lauf auf diesem Gerät.",
+  "a21e141b38c76b09": "Automatisch",
   "a2f64d906fbbdbb7": [["environment"], " automatisch ausgleichen"],
+  "aae65ba24fc0040c": "Dieses Gerät",
+  "b460b7ab11af75a7": "Nie automatisch verhindert auf all deinen Geräten, dass Automatisch ausgleichen einen Rechner auswählt.",
   "cbb7ff4a503c6de0": "Automatisch ausgleichen startet neue Threads in gemeinsamen Projekten auf dem Rechner mit der meisten freien CPU und dem meisten freien Speicher, gemessen an seinem aktuellen Wert und seiner Auslastung in der letzten Stunde. Zuletzt verwendet startet sie auf dem Rechner, den du zuletzt gewählt hast. Die Einstellung eines Rechners gilt, wenn er deine letzte Wahl war.",
+  "d7e4ad7fa0701897": "Nie automatisch gilt nur auf diesem Gerät.",
   "db6a81ac6d091489": [["environment"], " zuletzt verwendet"],
   "eb4e9d6290a7faaf": [
     "Auto hat ",
@@ -24,6 +37,8 @@
     ["branch"],
     "“ gibt. Versuche es erneut oder wähle einen Rechner."
   ],
+  "ef42a12d1dd00357": "Nur Aufgaben mit einem neuen Worktree ab origin können auf einem anderen Gerät laufen.",
+  "f599bcbe15603dab": "Gerät mit den meisten freien Ressourcen",
   "faf2bcca0dacb180": [["environment"], ": Rechner für neue Threads"],
   "ff0f2bf8576869f9": "Standard"
 }

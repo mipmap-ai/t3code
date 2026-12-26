@@ -12,6 +12,7 @@ import {
   clampManagedRuntimeMode,
   ScheduledTaskId,
   type EnvironmentId,
+  type ModelSelection,
 } from "@t3tools/contracts";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -96,6 +97,7 @@ export function useNewBotHosts() {
             ? "unsupported"
             : null,
       cloud: catalog?.botFeatures?.cloud === true,
+      fallbackModel: catalog?.botFeatures?.fallbackModel === true,
       offersOnce: config?.environment.capabilities.oneTimeSchedules === true,
       offersThreadModes: config?.environment.capabilities.scheduledTaskThreadModes === true,
       webhookDenial: managedCapabilityDenial(config?.managedPolicy, "webhookTasks", m),
@@ -207,7 +209,7 @@ function ChoiceGroup(props: {
   readonly label: string;
   readonly value: string;
   readonly disabled?: boolean;
-  readonly empty: string;
+  readonly empty?: string;
   readonly options: readonly {
     readonly key: string;
     readonly label: string;
@@ -285,6 +287,14 @@ export function BotNewScreen() {
   const { draft } = session;
   const locked = session.planId !== null;
   const update = (change: (current: NewBotDraft) => NewBotDraft) => updateNewBotDraft(change);
+  const setFallback = (
+    environmentId: EnvironmentId,
+    fallbackModelSelection: ModelSelection | undefined,
+  ) =>
+    update((current) =>
+      updateNewBotHost(current, environmentId, (value) => ({ ...value, fallbackModelSelection })),
+    );
+  const noFallback = gt({ context: "no fallback model" })`None`;
   const candidates = newBotDestinations(contexts, draft.hosts);
   const cloudCapable =
     draft.hosts.length > 0 && draft.hosts.every((host) => contexts.get(host.environmentId)?.cloud);
@@ -563,6 +573,43 @@ export function BotNewScreen() {
                     ),
                 }))}
               />
+              {contexts.get(host.environmentId)?.fallbackModel ? (
+                <ChoiceGroup
+                  separated
+                  label={gt`Fallback model`}
+                  value={
+                    models.find(
+                      (option) =>
+                        option.selection.instanceId === host.fallbackModelSelection?.instanceId &&
+                        option.selection.model === host.fallbackModelSelection?.model,
+                    )?.label ??
+                    host.fallbackModelSelection?.model ??
+                    noFallback
+                  }
+                  disabled={fixed}
+                  options={[
+                    {
+                      key: "none",
+                      label: noFallback,
+                      selected: host.fallbackModelSelection === undefined,
+                      onPress: () => setFallback(host.environmentId, undefined),
+                    },
+                    ...models.map((option) => ({
+                      key: option.key,
+                      label: option.label,
+                      description: option.providerLabel,
+                      selected:
+                        option.selection.instanceId === host.fallbackModelSelection?.instanceId &&
+                        option.selection.model === host.fallbackModelSelection?.model,
+                      onPress: () =>
+                        setFallback(
+                          host.environmentId,
+                          withImplicitFastModeSelection(option.selection, config?.providers ?? []),
+                        ),
+                    })),
+                  ]}
+                />
+              ) : null}
               <View className="border-t border-border-subtle">
                 <ListToggleRow
                   label={gt`Enabled`}

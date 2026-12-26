@@ -67,7 +67,7 @@ import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { weekdayShortLabel } from "./scheduledTasksSettings.logic";
-import { WebhookEndpointField, WebhookFiltersField } from "./ScheduledTaskWebhookFields";
+import { WebhookEndpointField, WebhookFiltersField } from "./ScheduledTasksSettings";
 
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
 const WEEKDAY_SHORT = [
@@ -608,11 +608,13 @@ export function BotTriggerDraftEditor({
                     {gt`${{ webhookDenial }} Switch this trigger to a schedule, or pause it, to save.`}
                   </ManagedNotice>
                 ) : null}
-                <WebhookEndpointField
-                  environmentId={environmentId}
-                  task={liveTask}
-                  unsavedHint={gt`After saving, point an external service at this webhook URL.`}
-                />
+                {liveTask?.webhook ? (
+                  <WebhookEndpointField environmentId={environmentId} task={liveTask} />
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    {gt`After saving, point an external service at this webhook URL.`}
+                  </p>
+                )}
                 {!draft.signatureEnabled && !liveSignatureAddedRemotely ? (
                   <p className="flex flex-wrap items-center gap-x-2 text-xs text-warning-foreground">
                     <span>

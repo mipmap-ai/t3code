@@ -47,6 +47,8 @@ export interface BotCreateHost {
   readonly projectId: ProjectId | "";
   /** Null uses this environment's default model. */
   readonly modelSelection: ModelSelection | null;
+  /** Used when the Bot's own model can't run; absent for none. */
+  readonly fallbackModelSelection?: ModelSelection | undefined;
   /** This environment's own triggers. Any signing secret stays in memory only. */
   readonly triggers: readonly BotTriggerDraft[];
   /** Mirror key per trigger draft id on a cloud-any host; absent uses the trigger's own id. */
@@ -265,6 +267,7 @@ function createdBotFor(
     enabled: false,
     projectId: host.projectId as ProjectId,
     modelSelection,
+    ...(host.fallbackModelSelection ? { fallbackModelSelection: host.fallbackModelSelection } : {}),
     runtimeMode: draft.runtimeMode,
     interactionMode: "default",
     threadMode: "new_thread",
@@ -595,6 +598,9 @@ function createContextFromPlan(plan: BotMutationPlan): BotCreateContext {
       environmentId: host.environmentId,
       projectId: bot?.projectId ?? "",
       modelSelection: bot?.modelSelection ?? null,
+      ...(bot?.fallbackModelSelection
+        ? { fallbackModelSelection: bot.fallbackModelSelection }
+        : {}),
       triggers: triggers.map(({ step }) => triggerDraftFromStep(step)),
       mirrors: Object.fromEntries(
         triggers.flatMap(({ planned, step }) =>

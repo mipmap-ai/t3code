@@ -74,7 +74,7 @@ import {
   type BotTriggerDefinition,
 } from "@t3tools/contracts";
 import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
-import { createModelSelection } from "@t3tools/shared/model";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react";
 import {
   AlertCircleIcon,
@@ -151,7 +151,7 @@ import {
   matchesScheduledTaskScope,
   scheduledTaskDefaultModel,
 } from "./scheduledTasksSettings.logic";
-import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
+import { SettingResetButton, SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { ALL_ENVIRONMENTS_VALUE, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 
@@ -256,6 +256,7 @@ interface BotFormState {
   readonly enabled: boolean;
   readonly projectId: string;
   readonly modelSelection: ModelSelection | null;
+  readonly fallbackModelSelection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly threadMode: ScheduledTaskThreadMode;
@@ -449,6 +450,7 @@ function BotEditorForm({
           enabled: initialBot.enabled,
           projectId: initialBot.projectId,
           modelSelection: initialBot.modelSelection,
+          fallbackModelSelection: initialBot.fallbackModelSelection ?? null,
           runtimeMode: initialBot.runtimeMode,
           interactionMode: initialBot.interactionMode,
           threadMode: initialBot.threadMode,
@@ -470,6 +472,7 @@ function BotEditorForm({
           enabled: true,
           projectId: defaultScheduledTaskProjectId(projectsOn(initialEnvironmentId), scope),
           modelSelection: null,
+          fallbackModelSelection: null,
           runtimeMode: "approval-required",
           interactionMode: "default",
           threadMode: "new_thread",
@@ -566,6 +569,12 @@ function BotEditorForm({
     activeModel,
   );
 
+  // With no fallback chosen, the picker opens on the Bot's own model.
+  const shownFallback = form.fallbackModelSelection ?? activeSelection;
+  const fallbackEntry = instanceEntries.find(
+    (entry) => entry.instanceId === form.fallbackModelSelection?.instanceId,
+  );
+
   const availableSkills = activeProvider
     ? dedupeProviderSkillsByName(
         resolveProviderSkillsForCwd(activeProvider, selectedProject?.workspaceRoot).filter(
@@ -581,6 +590,9 @@ function BotEditorForm({
   const showSkillsField = botFeatures.skills || form.skills.length > 0;
   const showCloudField = botFeatures.cloud || form.cloudMode !== undefined;
   const cloudSelectValue = form.cloudMode ?? "local";
+  // An older host drops the fallback without an error, so it is offered only where it is kept.
+  const showFallbackField =
+    botFeatures.fallbackModel === true || form.fallbackModelSelection !== null;
 
   const limitTrimmed = form.limit.trim();
   const parsedLimit = limitTrimmed ? Number(limitTrimmed) : null;
@@ -878,6 +890,7 @@ function BotEditorForm({
         mcpToolEnabled: form.mcpToolEnabled,
         mcpToolName: form.mcpToolName,
         mcpToolDescription: form.mcpToolDescription,
+        fallbackModelSelection: form.fallbackModelSelection,
       },
       baseUpsertForBot,
       () => form.id,
@@ -1550,6 +1563,7 @@ function BotEditorForm({
                   updateForm({
                     projectId: defaultScheduledTaskProjectId(projectsOn(next.environmentId), scope),
                     modelSelection: null,
+                    fallbackModelSelection: null,
                     cloudMode: undefined,
                   });
                 }}
@@ -1914,6 +1928,74 @@ function BotEditorForm({
                       ) : null}
                     </div>
                   </BotField>
+
+                  {showFallbackField && shownFallback ? (
+                    <BotField
+                      label={gt`Fallback model`}
+                      hint={gt`Used when the Bot's model can't run.`}
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <ProviderModelPicker
+                          environmentId={environmentId}
+                          disabled={saving || !connected}
+                          activeInstanceId={shownFallback.instanceId}
+                          model={shownFallback.model}
+                          lockedProvider={null}
+                          instanceEntries={instanceEntries}
+                          modelOptionsByInstance={getCustomModelOptionsByInstance(
+                            settings,
+                            providers,
+                            shownFallback.instanceId,
+                            shownFallback.model,
+                          )}
+                          isComposerOwned={false}
+                          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                          triggerAriaLabel={gt`Fallback model`}
+                          {...(form.fallbackModelSelection === null
+                            ? { triggerLabel: gt({ context: "no fallback model" })`None` }
+                            : {})}
+                          onInstanceModelChange={(instanceId, model) =>
+                            updateForm({
+                              fallbackModelSelection: pickModelSelection(
+                                form.fallbackModelSelection,
+                                instanceId,
+                                model,
+                              ),
+                            })
+                          }
+                        />
+                        {form.fallbackModelSelection && fallbackEntry ? (
+                          <TraitsPicker
+                            provider={fallbackEntry.driverKind}
+                            models={fallbackEntry.models}
+                            model={form.fallbackModelSelection.model}
+                            modelOptions={form.fallbackModelSelection.options ?? []}
+                            allowPromptInjectedEffort={false}
+                            includePlanAgent={selectsPlanAgent(form.fallbackModelSelection.options)}
+                            disabled={saving || !connected}
+                            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                            onModelOptionsChange={(options) =>
+                              updateForm({
+                                fallbackModelSelection: createModelSelection(
+                                  shownFallback.instanceId,
+                                  shownFallback.model,
+                                  options,
+                                ),
+                              })
+                            }
+                          />
+                        ) : null}
+                        {form.fallbackModelSelection ? (
+                          <SettingResetButton
+                            ariaLabel={gt`Clear fallback model`}
+                            tooltip={gt`Clear fallback model`}
+                            disabled={saving || !connected}
+                            onClick={() => updateForm({ fallbackModelSelection: null })}
+                          />
+                        ) : null}
+                      </div>
+                    </BotField>
+                  ) : null}
 
                   <BotField label={gt`Conversation`} htmlFor="bot-editor-conversation">
                     <Select

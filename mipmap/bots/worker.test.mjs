@@ -3907,8 +3907,10 @@ NodeTest.test(
     NodeAssert.equal(retry.attempt, 3);
     fx.advanceBy(238000);
     NodeAssert.deepEqual(await poll(0, true), []);
+    NodeAssert.deepEqual(await poll(1, true), []);
     fx.advanceBy(16000);
     NodeAssert.equal((await poll(0, true)).length, 1);
+    NodeAssert.deepEqual(await poll(1, true), []);
   },
 );
 

@@ -38,6 +38,7 @@ import * as ThreadImportService from "../src/orchestration-v2/ThreadImportServic
 import * as ThreadLaunch from "../src/orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../src/orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../src/orchestration-v2/ThreadSearch.ts";
+import * as AutoPlacement from "../src/peer/AutoPlacement.ts";
 import * as HandoffGit from "../src/peer/handoff/HandoffGit.ts";
 import * as HandoffImport from "../src/peer/handoff/HandoffImport.ts";
 import * as ThreadHandoff from "../src/peer/handoff/ThreadHandoff.ts";
@@ -45,6 +46,8 @@ import * as PeerForwarding from "../src/peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../src/peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../src/peer/PeerMcpClient.ts";
+import * as ThreadWaitWakeStore from "../src/mcp/threadWaitWakes/ThreadWaitWakeStore.ts";
+import * as ThreadWaitWakes from "../src/mcp/threadWaitWakes/ThreadWaitWakes.ts";
 import * as RemoteDelegation from "../src/peer/RemoteDelegation.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
@@ -175,8 +178,14 @@ const layerWorkspaceServices = Layer.mergeAll(
 const layerProjectOrchestration = Layer.mergeAll(
   ProjectCloneTracker.layer,
   ProjectSetupScriptRunner.layer,
-  Layer.fresh(RemoteDelegation.layer.pipe(Layer.provide(layerHostResources()))),
+  Layer.fresh(
+    RemoteDelegation.layer.pipe(
+      Layer.provide(AutoPlacement.layer),
+      Layer.provide(layerHostResources()),
+    ),
+  ),
   Layer.fresh(ThreadHandoff.layer),
+  ThreadWaitWakes.layer.pipe(Layer.provide(ThreadWaitWakeStore.layer), Layer.fresh),
 ).pipe(
   Layer.provideMerge(ManagedProjectFolders.layer.pipe(Layer.provideMerge(layerWorkspaceServices))),
 );

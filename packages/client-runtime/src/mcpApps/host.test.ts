@@ -70,6 +70,35 @@ function setup(overrides: Partial<Parameters<typeof makeMcpAppHost>[0]> = {}) {
 }
 
 describe("makeMcpAppHost", () => {
+  it("passes zoom scrolls only to an app that asked for them", () => {
+    let zoom: ((deltaY: number) => void) | undefined;
+    const onWheelZoomReady = (next: (deltaY: number) => void) => {
+      zoom = next;
+    };
+    for (const capabilities of [
+      {},
+      { experimental: { other: {} } },
+      { experimental: { "ultra/wheelZoom": true } },
+    ]) {
+      initialize(setup({ onWheelZoomReady }).host, capabilities);
+      expect(zoom).toBeUndefined();
+    }
+
+    const { host, sent } = setup({ onWheelZoomReady });
+    initialize(host, { experimental: { "ultra/wheelZoom": {} } });
+    zoom?.(-40);
+    const message = {
+      jsonrpc: "2.0",
+      method: "ultra/notifications/wheel-zoom",
+      params: { deltaY: -40 },
+    };
+    expect(sent.at(-1)).toEqual(message);
+    const count = sent.length;
+    host.dispose();
+    zoom?.(-40);
+    expect(sent).toHaveLength(count);
+  });
+
   it("initializes, then replays the tool input and result after initialized", () => {
     const { host, sent } = setup();
     host.setToolCall({

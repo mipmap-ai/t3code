@@ -1,8 +1,4 @@
-import {
-  resolveEnvironmentMachineKind,
-  type NewThreadEnvironmentDefault,
-  type NewThreadEnvironmentRule,
-} from "@t3tools/contracts";
+import type { NewThreadEnvironmentDefault } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 
 import {
@@ -18,8 +14,8 @@ import {
   type NewThreadEnvironmentSettings,
 } from "../chat/newThreadEnvironment.logic";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { EnvironmentRow, EnvironmentTransportLabel } from "./EnvironmentRow";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
+import { NewThreadMachineRow } from "./NewThreadMachineRow";
 import { useSearchableSetting } from "./settingsSearch";
 
 const DEFAULTS = [
@@ -28,15 +24,6 @@ const DEFAULTS = [
   { value: "project", label: msg("Project's machine") },
 ] as const satisfies ReadonlyArray<{ value: NewThreadEnvironmentDefault; label: unknown }>;
 
-type RuleChoice = NewThreadEnvironmentRule | "default";
-
-const RULES = [
-  { value: "default", label: msg({ context: "follow the setting for all machines" })`Default` },
-  { value: "auto", label: msg("Auto balance") },
-  { value: "last-used", label: msg("Last used") },
-  { value: "exclude", label: msg("Never auto") },
-] as const satisfies ReadonlyArray<{ value: RuleChoice; label: unknown }>;
-
 const ruleSummaries = {
   auto: ({ environment }: { environment: string }) => msg`${{ environment }} auto balance`,
   "last-used": ({ environment }: { environment: string }) => msg`${{ environment }} last used`,
@@ -44,23 +31,24 @@ const ruleSummaries = {
 } as const;
 
 function summarize(
-  environments: ReadonlyArray<Pick<EnvironmentPresentation, "environmentId" | "label">>,
+  environments: ReadonlyArray<
+    Pick<EnvironmentPresentation, "environmentId" | "label" | "serverConfig">
+  >,
   settings: NewThreadEnvironmentSettings,
   resolve: MessageResolver,
 ): string | null {
   // The header control already shows the default for all machines.
   const parts = environments.flatMap((environment) => {
-    const rule = newThreadEnvironmentRule(settings, environment.environmentId);
+    const rule = newThreadEnvironmentRule(
+      settings,
+      environment.environmentId,
+      environment.serverConfig,
+    );
     return rule === undefined
       ? []
       : [resolve(ruleSummaries[rule]({ environment: environment.label }))];
   });
   return parts.length === 0 ? null : parts.join(" · ");
-}
-
-function omit<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
-  const { [key]: _removed, ...rest } = record;
-  return rest;
 }
 
 export function LoadBalancingSettings({
@@ -80,7 +68,6 @@ export function LoadBalancingSettings({
   const gt = useGT();
   const m = useMessages();
   const defaults = DEFAULTS.map((entry) => ({ ...entry, label: m(entry.label) }));
-  const rules = RULES.map((entry) => ({ ...entry, label: m(entry.label) }));
 
   if (environments.length < 2) return null;
 
@@ -124,48 +111,15 @@ export function LoadBalancingSettings({
           and memory, judged by its live reading and its load over the last hour. Last used starts
           them on the machine you picked last. A machine's own choice applies when it was your last
           pick.
-        </T>
+        </T>{" "}
+        <T>Never auto keeps Auto balance from choosing a machine, on all your devices.</T>
       </p>
       {environments.map((environment) => (
-        <EnvironmentRow
+        <NewThreadMachineRow
           key={environment.environmentId}
-          kind={resolveEnvironmentMachineKind(environment.serverConfig)}
-          label={environment.label}
-          subtitle={<EnvironmentTransportLabel environment={environment} />}
-        >
-          <Select
-            items={rules}
-            value={newThreadEnvironmentRule(settings, environment.environmentId) ?? "default"}
-            disabled={!settingsHydrated}
-            onValueChange={(choice) => {
-              const value = RULES.find((entry) => entry.value === choice)?.value;
-              if (value === undefined) return;
-              const environmentId = environment.environmentId;
-              const others = omit(settings.newThreadEnvironmentRules, environmentId);
-              updateClientSettings({
-                newThreadEnvironmentRules:
-                  value === "default" ? others : { ...others, [environmentId]: value },
-                // A legacy "Manual only" weight would otherwise keep reading as Never auto.
-                loadBalancingWeights: omit(settings.loadBalancingWeights, environmentId),
-              });
-            }}
-          >
-            <SelectTrigger
-              size="xs"
-              className="w-32"
-              aria-label={gt`${{ environment: environment.label }} new thread machine`}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              {rules.map(({ value, label }) => (
-                <SelectItem key={value} value={value}>
-                  {label}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </EnvironmentRow>
+          environment={environment}
+          settings={settings}
+        />
       ))}
     </FoldedSettingsSection>
   );

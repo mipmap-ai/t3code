@@ -5,6 +5,7 @@ const BOT_QUICK_SETTINGS_FIELDS = [
   "name",
   "instructions",
   "modelSelection",
+  "fallbackModelSelection",
   "runtimeMode",
 ] as const;
 export type BotQuickSettingsField = (typeof BOT_QUICK_SETTINGS_FIELDS)[number];
@@ -13,6 +14,8 @@ export interface BotQuickSettingsValues {
   readonly name: string;
   readonly instructions: string;
   readonly modelSelection: ModelSelection;
+  /** Null for none. */
+  readonly fallbackModelSelection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
 }
 
@@ -23,11 +26,13 @@ function botQuickSettingsValues(bot: UltraBot): BotQuickSettingsValues {
     name: bot.name,
     instructions: bot.instructions,
     modelSelection: bot.modelSelection,
+    fallbackModelSelection: bot.fallbackModelSelection ?? null,
     runtimeMode: bot.runtimeMode,
   };
 }
 
-function sameModel(left: ModelSelection, right: ModelSelection): boolean {
+function sameModel(left: ModelSelection | null, right: ModelSelection | null): boolean {
+  if (left === null || right === null) return left === right;
   const options = (selection: ModelSelection) =>
     JSON.stringify([...(selection.options ?? [])].sort((a, b) => a.id.localeCompare(b.id)));
   return (
@@ -42,8 +47,8 @@ function sameValue<F extends BotQuickSettingsField>(
   left: BotQuickSettingsValues[F],
   right: BotQuickSettingsValues[F],
 ): boolean {
-  return field === "modelSelection"
-    ? sameModel(left as ModelSelection, right as ModelSelection)
+  return field === "modelSelection" || field === "fallbackModelSelection"
+    ? sameModel(left as ModelSelection | null, right as ModelSelection | null)
     : left === right;
 }
 
@@ -85,6 +90,9 @@ export function applyBotQuickSettings(bot: UltraBot, edits: BotQuickSettingsEdit
     ...(dirty.has("name") ? { name: draft.name.trim() } : {}),
     ...(dirty.has("instructions") ? { instructions: draft.instructions.trim() } : {}),
     ...(dirty.has("modelSelection") ? { modelSelection: draft.modelSelection } : {}),
+    ...(dirty.has("fallbackModelSelection")
+      ? { fallbackModelSelection: draft.fallbackModelSelection }
+      : {}),
     ...(dirty.has("runtimeMode") ? { runtimeMode: draft.runtimeMode } : {}),
   };
 }

@@ -1,5 +1,5 @@
 import {
-  type EnvironmentId,
+  EnvironmentId,
   OrchestratorMcpFailure,
   type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
@@ -89,6 +89,9 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
   message:
     "Linked environments is turned off on this machine by its organization's policy, so no tool can act on another machine. Leave out environmentId to work here.",
 });
+
+/** The `environmentId` of work that may run on whichever machine has the most room. */
+export const AUTO_ENVIRONMENT = EnvironmentId.make("auto");
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 

@@ -140,11 +140,14 @@ describe("provider usage reporting", () => {
         const analytics = yield* ProviderTurnAnalytics;
         const sql = yield* SqlClient.SqlClient;
         yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,task_id,requested_at,mode)
-          VALUES ('m','private-bot','t','run-a','private assignment','private-trigger','2026-12-20T00:00:00Z','new_thread')`;
+          VALUES ('m','private-bot','t','run-a','private assignment','private-trigger','2026-12-20T00:00:00Z','new_thread'),
+                 ('m-b','private-bot','t-b','run-b','private assignment',NULL,'2026-12-20T00:00:00Z','new_thread')`;
         yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
-          VALUES ('run-a','t',1,'codex','completed','2026-12-20T00:00:00Z','{"userMessageId":"m"}')`;
+          VALUES ('run-a','t',1,'codex','completed','2026-12-20T00:00:00Z','{"userMessageId":"m"}'),
+                 ('run-b','t-b',1,'codex','completed','2026-12-20T00:00:00Z','{"userMessageId":"m-b"}')`;
         yield* sql`INSERT INTO ultra_bot_telemetry_events(event_id,schema_version,kind,occurred_at,recorded_at,bot_id,logical_bot_id,payload_json)
-          VALUES ('bot.run.requested:m',1,'bot.run.requested','2026-12-20','2026-12-20','private-bot','private-bot','{"triggerType":"interval"}')`;
+          VALUES ('bot.run.requested:m',1,'bot.run.requested','2026-12-20','2026-12-20','private-bot','private-bot','{"triggerType":"interval","botModelRole":"secondary","botFallbackReason":"usage_limited"}'),
+                 ('bot.run.requested:m-b',1,'bot.run.requested','2026-12-20','2026-12-20','private-bot','private-bot','{"triggerType":null,"botModelRole":"primary","botFallbackReason":null}')`;
         const root = context("run-a", "initial");
         yield* analytics.runStarted({ runId: RunId.make("run-a"), driver: "codex", context: root });
         const first = { driver: "codex", context: root };
@@ -206,6 +209,8 @@ describe("provider usage reporting", () => {
           botId: hashTelemetryId("private-bot"),
           triggerId: hashTelemetryId("private-trigger"),
           triggerType: "interval",
+          botModelRole: "secondary",
+          botFallbackReason: "usage_limited",
         });
         expect(JSON.stringify(recorded)).not.toContain("private");
         expect(requests).toHaveLength(2);
@@ -236,8 +241,19 @@ describe("provider usage reporting", () => {
           childInputTokens: 20,
           childOutputTokens: 2,
           durationMs: 8_000,
+          botId: hashTelemetryId("private-bot"),
+          triggerId: hashTelemetryId("private-trigger"),
+          triggerType: "interval",
+          botModelRole: "secondary",
+          botFallbackReason: "usage_limited",
         });
-        expect(requests[1]?.[1]).toMatchObject({ providerTurns: 0, usageStatus: "unavailable" });
+        expect(requests[1]?.[1]).toMatchObject({
+          providerTurns: 0,
+          usageStatus: "unavailable",
+          botId: hashTelemetryId("private-bot"),
+          botModelRole: "primary",
+        });
+        expect(requests[1]?.[1]).not.toHaveProperty("botFallbackReason");
       }).pipe(Effect.provide(layerTest));
     },
   );

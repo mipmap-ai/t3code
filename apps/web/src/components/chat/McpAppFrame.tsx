@@ -10,6 +10,7 @@ import {
   type McpAppHostContext,
 } from "@t3tools/client-runtime/mcp-apps";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   clampMcpAppHeight,
@@ -38,14 +39,17 @@ import { isElectron } from "~/env";
 
 import { cn, randomUUID } from "~/lib/utils";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import { openLinkedThreadRead, resolveThreadOpenRoute } from "~/lib/sideChatPane";
 import { readThreadShell } from "~/state/entities";
+import { readEnvironment } from "~/state/environments";
+import { useLinkedEnvironments } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
 import { useTurnItemDetail } from "~/state/queries";
 import { mcpAppEnvironment } from "~/state/mcpApps";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { observeResize } from "~/lib/observeResize";
 import { attachMcpAppDocumentLink } from "./mcpAppDocumentLink";
+import { attachMcpAppWheelZoom } from "./mcpAppWheelZoom";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
@@ -184,9 +188,11 @@ export function McpAppFrame(props: {
   const navigate = useNavigate();
   const view = useOwnerWindow();
   const openLink = useOpenLink(scopeThreadRef(props.environmentId, props.conversationThreadId));
+  const linkedEnvironments = useLinkedEnvironments(props.environmentId);
   // Read live values without rebuilding the host and losing the app session.
   const readLive = useStableCallback(() => ({
     navigate,
+    linkedEnvironments,
     fromPopout: view !== window,
     openLink,
     theme,
@@ -283,11 +289,13 @@ export function McpAppFrame(props: {
         throw new McpAppHostRefusal({ message: "The app document was closed." });
       }
     };
+    let detachWheelZoom: (() => void) | undefined;
     const documentLink = attachMcpAppDocumentLink(
       frame,
       appDocument.proof,
       (data) => host.receive(data),
       (reason) => {
+        detachWheelZoom?.();
         hostRef.current = null;
         host.dispose();
         if (reason === "missing") setBridgeMissing(true);
@@ -334,19 +342,40 @@ export function McpAppFrame(props: {
         if (document.activeElement !== frameRef.current || !navigator.userActivation?.isActive) {
           throw new McpAppHostRefusal({ message: "Links open only from a click in the app." });
         }
-        const { environmentId } = readLive().props;
+        const { environmentId, conversationThreadId } = readLive().props;
         const link = parseThreadLinkHref(url);
-        if (link !== null && (link.environmentId ?? environmentId) === environmentId) {
+        if (link !== null) {
           const candidates = threadLinkCandidates(link, environmentId);
           const ref = candidates.find((ref) => readThreadShell(ref) !== null) ?? candidates[0]!;
-          const { navigate, fromPopout } = readLive();
-          void navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(
-              resolveThreadOpenRoute(ref, readThreadShell(ref), fromPopout),
-            ),
+          const { navigate, linkedEnvironments, fromPopout } = readLive();
+          const own = readEnvironment(ref.environmentId);
+          const label = linkedEnvironments.get(ref.environmentId);
+          const open = resolveLinkedThreadOpen({
+            environmentId: ref.environmentId,
+            viaEnvironmentId: environmentId,
+            own: own === null ? undefined : { connected: own.connection.phase === "connected" },
+            linked: label !== undefined,
           });
-          return;
+          // The thread opens in the page or panel that a full-screen app covers.
+          if (open !== "unavailable") setDisplayMode("inline");
+          if (open === "linked" && label !== undefined) {
+            openLinkedThreadRead({
+              panelRef: { environmentId, threadId: conversationThreadId },
+              target: { viaEnvironmentId: environmentId, ...ref, label, title: null },
+              intent: "primary",
+              navigate,
+            });
+            return;
+          }
+          if (open === "direct") {
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(
+                resolveThreadOpenRoute(ref, readThreadShell(ref), fromPopout),
+              ),
+            });
+            return;
+          }
         }
         await readLive().openLink(url);
       },
@@ -436,11 +465,15 @@ export function McpAppFrame(props: {
         if (readLive().displayMode === "fullscreen") return;
         if (size.height !== undefined) setHeight(clampMcpAppHeight(size.height));
       },
+      onWheelZoomReady: (zoom) => {
+        detachWheelZoom = attachMcpAppWheelZoom(frame, zoom);
+      },
     });
     hostRef.current = host;
     return () => {
       hostRef.current = null;
       frameRef.current = null;
+      detachWheelZoom?.();
       void host.teardown();
       host.dispose();
       documentLink.dispose();

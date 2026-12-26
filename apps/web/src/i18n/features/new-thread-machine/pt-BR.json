@@ -1,11 +1,19 @@
 {
+  "009ebac69530e544": "Conecte-se a este ambiente para alterar “Nunca automático”.",
   "295650e65c5773dc": "Novas conversas começam em",
+  "3d751f9276328598": "Tarefas com um script de porta sempre rodam nesta máquina.",
   "3e1a3a62ec89be47": "Nunca automático",
+  "54e66b99a5fece84": "Somente tarefas que iniciam uma nova conversa a cada execução podem rodar em outra máquina.",
   "57d8044d716d2202": "Última usada",
   "59d417619d8c80f0": "Não foi possível verificar o branch base",
   "67518bedbd841f59": [["environment"], ": nunca automático"],
+  "6edc144b71da6de9": "Iniciar execuções em",
+  "6f9af3f4a60c7a9b": "Gatilhos de bots gerenciam onde rodam nas configurações de Bots.",
   "74eeeb5701ee6d81": "Máquina para novas conversas",
   "77e62c2b3174e084": "balanceamento de carga equilíbrio automático última usada lembrar padrão máquina ambiente recursos cpu memória capacidade histórico projetos compartilhados",
+  "7812a7001cddb7d3": ["Iniciando em ", ["label"]],
+  "782a0d6996d0bfad": "Inicia cada execução na máquina vinculada com mais folga, ignorando máquinas definidas como Nunca automático.",
+  "8640907318778be2": ["Última execução em ", ["label"]],
   "95ca797463a47c57": "Máquina do projeto",
   "9ba3ae2fc727da60": [
     "A thread só pode ser iniciada em ",
@@ -14,8 +22,13 @@
     ["branch"],
     "\" existir nessa máquina."
   ],
+  "9dafabfa20cfc9a0": "Inicia toda execução nesta máquina.",
+  "a21e141b38c76b09": "Auto",
   "a2f64d906fbbdbb7": [["environment"], ": equilíbrio automático"],
+  "aae65ba24fc0040c": "Esta máquina",
+  "b460b7ab11af75a7": "Nunca automático impede que Equilíbrio automático escolha uma máquina, em todos os seus dispositivos.",
   "cbb7ff4a503c6de0": "Equilíbrio automático inicia novas conversas em projetos compartilhados na máquina com mais CPU e memória livres, com base na leitura atual e na carga da última hora. Última usada as inicia na máquina que você escolheu por último. A opção de cada máquina vale quando ela foi sua última escolha.",
+  "d7e4ad7fa0701897": "Nunca automático vale apenas neste dispositivo.",
   "db6a81ac6d091489": [["environment"], ": última usada"],
   "eb4e9d6290a7faaf": [
     "O modo automático escolheu ",
@@ -24,6 +37,8 @@
     ["branch"],
     "\" existe nessa máquina. Tente novamente ou escolha uma máquina."
   ],
+  "ef42a12d1dd00357": "Somente tarefas que usam um novo worktree a partir de origin podem rodar em outra máquina.",
+  "f599bcbe15603dab": "Máquina com mais folga",
   "faf2bcca0dacb180": [["environment"], ": máquina para novas conversas"],
   "ff0f2bf8576869f9": "Padrão"
 }

@@ -55,6 +55,7 @@ import {
 import { SplitEmptyDetail } from "./navigation/SplitEmptyDetail.tsx";
 import { subscribeTabSplitLayout } from "./navigation/splitView.ts";
 import type { RootRoutes, TabRoutes, TabStackRoutes, UsageRoutes } from "./routes.ts";
+import { installNeverAutoMigration } from "./state/neverAutoMigration.ts";
 import { beginNewChat, restoreUnsentNewChats } from "./state/newChat.ts";
 import { preferencesAtom, preferencesLoadedAtom } from "./state/preferences.ts";
 import { installIdleThreadPages } from "./state/threads.ts";
@@ -178,11 +179,13 @@ export function App() {
     const stopAgentRowLayout = installAgentThreadRowLayout();
     const stopMovedThreadDrafts = installMovedThreadDrafts();
     const stopIdleThreadPages = installIdleThreadPages();
+    const stopNeverAutoMigration = installNeverAutoMigration();
     return () => {
       stopMovedThreadDrafts();
       stopIdleThreadPages();
       stopDraftFlush();
       stopAgentRowLayout();
+      stopNeverAutoMigration();
       stopShortcuts();
       stopIntents();
       stopShares();

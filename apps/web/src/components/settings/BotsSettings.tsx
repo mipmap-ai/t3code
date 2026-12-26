@@ -78,6 +78,7 @@ import {
 } from "./bots/botsFleet.logic";
 import { BotsManage } from "./bots/BotsManage";
 import { BotsHeader, type BotsCrumb } from "./bots/BotsParts";
+import { BotTriggerRow } from "./bots/BotTriggerRow";
 import { useBotMutationDestinations, useBotMutationRunner } from "./bots/useBotMutations";
 import { SettingsGroup } from "./SettingsGroup";
 import {
@@ -86,7 +87,6 @@ import {
   resolveBotDeepLink,
   resolveTriggerDeepLink,
 } from "./botsSettings.logic";
-import { ScheduledTaskRow } from "./ScheduledTasksSettings";
 import { matchesScheduledTaskScope } from "./scheduledTasksSettings.logic";
 import {
   SettingsPageContainer,
@@ -1065,18 +1065,15 @@ export function BotsSettings(target: {
                       onWindowChange={setFleetWindow}
                       loadingHosts={loadingHosts}
                       renderTrigger={(entryEnvironmentId, task, owner, timeZone) => (
-                        <ScheduledTaskRow
+                        <BotTriggerRow
                           key={task.id}
                           task={task}
                           timeZone={timeZone}
                           environmentId={entryEnvironmentId}
-                          ownerPaused={!owner.enabled}
-                          bot={{
-                            owner,
-                            destination: destinations.find(
-                              (entry) => entry.environmentId === entryEnvironmentId,
-                            ),
-                          }}
+                          owner={owner}
+                          destination={destinations.find(
+                            (entry) => entry.environmentId === entryEnvironmentId,
+                          )}
                           onEdit={() => editTrigger(entryEnvironmentId, owner, task)}
                         />
                       )}

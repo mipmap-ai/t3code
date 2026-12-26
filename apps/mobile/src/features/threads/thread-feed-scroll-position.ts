@@ -61,3 +61,24 @@ export function resolveThreadFeedReflowAnchor(
   }
   return undefined;
 }
+
+/** Keeps the anchored passage on the reading line as rows re-measure at a new width or height. */
+export function resolveThreadFeedReflowOffset(input: {
+  readonly position: number;
+  readonly size: number;
+  readonly anchor: ThreadFeedReflowAnchor;
+  readonly rowTopOffset: number;
+  readonly previousScrollLength: number;
+  readonly scrollLength: number;
+  readonly contentLength: number;
+  readonly minOffset?: number;
+}): number {
+  const minOffset = input.minOffset ?? 0;
+  const rawOffset =
+    input.position +
+    input.rowTopOffset +
+    input.anchor.ratio * (input.size - input.anchor.size) -
+    (input.scrollLength - input.previousScrollLength) / 2;
+  const maxOffset = Math.max(minOffset, input.contentLength - input.scrollLength);
+  return Math.min(maxOffset, Math.max(minOffset, rawOffset));
+}

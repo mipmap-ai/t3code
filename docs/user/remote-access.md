@@ -62,9 +62,11 @@ On web and desktop with 2+ connected machines, choose where new threads in share
 - **Last used** starts on the machine you picked last, or on Auto balance if that was your last pick.
 - **Project's machine** stays on the machine you opened the project from.
 
-Each machine can override this when it was your last pick, or be set to **Never auto** so Auto balance never chooses it. You can still pick it by hand.
+Each machine can override this when it was your last pick.
 
-In the mobile app, pick **Auto** as a new thread's environment to start it on the least busy machine. To keep Auto off a machine, open the machine under **Settings → Environments** and turn on **Never auto**. This applies to that phone or tablet only, so repeat it there for a machine you set to Never auto on web or desktop.
+In the mobile app, pick **Auto** as a new thread's environment to start it on the least busy machine.
+
+To keep Auto off a machine, set the machine to **Never auto**: under **New thread machine** on web and desktop, or on the machine's page under **Settings → Environments** in the mobile app. This applies on all your devices, and agents, scheduled tasks, and cloud Bots skip it too when they pick a machine automatically. You can still pick it by hand. For a machine on an older version of T3 Code, each device keeps its own choice until you update the machine.
 
 A new worktree starts from the branch you chose. If Auto picks a machine that doesn't have that branch, the worktree starts from the default branch there. Pick a machine by hand to stay on one that has it.
 
@@ -112,7 +114,7 @@ Link two T3 Code machines so agents on one can launch, message, delegate to, and
 2. Links are one-way (tick **Also link … back** for two-way) and do not chain. Links expire after 30 days of inactivity and can be revoked in **Settings → Sharing & access** or **Forget**.
 
 - **Access boundary**: Agents never get more permissions on the target than the link's access level or their own thread mode. Below Full access, linked agents can only modify threads they started and skip project setup scripts.
-- **Delegation**: Agents can target a linked machine with `delegate_task`, let T3 Code pick the machine with the most free CPU and memory, or ask you to link an unlinked machine via an in-thread approval card.
+- **Delegation**: Agents can target a linked machine with `delegate_task` or `t3_thread_launch`, let T3 Code pick the machine with the most free CPU and memory, or ask you to link an unlinked machine via an in-thread approval card.
 
 ### Read a linked machine's threads
 

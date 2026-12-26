@@ -823,12 +823,14 @@ export interface AcpAdapterFlavor {
    */
   readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
   /**
-   * Finalize a settled turn held only by running commands once the session has been silent for
-   * `timeout`, so a command that never reports back cannot leave the thread in Working forever.
-   * Other holds (questions, schedules, subagents) keep the turn open as before.
+   * Complete a settled turn held only by running commands after `timeout` of silence, so a lost
+   * result cannot leave the thread in Working forever. The commands keep running and still wake
+   * the thread, which awaits a silent one for another `awaitedTimeout`. Other holds (questions,
+   * schedules, subagents) keep the turn open.
    */
   readonly postSettleCommandHold?: {
     readonly timeout: Duration.Input;
+    readonly awaitedTimeout: Duration.Input;
     readonly isCommand: (toolCall: AcpToolCallState) => boolean;
   };
   readonly isProviderWakeNotification?: (
@@ -871,6 +873,8 @@ export interface AcpAdapterFlavor {
   /**
    * Fails a dispatched prompt after this long with no update for its session while no
    * agent request, tool or subagent is open, and replaces the agent before the next turn.
+   * When only `postSettleCommandHold` commands are open and the agent takes steers as prompts,
+   * the turn completes instead and the agent keeps running them.
    */
   readonly promptInactivityTimeout?: Duration.Input;
   /**
@@ -3574,7 +3578,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           new Map(),
         );
         // Commands detached when their post-settle hold expired. Their exit may never be reported,
-        // so they keep agy from being recycled but do not count as pending background work.
+        // so once no longer awaited they keep agy from being recycled but do not count as pending
+        // background work.
         const holdExpiredCommandIds = new Set<string>();
         // Detached outliving commands that were still awaited when the turn settled post-reply,
         // each with the clock millis of its latest progress.
@@ -3591,9 +3596,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           options?: { readonly excludeHoldExpired?: boolean },
         ) {
           const detached = yield* Ref.get(detachedUnawaitedTools);
+          const awaited = yield* Ref.get(detachedAwaitedToolIds);
           for (const [toolCallId, owner] of detached) {
             if (sessionId !== null && owner.nativeThreadId !== sessionId) continue;
-            if (options?.excludeHoldExpired === true && holdExpiredCommandIds.has(toolCallId)) {
+            if (
+              options?.excludeHoldExpired === true &&
+              holdExpiredCommandIds.has(toolCallId) &&
+              !awaited.has(toolCallId)
+            ) {
               continue;
             }
             const tool = owner.tools.get(toolCallId);
@@ -11874,13 +11884,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           : undefined;
 
         // agy keeps a detached command's stdin open, so one that reads stdin never exits. Stop
-        // awaiting it once it has been silent for the post-settle hold; the command keeps running.
+        // awaiting it once it has been silent for `awaitedTimeout`; the command keeps running.
         const releaseSilentDetachedAwaitedCommands = Effect.fnUntraced(function* (
           toolCallIds: ReadonlyArray<string>,
         ) {
           const hold = flavor.postSettleCommandHold;
           if (hold === undefined) return;
-          const timeoutMillis = Duration.toMillis(hold.timeout);
+          const timeoutMillis = Duration.toMillis(hold.awaitedTimeout);
           while (true) {
             const awaited = yield* Ref.get(detachedAwaitedToolIds);
             const watched = toolCallIds.flatMap((toolCallId) => {
@@ -11953,6 +11963,39 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
         });
 
+        // Keeps the agent and its running commands alive: releasing foregroundIdle lets queued
+        // turns send a new prompt, and each command's late result still wakes the thread.
+        const completeTurnDetachingCommands = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          const newlyAwaited = [...context.tools.values()].flatMap((tool) =>
+            isDetachableOpenPromptCommand(tool) &&
+            !context.unawaitedToolCallIds.has(tool.toolCallId)
+              ? [tool.toolCallId]
+              : [],
+          );
+          if (newlyAwaited.length > 0) {
+            const awaitedAt = yield* Clock.currentTimeMillis;
+            for (const toolCallId of newlyAwaited) context.unawaitedToolCallIds.add(toolCallId);
+            yield* Ref.update(detachedAwaitedToolIds, (current) => {
+              const next = new Map(current);
+              for (const toolCallId of newlyAwaited) next.set(toolCallId, awaitedAt);
+              return next;
+            });
+            yield* releaseSilentDetachedAwaitedCommands(newlyAwaited).pipe(
+              Effect.forkIn(sessionScope),
+            );
+          }
+          yield* Deferred.succeed(context.foregroundIdle, undefined);
+          yield* finalizeTurn(context, "completed");
+          yield* Effect.logInfo("orchestration-v2.acp-prompt-detached-background-commands", {
+            driver,
+            providerSessionId: input.providerSessionId,
+            providerTurnId: context.providerTurnId,
+          });
+        });
+
+        const hasDetachableCommand = (context: ActiveAcpTurn) =>
+          canDetachOpenPromptCommands && context.tools.values().some(isDetachableOpenPromptCommand);
+
         // agy can answer a steer in one reply, with no step boundary that releases it.
         const pendingPromptSteersSent = (context: ActiveAcpTurn) =>
           context.pendingPromptSteers.every(
@@ -12024,38 +12067,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (yield* promptInactivityPaused(context, ignoreDetachableCommand)) {
                   return "skipped" as const;
                 }
-                const detachableCommands = canDetachOpenPromptCommands
-                  ? [...context.tools.values()].filter(isDetachableOpenPromptCommand)
-                  : [];
-                const hasPriorDetachedCommands =
-                  canDetachOpenPromptCommands &&
-                  (yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId));
-                if (detachableCommands.length > 0 || hasPriorDetachedCommands) {
+                if (
+                  hasDetachableCommand(context) ||
+                  (canDetachOpenPromptCommands &&
+                    (yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId)))
+                ) {
                   context.unsettledReplyVerifyFiber = undefined;
-                  if (detachableCommands.length > 0) {
-                    const newlyAwaited: Array<string> = [];
-                    for (const tool of detachableCommands) {
-                      if (!context.unawaitedToolCallIds.has(tool.toolCallId)) {
-                        newlyAwaited.push(tool.toolCallId);
-                        context.unawaitedToolCallIds.add(tool.toolCallId);
-                      }
-                    }
-                    if (newlyAwaited.length > 0) {
-                      const awaitedAt = yield* Clock.currentTimeMillis;
-                      yield* Ref.update(detachedAwaitedToolIds, (current) => {
-                        const next = new Map(current);
-                        for (const toolCallId of newlyAwaited) next.set(toolCallId, awaitedAt);
-                        return next;
-                      });
-                      yield* releaseSilentDetachedAwaitedCommands(newlyAwaited).pipe(
-                        Effect.forkIn(sessionScope),
-                      );
-                    }
-                  }
-                  // Keep agy and its running commands alive; releasing foregroundIdle lets
-                  // queued turns send a new prompt without cancelling background work.
-                  yield* Deferred.succeed(context.foregroundIdle, undefined);
-                  yield* finalizeTurn(context, "completed");
+                  yield* completeTurnDetachingCommands(context);
                   return "detached" as const;
                 }
                 // Recycling would kill native swarm work; the inactivity watchdog keeps tracking it.
@@ -12070,14 +12088,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 return "recycled" as const;
               }),
             );
-            if (Option.contains(retired, "detached")) {
-              yield* Effect.logInfo("orchestration-v2.acp-prompt-detached-background-commands", {
-                driver,
-                providerSessionId: input.providerSessionId,
-                providerTurnId: context.providerTurnId,
-              });
-              return;
-            }
             if (!Option.contains(retired, "recycled")) return;
             yield* Effect.logWarning("orchestration-v2.acp-prompt-settled-after-usage", {
               driver,
@@ -12146,8 +12156,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             if (hold === undefined) return;
             if (!context.promptSettled || context.finalized) return;
             const timeoutMillis = Duration.toMillis(hold.timeout);
-            const isRunningCommand = (tool: AcpToolCallState) =>
-              toolStatus(tool.status) === "running" && hold.isCommand(tool);
             let quietSince = yield* Clock.currentTimeMillis;
             // Armed even without a command yet: a pending reply can still start one.
             yield* Effect.gen(function* () {
@@ -12160,16 +12168,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   continue;
                 }
                 if (
-                  context.tools.values().some(isRunningCommand) &&
-                  !hasDeferredBackgroundWork(context, isRunningCommand)
+                  context.tools.values().some(isDetachableOpenPromptCommand) &&
+                  !hasDeferredBackgroundWork(context, isDetachableOpenPromptCommand)
                 ) {
-                  // No longer waited on, but still running: detach it so its runtime survives.
+                  const status = context.promptSettledStatus ?? "completed";
+                  // Still running: detach it so its runtime survives.
                   for (const tool of context.tools.values()) {
-                    if (!isRunningCommand(tool)) continue;
-                    context.unawaitedToolCallIds.add(tool.toolCallId);
+                    if (!isDetachableOpenPromptCommand(tool)) continue;
                     holdExpiredCommandIds.add(tool.toolCallId);
+                    if (status !== "completed") context.unawaitedToolCallIds.add(tool.toolCallId);
                   }
-                  yield* finalizeTurn(context, context.promptSettledStatus ?? "completed");
+                  yield* status === "completed"
+                    ? completeTurnDetachingCommands(context)
+                    : finalizeTurn(context, status);
                   return;
                 }
                 // Something else still holds the turn; count silence again once it clears.
@@ -12244,9 +12255,31 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   activity.progressTokens.some(
                     (token) => previousTokens?.includes(token) !== true,
                   ));
-              if (backgroundAdvanced || (yield* promptInactivityPaused(context))) {
+              if (
+                backgroundAdvanced ||
+                (yield* promptInactivityPaused(context, ignoreDetachableCommand))
+              ) {
                 context.lastProgressAt = now;
                 return "rearm" as const;
+              }
+              // Only this turn's commands explain its silence. With just an earlier turn's
+              // command running, the agent never answered, so the prompt still fails.
+              if (hasDetachableCommand(context)) {
+                // A message steered in during the silence gets its own full wait for a reply.
+                const waitingSince = pendingPromptSteersSent(context)
+                  ? (context.promptSentAt ?? 0)
+                  : now;
+                if (waitingSince + timeoutMillis > now) {
+                  context.lastProgressAt = waitingSince;
+                  return "rearm" as const;
+                }
+                if (hasDeferredBackgroundWork(context, ignoreDetachableCommand)) {
+                  context.lastProgressAt = now;
+                  return "rearm" as const;
+                }
+                context.inactivityWatchdog = undefined;
+                yield* completeTurnDetachingCommands(context);
+                return "done" as const;
               }
               context.inactivityWatchdog = undefined;
               openAgentRequests.clear();

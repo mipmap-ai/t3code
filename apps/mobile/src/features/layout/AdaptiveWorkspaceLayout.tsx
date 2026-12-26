@@ -302,6 +302,9 @@ function AdaptiveWorkspaceLayoutContent(
   const navigation = useNavigation();
   const [primarySidebarPreferredVisible, setPrimarySidebarPreferredVisible] = useState(true);
   const [fileInspectorPreferredVisible, setFileInspectorPreferredVisible] = useState(true);
+  const [revealedInspectorRoutes, setRevealedInspectorRoutes] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [nativeInspectorWidthFraction, setNativeInspectorWidthFraction] = useState(0.4);
   const horizontalSafeArea =
     (nativeMetrics?.safeArea.left ?? 0) + (nativeMetrics?.safeArea.right ?? 0);
@@ -434,13 +437,27 @@ function AdaptiveWorkspaceLayoutContent(
   // Without a column the inspector is a sheet, opened only on request for the route on top, and
   // shown again when that route returns to the top.
   const [inspectorSheetRoute, setInspectorSheetRoute] = useState<string | null>(null);
+  const liveWorkspaceTopKey = () => {
+    const state = rootStackState(navigation);
+    return workspaceRoutesOf(state?.routes.slice(0, state.index + 1) ?? []).workspace.at(-1)?.key;
+  };
+  const topWorkspaceRouteKey = liveWorkspaceTopKey() ?? props.workspaceRouteKey;
+  const inspectorMatchesWorkspaceRoute =
+    workspaceInspector?.routeKey === undefined ||
+    topWorkspaceRouteKey === undefined ||
+    workspaceInspector.routeKey === topWorkspaceRouteKey;
+  const activeInspectorRouteKey = workspaceInspector?.routeKey;
+  const activeInspectorPreferredVisible =
+    fileInspectorPreferredVisible ||
+    (activeInspectorRouteKey !== undefined && revealedInspectorRoutes.has(activeInspectorRouteKey));
   const inspectorSheetOpen =
     !fileInspector.supported &&
     !workspacePage &&
+    inspectorMatchesWorkspaceRoute &&
     inspectorSheetRoute !== null &&
     workspaceInspector?.active === true &&
     workspaceInspector.routeKey === inspectorSheetRoute;
-  const inspectorActive = workspaceInspector?.active ?? false;
+  const inspectorActive = (workspaceInspector?.active ?? false) && inspectorMatchesWorkspaceRoute;
   const panes = useMemo(
     () =>
       deriveWorkspacePaneLayout({
@@ -452,7 +469,7 @@ function AdaptiveWorkspaceLayoutContent(
         primarySidebarPreferredVisible: showPrimarySidebar,
         // Only a column a screen fills makes room, so a stale preference can't hide the sidebar.
         auxiliaryPanePreferredVisible:
-          !workspacePage && inspectorActive && fileInspectorPreferredVisible,
+          !workspacePage && inspectorActive && activeInspectorPreferredVisible,
         auxiliaryPanePreferredWidth: fileInspectorPreferredWidth ?? undefined,
         auxiliaryPaneMinViewportWidth: inspectorMinViewportWidth,
         nativeInspectorWidth,
@@ -461,7 +478,7 @@ function AdaptiveWorkspaceLayoutContent(
       inspectorMinViewportWidth,
       nativeInspectorWidth,
       horizontalSafeArea,
-      fileInspectorPreferredVisible,
+      activeInspectorPreferredVisible,
       fileInspectorPreferredWidth,
       inspectorActive,
       layout,
@@ -475,11 +492,23 @@ function AdaptiveWorkspaceLayoutContent(
   // Routes still on the stack remember their reveal, so going back to one keeps the user's choice.
   const revealedInspectors = useRef<ReadonlyMap<string, string>>(new Map());
   const workspaceInspectorOwner = useRef<symbol | null>(null);
+  const currentWorkspaceRouteKey = () => liveWorkspaceTopKey() ?? workspaceInspector?.routeKey;
   const registerWorkspaceInspector = (
     content: InspectorContent,
     routeKey: string | undefined,
     revealKey?: string,
   ) => {
+    const topKey = liveWorkspaceTopKey();
+    // Ignore late registrations from an outgoing route whose async content finishes mid-pop.
+    if (routeKey !== undefined && topKey !== undefined && routeKey !== topKey) {
+      return () => {
+        setWorkspaceInspector((current) =>
+          current !== null && current.routeKey === routeKey
+            ? { ...current, active: false }
+            : current,
+        );
+      };
+    }
     const owner = Symbol("workspace-inspector");
     workspaceInspectorOwner.current = owner;
     setWorkspaceInspector({ content, active: true, routeKey });
@@ -495,7 +524,11 @@ function AdaptiveWorkspaceLayoutContent(
           ([key]) => live.has(key) || key === routeKey,
         ),
       );
-      setFileInspectorPreferredVisible(true);
+      setRevealedInspectorRoutes((current) => {
+        const next = new Set([...current].filter((key) => live.has(key) || key === routeKey));
+        next.add(routeKey);
+        return next;
+      });
     }
 
     return () => {
@@ -509,6 +542,13 @@ function AdaptiveWorkspaceLayoutContent(
   const handleWorkspaceInspectorClosed = () => {
     setWorkspaceInspector((current) => (current !== null && !current.active ? null : current));
   };
+  // Close the inspector across both column and sheet presentations; resizing into a column closes
+  // the sheet without calling this so the inspector moves into the column.
+  const closeInspector = () => {
+    setFileInspectorPreferredVisible(false);
+    setInspectorSheetRoute(null);
+    setRevealedInspectorRoutes((current) => (current.size === 0 ? current : new Set()));
+  };
   const setPrimarySidebarVisible = (visible: boolean) => {
     if (layout.variant === "medium") {
       setOverlaySidebar((current) => ({ ...current, visible }));
@@ -521,7 +561,7 @@ function AdaptiveWorkspaceLayoutContent(
       return;
     }
     if (!panes.primarySidebarVisible && panes.primarySidebarSuppressedByAuxiliary) {
-      setFileInspectorPreferredVisible(false);
+      closeInspector();
       setPrimarySidebarPreferredVisible(true);
       return;
     }
@@ -529,7 +569,7 @@ function AdaptiveWorkspaceLayoutContent(
   };
   const revealPrimarySidebar = () => {
     if (panes.primarySidebarSuppressedByAuxiliary) {
-      setFileInspectorPreferredVisible(false);
+      closeInspector();
     }
     setPrimarySidebarVisible(true);
   };
@@ -539,11 +579,6 @@ function AdaptiveWorkspaceLayoutContent(
   };
   const sidebarCommands = primarySidebarPinned ? [] : (["toggleSidebar"] as const);
   useHardwareKeyboardCommand(sidebarCommands, handleToggleSidebarCommand);
-  // Resizing into a column closes the sheet without this, so the inspector moves into the column.
-  const dismissInspectorSheet = () => {
-    setFileInspectorPreferredVisible(false);
-    setInspectorSheetRoute(null);
-  };
   // A narrow pane may not be registered yet, so the caller says it will fit a narrow column.
   const showInspector = (options?: { readonly narrowColumn?: boolean }) => {
     setFileInspectorPreferredVisible(true);
@@ -551,9 +586,7 @@ function AdaptiveWorkspaceLayoutContent(
       setInspectorSheetRoute(null);
       return;
     }
-    const state = rootStackState(navigation);
-    const top = workspaceRoutesOf(state?.routes.slice(0, state.index + 1) ?? []).workspace.at(-1);
-    setInspectorSheetRoute(top?.key ?? null);
+    setInspectorSheetRoute(currentWorkspaceRouteKey() ?? null);
   };
   const handleOpenFilesCommand = () => {
     const activeThread = parseActiveThreadPath(pathname);
@@ -570,9 +603,9 @@ function AdaptiveWorkspaceLayoutContent(
   useHardwareKeyboardCommand("files", handleOpenFilesCommand);
   const toggleAuxiliaryPane = () => {
     if (fileInspector.supported) {
-      setFileInspectorPreferredVisible((current) => !current);
-      setInspectorSheetRoute(null);
-    } else if (inspectorSheetOpen) dismissInspectorSheet();
+      if (activeInspectorPreferredVisible) closeInspector();
+      else showInspector();
+    } else if (inspectorSheetOpen) closeInspector();
     else showInspector();
   };
   /**
@@ -617,8 +650,7 @@ function AdaptiveWorkspaceLayoutContent(
   function handleSelectDetail(detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) {
     threadSelectionDeferral.run(() => {
       if (Platform.OS === "android") Keyboard.dismiss();
-      setFileInspectorPreferredVisible(false);
-      setInspectorSheetRoute(null);
+      closeInspector();
       if (layout.variant === "medium") setPrimarySidebarVisible(false);
       workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
       // A chat the user selects is theirs, also when the app had reopened that same chat.
@@ -1012,7 +1044,7 @@ function AdaptiveWorkspaceLayoutContent(
   const inspectorSheet = (
     <WorkspaceInspectorSheet
       open={inspectorSheetOpen}
-      onClose={dismissInspectorSheet}
+      onClose={closeInspector}
       content={workspaceInspector?.content}
     />
   );
@@ -1127,7 +1159,12 @@ function AdaptiveWorkspaceLayoutContent(
                   alignSelf: contentAnchor.end && !stripSidebar ? "flex-end" : "flex-start",
                   marginRight: contentAnchor.end && !stripSidebar ? contentEndGap : 0,
                 }
-              : { flex: 1 },
+              : {
+                  flex: 1,
+                  width: "100%",
+                  alignSelf: "stretch",
+                  marginRight: 0,
+                },
             Platform.OS === "android" ? androidNavigatorLimit : undefined,
           ]}
         >
@@ -1136,7 +1173,13 @@ function AdaptiveWorkspaceLayoutContent(
             value={layout.usesSplitView && Platform.OS !== "android" ? renderedContentWidth : null}
           >
             <WorkspaceSettledContentWidthContext
-              value={Platform.OS === "android" && layout.usesSplitView ? contentTargetWidth : null}
+              value={
+                Platform.OS === "android"
+                  ? layout.usesSplitView
+                    ? contentTargetWidth
+                    : viewportWidth
+                  : null
+              }
             >
               {/* Compact Settings keeps the bottom navigation under all of its pages. */}
               <SafeAreaInsetsContext
@@ -1183,7 +1226,7 @@ function AdaptiveWorkspaceLayoutContent(
           panes={panes}
           content={workspaceInspector?.content}
           setAuxiliaryPaneWidth={setInspectorWidth}
-          onClose={() => setFileInspectorPreferredVisible(false)}
+          onClose={closeInspector}
           onClosed={handleWorkspaceInspectorClosed}
         />
       </PaneContext>

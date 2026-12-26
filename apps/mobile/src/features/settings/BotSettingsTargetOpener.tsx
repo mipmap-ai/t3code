@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
+import { needsBotHostUpdate, readBotFeatures } from "@t3tools/client-runtime/bot-editor";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -96,7 +96,7 @@ export function useBotSettingsTargetResolution(target: ParsedBotSettingsTarget, 
       appAtomRegistry.refresh(environmentSession.sessionStateAtom(permissionEnvironmentId));
     }
   };
-  return { resolution, retry };
+  return { resolution, retry, botFeatures: readBotFeatures(query.data) };
 }
 
 function BotSettingsTargetCoordinator(props: {

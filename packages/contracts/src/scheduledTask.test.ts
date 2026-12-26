@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { ScheduledTaskListResult, ScheduledTaskUpsertSchedule, UltraBot } from "./scheduledTask.ts";
+import { GitRefName, ThreadId } from "./baseSchemas.ts";
+import {
+  ScheduledTaskListResult,
+  ScheduledTaskUpsertSchedule,
+  UltraBot,
+  scheduledTaskStaysHere,
+} from "./scheduledTask.ts";
 const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
 const decodeBot = Schema.decodeUnknownSync(UltraBot);
 const decodeListResult = Schema.decodeUnknownSync(ScheduledTaskListResult);
@@ -138,5 +144,101 @@ describe("UltraBot cloud and skills contract", () => {
     expect(newer.botIdentities?.[0]?.fieldLinks).toEqual([
       { field: "limitMinutes", linkGroupId: "group-1" },
     ]);
+  });
+});
+
+describe("scheduledTaskStaysHere", () => {
+  const worktreeFromOrigin = {
+    type: "worktree" as const,
+    baseRef: GitRefName.make("main"),
+    startFromOrigin: true,
+  };
+
+  it("allows new-thread worktree schedules starting from origin", () => {
+    expect(
+      scheduledTaskStaysHere({
+        threadId: null,
+        threadMode: "new_thread",
+        workspaceStrategy: worktreeFromOrigin,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps Bot triggers, continuing/fresh threads, gate scripts, and non-origin workspaces here", () => {
+    expect(
+      scheduledTaskStaysHere({
+        botId: "bot:1",
+        threadId: null,
+        threadMode: "new_thread",
+        workspaceStrategy: worktreeFromOrigin,
+      }),
+    ).toBe("bot");
+
+    expect(
+      scheduledTaskStaysHere({
+        threadId: ThreadId.make("thread:1"),
+        workspaceStrategy: worktreeFromOrigin,
+      }),
+    ).toBe("thread");
+
+    expect(
+      scheduledTaskStaysHere({
+        threadId: null,
+        threadMode: "continue",
+        workspaceStrategy: worktreeFromOrigin,
+      }),
+    ).toBe("thread");
+
+    expect(
+      scheduledTaskStaysHere({
+        threadId: null,
+        threadMode: "fresh_session",
+        workspaceStrategy: worktreeFromOrigin,
+      }),
+    ).toBe("thread");
+
+    expect(
+      scheduledTaskStaysHere({
+        threadId: null,
+        threadMode: "new_thread",
+        gateScript: "test -f ready",
+        workspaceStrategy: worktreeFromOrigin,
+      }),
+    ).toBe("gate-script");
+
+    expect(
+      scheduledTaskStaysHere({
+        threadId: null,
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "root" },
+      }),
+    ).toBe("workspace");
+
+    expect(
+      scheduledTaskStaysHere({
+        threadId: null,
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "existing_worktree", worktreePath: "/tmp/wt" },
+      }),
+    ).toBe("workspace");
+
+    expect(
+      scheduledTaskStaysHere({
+        threadId: null,
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "worktree", baseRef: GitRefName.make("main") },
+      }),
+    ).toBe("workspace");
+
+    expect(
+      scheduledTaskStaysHere({
+        threadId: null,
+        threadMode: "new_thread",
+        workspaceStrategy: {
+          ...worktreeFromOrigin,
+          repositories: [{ path: "subrepo" }],
+        },
+      }),
+    ).toBe("workspace");
   });
 });

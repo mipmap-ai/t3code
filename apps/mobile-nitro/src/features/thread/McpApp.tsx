@@ -374,7 +374,7 @@ export function McpAppFrame(props: {
         requireCurrentDocument();
         const { environmentId, conversationThreadId } = latest.current.props;
         const link = parseThreadLinkHref(url);
-        if (link !== null && (link.environmentId ?? environmentId) === environmentId) {
+        if (link !== null) {
           openThreadLink(
             latest.current.navigation,
             { environmentId, threadId: conversationThreadId },

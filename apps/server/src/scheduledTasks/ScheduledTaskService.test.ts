@@ -3,8 +3,11 @@ import * as NodeUtil from "node:util";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
+  GitRefName,
   MessageId,
+  OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -23,6 +26,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -38,12 +42,18 @@ import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
 } from "../../testkit/ScheduledTaskHarness.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as AutoLaunch from "../peer/AutoLaunch.ts";
+import * as AutoPlacement from "../peer/AutoPlacement.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
+import * as UltraScheduledTaskPlacement from "./UltraScheduledTaskPlacement.ts";
 
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 
@@ -1768,5 +1778,1535 @@ it.effect(
           ["worktree"],
         );
       }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const HERE_ENV_ID = EnvironmentId.make("00000000-0000-4000-8000-000000000010");
+const STUDIO_ENV_ID = EnvironmentId.make("00000000-0000-4000-8000-000000000020");
+
+const makeTestPlacementLayer = (input: {
+  readonly choose: (
+    work: AutoPlacement.Work,
+  ) => Effect.Effect<AutoPlacement.Destination | undefined>;
+  readonly callLaunch: (
+    environmentId: EnvironmentId,
+    params: Record<string, unknown>,
+  ) => Effect.Effect<
+    { readonly threadId: ThreadId; readonly runId: RunId | null },
+    OrchestratorMcpFailure
+  >;
+  readonly waitForThread?: (
+    environmentId: EnvironmentId,
+    params: { readonly threadId: ThreadId; readonly runId?: RunId | undefined },
+  ) => Effect.Effect<
+    {
+      readonly threadId: ThreadId;
+      readonly runId: RunId | null;
+      readonly status:
+        | "idle"
+        | "completed"
+        | "failed"
+        | "interrupted"
+        | "cancelled"
+        | "rolled_back"
+        | "running";
+      readonly timedOut: boolean;
+      readonly resultRun?: {
+        readonly runId: RunId;
+        readonly status: "completed" | "failed" | "interrupted" | "cancelled" | "rolled_back";
+      };
+    },
+    OrchestratorMcpFailure
+  >;
+  readonly readThreadError?: (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    runId: RunId | null,
+  ) => Effect.Effect<string | undefined>;
+  readonly linkExists?: (environmentId: EnvironmentId) => Effect.Effect<boolean>;
+}) => {
+  const studioTimestamp = DateTime.makeUnsafe("2026-10-01T00:00:00.000Z");
+  const studioLink = {
+    environmentId: STUDIO_ENV_ID,
+    label: "Studio",
+    urls: ["https://studio.example"],
+    access: "full-access" as const,
+    linkedAt: studioTimestamp,
+    expiresAt: DateTime.makeUnsafe("2027-10-01T00:00:00.000Z"),
+    lastReachedAt: null,
+    lastError: null,
+  };
+  const layerEnv = Layer.succeed(
+    ServerEnvironment.ServerEnvironment,
+    ServerEnvironment.ServerEnvironment.of({
+      getEnvironmentId: Effect.succeed(HERE_ENV_ID),
+      getDescriptor: Effect.succeed({
+        environmentId: HERE_ENV_ID,
+        label: "Laptop",
+        platform: { os: "darwin", arch: "arm64" },
+        serverVersion: "0.0.0",
+        capabilities: { repositoryIdentity: true },
+      }),
+    }),
+  );
+
+  const linkPresent = (environmentId: EnvironmentId) =>
+    environmentId === STUDIO_ENV_ID
+      ? input.linkExists
+        ? input.linkExists(environmentId)
+        : Effect.succeed(true)
+      : Effect.succeed(false);
+
+  const layerLinks = Layer.succeed(
+    PeerLinks.PeerLinks,
+    PeerLinks.PeerLinks.of({
+      link: () => Effect.succeed(studioLink),
+      linkUnlessLinked: () => Effect.succeed({ link: studioLink, alreadyLinked: true }),
+      list: linkPresent(STUDIO_ENV_ID).pipe(
+        Effect.map((exists) => (exists ? [{ ...studioLink, status: "reachable" as const }] : [])),
+      ),
+      names: linkPresent(STUDIO_ENV_ID).pipe(
+        Effect.map((exists) =>
+          exists ? [{ environmentId: STUDIO_ENV_ID, label: studioLink.label }] : [],
+        ),
+      ),
+      get: (environmentId) =>
+        linkPresent(environmentId).pipe(
+          Effect.map((exists) => (exists ? Option.some(studioLink) : Option.none())),
+        ),
+      unlink: () => Effect.succeed({ removed: true, endedThere: true }),
+      resolve: () =>
+        Effect.succeed({
+          link: studioLink,
+          url: "https://studio.example",
+          token: "test-token",
+          capabilities: { repositoryIdentity: true },
+        }),
+      recordOutcome: () => Effect.void,
+      recordExpiry: () => Effect.void,
+    }),
+  );
+
+  const layerForwarding = Layer.succeed(
+    PeerForwarding.PeerForwarding,
+    PeerForwarding.PeerForwarding.of({
+      call: (_scope, _tool, environmentId, params) =>
+        input.callLaunch(environmentId, params as Record<string, unknown>).pipe(
+          Effect.map(
+            (launched) =>
+              ({
+                threadId: launched.threadId,
+                runId: launched.runId,
+                status: launched.runId === null ? "idle" : "running",
+                projectId: ProjectId.make("project:studio"),
+                workspaceRoot: "/studio/repo",
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-5.4",
+                },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }) as never,
+          ),
+        ),
+      waitForThread: (_scope, environmentId, params) =>
+        input.waitForThread
+          ? input.waitForThread(environmentId, params)
+          : Effect.succeed({
+              threadId: params.threadId,
+              runId: params.runId ?? null,
+              status: "completed" as const,
+              timedOut: false,
+            }),
+      readThread: (_scope, environmentId, params) =>
+        (input.readThreadError
+          ? input.readThreadError(environmentId, params.threadId, null)
+          : Effect.undefined
+        ).pipe(
+          Effect.map((errorText) => ({
+            thread: {
+              threadId: params.threadId,
+              projectId: ProjectId.make("project:studio"),
+              title: "Remote",
+              createdBy: "user" as const,
+              creationSource: "web" as const,
+              status: "failed" as const,
+              latestRunId: RunId.make("run:remote-fail"),
+              activeRunId: null,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+              runtimeMode: "full-access" as const,
+              interactionMode: "default" as const,
+              linkedPullRequest: null,
+              titleRegeneration: null,
+              branch: null,
+              worktreePath: null,
+              parentThreadId: null,
+              relationshipToParent: null,
+              readOnly: true as const,
+              runCount: 1,
+              itemCount: errorText === undefined ? 0 : 1,
+              pendingRequestCount: 0,
+              archived: false,
+              settled: false,
+              settledAt: null,
+              snoozed: false,
+              snoozedUntil: null,
+              createdAt: "2026-10-01T00:00:00.000Z",
+              updatedAt: "2026-10-01T00:00:00.000Z",
+            },
+            recentRuns: [],
+            items:
+              errorText === undefined
+                ? []
+                : [
+                    {
+                      position: 1,
+                      visibility: "local" as const,
+                      sourceThreadId: params.threadId,
+                      itemId: TurnItemId.make("item:remote-error"),
+                      runId: RunId.make("run:remote-fail"),
+                      messageId: null,
+                      createdBy: null,
+                      creationSource: null,
+                      type: "error" as const,
+                      status: "failed" as const,
+                      title: "Error",
+                      text: errorText,
+                      textTruncated: false,
+                      updatedAt: "2026-10-01T00:00:00.000Z",
+                    },
+                  ],
+            nextPosition: null,
+            earlierPosition: null,
+            hasMore: false,
+          })),
+        ),
+      interruptThread: (_scope, _environmentId, params) =>
+        Effect.succeed({
+          threadId: params.threadId,
+          runId: null,
+          status: "no_active_run" as const,
+        }),
+      links: () => Effect.succeed({ environmentId: HERE_ENV_ID, links: [], notListed: "" }),
+    }),
+  );
+
+  const layerAutoPlacement = Layer.succeed(AutoPlacement.AutoPlacement, {
+    choose: (_scope, work) => input.choose(work),
+  });
+
+  const layerAutoLaunch = AutoLaunch.layer.pipe(
+    Layer.provide(Layer.mergeAll(layerEnv, layerForwarding, layerAutoPlacement)),
+  );
+
+  return UltraScheduledTaskPlacement.layer.pipe(
+    Layer.provide(Layer.mergeAll(layerAutoLaunch, layerForwarding, layerLinks, layerEnv)),
+    Layer.provide(
+      Layer.succeed(UltraScheduledTaskPlacement.RemoteFollowRetrySchedule, Schedule.recurs(2)),
+    ),
+  );
+};
+
+it.effect("validates, preserves, revises, and resets runsOn on schedule saves", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:git");
+    const nonGitProjectId = ProjectId.make("project:plain");
+    const scratchProjectId = ProjectId.make("project:scratch");
+    const boundThreadId = ThreadId.make("thread:bound-runs-on");
+    const worktreeFromOrigin = {
+      type: "worktree" as const,
+      baseRef: GitRefName.make("main"),
+      startFromOrigin: true,
+    };
+    const baseInput = (
+      overrides: Partial<ScheduledTaskUpsertInput> = {},
+    ): ScheduledTaskUpsertInput => ({
+      id: ScheduledTaskId.make("task:runs-on"),
+      title: "Nightly check",
+      prompt: "Check the build.",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 60_000 },
+      projectId,
+      threadId: null,
+      threadMode: "new_thread",
+      workspaceStrategy: worktreeFromOrigin,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      ...overrides,
+    });
+
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: { register: () => Effect.void },
+      decorateLaunch: (real) => ({
+        ...real,
+        isNonGitProject: (id) => Effect.succeed(id === nonGitProjectId),
+      }),
+      decorateManagedFolders: (real) => ({
+        ...real,
+        isScratchProject: (id) => Effect.succeed(id === scratchProjectId),
+      }),
+    });
+
+    yield* Effect.gen(function* () {
+      yield* seedThread(boundThreadId, projectId);
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+
+      // Refused shapes for explicit runsOn: "auto", each verified to save without runsOn.
+      const ineligible: ReadonlyArray<readonly [Partial<ScheduledTaskUpsertInput>, string]> = [
+        [
+          { threadId: boundThreadId, threadMode: "continue", runsOn: "auto" },
+          UltraScheduledTaskPlacement.runsOnRefusalMessage("thread"),
+        ],
+        [
+          { threadMode: "fresh_session", runsOn: "auto" },
+          UltraScheduledTaskPlacement.runsOnRefusalMessage("thread"),
+        ],
+        [
+          { gateScript: "test -f ok", runsOn: "auto" },
+          UltraScheduledTaskPlacement.runsOnRefusalMessage("gate-script"),
+        ],
+        [
+          { workspaceStrategy: { type: "root" }, runsOn: "auto" },
+          UltraScheduledTaskPlacement.runsOnRefusalMessage("workspace"),
+        ],
+        [
+          {
+            workspaceStrategy: { type: "existing_worktree", worktreePath: "/tmp/wt" },
+            runsOn: "auto",
+          },
+          UltraScheduledTaskPlacement.runsOnRefusalMessage("workspace"),
+        ],
+        [
+          {
+            workspaceStrategy: { type: "worktree", baseRef: GitRefName.make("main") },
+            runsOn: "auto",
+          },
+          UltraScheduledTaskPlacement.runsOnRefusalMessage("workspace"),
+        ],
+        [
+          {
+            workspaceStrategy: { ...worktreeFromOrigin, repositories: [{ path: "sub" }] },
+            runsOn: "auto",
+          },
+          UltraScheduledTaskPlacement.runsOnRefusalMessage("workspace"),
+        ],
+        [
+          { projectId: nonGitProjectId, runsOn: "auto" },
+          UltraScheduledTaskPlacement.runsOnRefusalMessage("workspace"),
+        ],
+        [
+          { projectId: scratchProjectId, runsOn: "auto" },
+          UltraScheduledTaskPlacement.runsOnRefusalMessage("workspace"),
+        ],
+      ];
+      for (const [index, [override, expectedMessage]] of ineligible.entries()) {
+        const error = yield* service.upsert(baseInput(override)).pipe(Effect.flip);
+        assert.isTrue(isScheduledTaskError(error));
+        assert.equal(error.message, expectedMessage);
+        const { runsOn: _omitted, ...withoutRunsOn } = override;
+        const saved = (yield* service.upsert(
+          baseInput({
+            ...withoutRunsOn,
+            id: ScheduledTaskId.make(`task:runs-on-ok-${index}`),
+          }),
+        )).task;
+        assert.equal(saved.runsOn, "here");
+      }
+
+      // Bot triggers also refuse runsOn: "auto".
+      yield* service.botCommand({
+        type: "save",
+        create: true,
+        bot: {
+          id: "bot:runs-on",
+          name: "Watcher",
+          description: "",
+          instructions: "Watch.",
+          enabled: true,
+          projectId,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          threadMode: "new_thread",
+          scheduling: "disabled",
+          limitMinutes: null,
+        },
+      });
+      const botError = yield* service
+        .upsert(
+          baseInput({
+            id: ScheduledTaskId.make("task:bot-runs-on"),
+            botId: "bot:runs-on",
+            runsOn: "auto",
+          }),
+        )
+        .pipe(Effect.flip);
+      assert.isTrue(isScheduledTaskError(botError));
+      assert.equal(botError.message, UltraScheduledTaskPlacement.runsOnRefusalMessage("bot"));
+
+      // Eligible save succeeds, bumps revision on runsOn change, preserves when omitted,
+      // and falls back to "here" when edited to an ineligible shape without specifying runsOn.
+      const created = (yield* service.upsert(baseInput({ runsOn: "auto" }))).task;
+      assert.equal(created.runsOn, "auto");
+
+      const preserved = (yield* service.upsert(baseInput({ title: "Still auto" }))).task;
+      assert.equal(preserved.runsOn, "auto");
+
+      const toHere = (yield* service.upsert(baseInput({ runsOn: "here" }))).task;
+      assert.equal(toHere.runsOn, "here");
+      assert.equal(toHere.revision, (preserved.revision ?? 0) + 1);
+
+      const backToAuto = (yield* service.upsert(baseInput({ runsOn: "auto" }))).task;
+      assert.equal(backToAuto.runsOn, "auto");
+
+      const resetByGate = (yield* service.upsert(baseInput({ gateScript: "test -f ready" }))).task;
+      assert.equal(resetByGate.runsOn, "here");
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "runsOn auto places runs remotely, follows completion and failure across restarts, and falls back on refusal",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:git");
+      const localLaunches = yield* Ref.make<Array<string>>([]);
+      const remoteMode = yield* Ref.make<"complete-once" | "fail-recurring" | "refuse">(
+        "complete-once",
+      );
+      const releaseWait = yield* Ref.make(yield* Deferred.make<void>());
+      const linkExists = yield* Ref.make(true);
+      const dueWork = yield* Ref.make<Effect.Effect<void> | null>(null);
+
+      const remotePlacementLayer = makeTestPlacementLayer({
+        choose: () =>
+          Effect.succeed({
+            environmentId: STUDIO_ENV_ID,
+            label: "Studio",
+            projectId: ProjectId.make("project:studio"),
+            baseRef: "origin/main",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          }),
+        callLaunch: () =>
+          Effect.gen(function* () {
+            const mode = yield* Ref.get(remoteMode);
+            if (mode === "refuse") {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: "Refused before starting.",
+              });
+            }
+            return mode === "complete-once"
+              ? {
+                  threadId: ThreadId.make("thread:remote-once"),
+                  runId: RunId.make("run:remote-once"),
+                }
+              : {
+                  threadId: ThreadId.make("thread:remote-fail"),
+                  runId: RunId.make("run:remote-fail"),
+                };
+          }),
+        waitForThread: (_envId, params) =>
+          Effect.gen(function* () {
+            const gate = yield* Ref.get(releaseWait);
+            yield* Deferred.await(gate);
+            if (!(yield* Ref.get(linkExists))) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Environment is not linked.",
+              });
+            }
+            if (params.threadId === ThreadId.make("thread:remote-fail")) {
+              return {
+                threadId: params.threadId,
+                runId: RunId.make("run:remote-fail"),
+                status: "failed" as const,
+                timedOut: false,
+              };
+            }
+            return {
+              threadId: params.threadId,
+              runId: params.runId ?? RunId.make("run:remote-once"),
+              status: "completed" as const,
+              timedOut: false,
+            };
+          }),
+        readThreadError: (_envId, threadId) =>
+          Effect.succeed(
+            threadId === ThreadId.make("thread:remote-fail")
+              ? "Remote lint command exited 1."
+              : undefined,
+          ),
+        linkExists: () => Ref.get(linkExists),
+      });
+
+      const makeLayer = () =>
+        makeScheduledTaskServiceLayer({
+          sql,
+          remotePlacementLayer,
+          scheduler: {
+            register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+              name === "scheduled-tasks"
+                ? Effect.context<R>().pipe(
+                    Effect.flatMap((context) =>
+                      Ref.set(dueWork, work.pipe(Effect.orDie, Effect.provideContext(context))),
+                    ),
+                  )
+                : Effect.void,
+          },
+          decorateLaunch: (real) => ({
+            ...real,
+            isNonGitProject: () => Effect.succeed(false),
+            launch: (input) =>
+              Ref.update(localLaunches, (all) => [...all, input.title]).pipe(
+                Effect.as(
+                  makeStubLaunchResult(ThreadId.make(`thread:local:${input.title}`), input),
+                ),
+              ),
+          }),
+        });
+
+      const worktreeFromOrigin = {
+        type: "worktree" as const,
+        baseRef: GitRefName.make("main"),
+        startFromOrigin: true,
+      };
+
+      // 1. Scheduled one-time run placed on Studio deletes itself when remote run completes.
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const now = yield* DateTime.now;
+        const runAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+        const onceId = ScheduledTaskId.make("task:remote-once");
+        yield* service.upsert({
+          id: onceId,
+          title: "One-off remote",
+          prompt: "Run once remotely.",
+          enabled: true,
+          schedule: { type: "once", runAt },
+          projectId,
+          threadMode: "new_thread",
+          runsOn: "auto",
+          workspaceStrategy: worktreeFromOrigin,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        const updates = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(Stream.takeUntil((list) => !list.tasks.some((task) => task.id === onceId))),
+        ).pipe(Effect.forkChild);
+
+        yield* TestClock.adjust("2 minutes");
+        const tick = yield* Ref.get(dueWork);
+        assert.isNotNull(tick);
+        yield* tick!;
+        const inFlight = yield* service.findSettled(onceId);
+        assert.equal(inFlight?.lastRunStatus, "succeeded", inFlight?.lastRunError ?? "no error");
+        assert.isTrue(inFlight?.lastRunInProgress);
+        assert.deepEqual(inFlight?.lastRunElsewhere, {
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          threadId: ThreadId.make("thread:remote-once"),
+        });
+        assert.deepEqual(yield* Ref.get(localLaunches), []);
+
+        yield* Deferred.succeed(yield* Ref.get(releaseWait), undefined);
+        yield* Fiber.join(updates);
+        assert.isNull(yield* service.find(onceId));
+
+        // 2. Recurring runNow placed on Studio updates failure error text from remote thread.
+        yield* Ref.set(remoteMode, "fail-recurring");
+        const failGate = yield* Deferred.make<void>();
+        yield* Ref.set(releaseWait, failGate);
+        const recurId = ScheduledTaskId.make("task:remote-recurring");
+        yield* service.upsert({
+          id: recurId,
+          title: "Recurring remote",
+          prompt: "Check lint.",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadMode: "new_thread",
+          runsOn: "auto",
+          workspaceStrategy: worktreeFromOrigin,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        const failedWatcher = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(
+              Stream.takeUntil((list) =>
+                list.tasks.some((task) => task.id === recurId && task.lastRunStatus === "failed"),
+              ),
+            ),
+        ).pipe(Effect.forkChild);
+
+        const ran = yield* service.runNow({ id: recurId });
+        assert.equal(ran.threadId, ThreadId.make("thread:remote-fail"));
+        assert.isTrue(ran.task.lastRunInProgress);
+        assert.deepEqual(ran.task.lastRunElsewhere, {
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          threadId: ThreadId.make("thread:remote-fail"),
+        });
+
+        yield* Deferred.succeed(failGate, undefined);
+        yield* Fiber.join(failedWatcher);
+        const failed = yield* service.find(recurId);
+        assert.equal(failed?.lastRunStatus, "failed");
+        assert.equal(failed?.lastRunError, "Remote lint command exited 1.");
+        assert.isUndefined(failed?.lastRunInProgress);
+        assert.deepEqual(failed?.lastRunElsewhere, {
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          threadId: ThreadId.make("thread:remote-fail"),
+        });
+
+        // 3. Pre-start refusal falls back locally and clears lastRunElsewhere.
+        yield* Ref.set(remoteMode, "refuse");
+        yield* TestClock.adjust("1 second");
+        const localRan = yield* service.runNow({ id: recurId });
+        assert.equal(localRan.task.lastRunStatus, "succeeded");
+        assert.isUndefined(localRan.task.lastRunElsewhere);
+        assert.deepEqual(yield* Ref.get(localLaunches), ["Recurring remote"]);
+      }).pipe(Effect.provide(makeLayer()));
+
+      // 4. Restart resumes a pending remote outcome watch and clears it if the link is removed.
+      const pendingId = ScheduledTaskId.make("task:remote-resume");
+      const startedAt = "2026-10-01T00:00:00.000Z";
+      yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+        task_id: pendingId,
+        title: "Resume remote",
+        prompt: "Check.",
+        enabled: 1,
+        schedule_json: '{"type":"interval","everyMs":60000}',
+        project_id: projectId,
+        thread_id: null,
+        thread_mode: "new_thread",
+        send_mode: "queue",
+        runs_on: "auto",
+        workspace_strategy_json: JSON.stringify(worktreeFromOrigin),
+        model_selection_json: '{"instanceId":"codex","model":"gpt-5.4"}',
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_by: "user",
+        creation_source: "web",
+        created_at: startedAt,
+        updated_at: startedAt,
+        next_run_at: null,
+        last_run_at: startedAt,
+        last_run_status: "succeeded",
+        last_run_error: null,
+        run_count: 1,
+      })}`;
+      yield* sql`INSERT INTO ultra_scheduled_task_last_remote ${sql.insert({
+        task_id: pendingId,
+        started_at: startedAt,
+        fire_key: `${pendingId}:1:manual`,
+        environment_id: STUDIO_ENV_ID,
+        label: "Studio",
+        thread_id: "thread:remote-resume",
+        run_id: "run:remote-resume",
+        pending_outcome: 1,
+      })}`;
+      yield* Ref.set(linkExists, false);
+      const resumeGate = yield* Deferred.make<void>();
+      yield* Ref.set(releaseWait, resumeGate);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const cleared = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(
+              Stream.takeUntil((list) =>
+                list.tasks.some((task) => task.id === pendingId && task.lastRunInProgress !== true),
+              ),
+            ),
+        ).pipe(Effect.forkChild);
+        assert.isTrue((yield* service.find(pendingId))?.lastRunInProgress);
+        yield* Deferred.succeed(resumeGate, undefined);
+        yield* Fiber.join(cleared);
+        const after = yield* service.find(pendingId);
+        assert.isUndefined(after?.lastRunInProgress);
+        assert.equal(after?.lastRunStatus, "succeeded");
+      }).pipe(Effect.provide(makeLayer()));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "durable fireKey placement prevents double launches on unconfirmed runs, restarts, and webhook retries",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:git");
+      const localLaunches = yield* Ref.make(0);
+      const remoteCalls = yield* Ref.make<
+        Array<{ readonly env: EnvironmentId; readonly clientRequestId: unknown }>
+      >([]);
+      const chooseDestination = yield* Ref.make<AutoPlacement.Destination | undefined>({
+        environmentId: STUDIO_ENV_ID,
+        label: "Studio",
+        projectId: ProjectId.make("project:studio"),
+        baseRef: "origin/main",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      });
+      const failUnconfirmed = yield* Ref.make(true);
+      const pendingWebhookTick = yield* Ref.make<Effect.Effect<void> | null>(null);
+
+      const remotePlacementLayer = makeTestPlacementLayer({
+        choose: () => Ref.get(chooseDestination),
+        callLaunch: (env, params) =>
+          Effect.gen(function* () {
+            yield* Ref.update(remoteCalls, (all) => [
+              ...all,
+              { env, clientRequestId: params.clientRequestId },
+            ]);
+            if (yield* Ref.get(failUnconfirmed)) {
+              return yield* new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Connection dropped after sending.",
+              });
+            }
+            return {
+              threadId: ThreadId.make("thread:remote-replayed"),
+              runId: null,
+            };
+          }),
+      });
+
+      const makeLayer = () =>
+        makeScheduledTaskServiceLayer({
+          sql,
+          remotePlacementLayer,
+          scheduler: {
+            register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+              name === "webhook-coalescing"
+                ? Effect.context<R>().pipe(
+                    Effect.flatMap((context) =>
+                      Ref.set(
+                        pendingWebhookTick,
+                        work.pipe(Effect.orDie, Effect.provideContext(context)),
+                      ),
+                    ),
+                  )
+                : Effect.void,
+          },
+          decorateLaunch: (real) => ({
+            ...real,
+            isNonGitProject: () => Effect.succeed(false),
+            launch: (input) =>
+              Ref.update(localLaunches, (n) => n + 1).pipe(
+                Effect.as(makeStubLaunchResult(ThreadId.make("thread:local-never"), input)),
+              ),
+          }),
+        });
+
+      const worktreeFromOrigin = {
+        type: "worktree" as const,
+        baseRef: GitRefName.make("main"),
+        startFromOrigin: true,
+      };
+
+      // 1. Unconfirmed launch marks failed with lastRunElsewhere.threadId=null and never launches locally.
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const id = ScheduledTaskId.make("task:unconfirmed");
+        yield* service.upsert({
+          id,
+          title: "Unconfirmed remote",
+          prompt: "Do work.",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadMode: "new_thread",
+          runsOn: "auto",
+          workspaceStrategy: worktreeFromOrigin,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const ran = yield* service.runNow({ id });
+        assert.isNull(ran.threadId);
+        assert.equal(ran.task.lastRunStatus, "failed");
+        assert.equal(
+          ran.task.lastRunError,
+          '"Studio" may have started the thread, but did not confirm it. Connection dropped after sending.',
+        );
+        assert.deepEqual(ran.task.lastRunElsewhere, {
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          threadId: null,
+        });
+        assert.equal(yield* Ref.get(localLaunches), 0);
+      }).pipe(Effect.provide(makeLayer()));
+
+      // 2. Crash-left timed once run with a durable remote placement does NOT retry under a fresh fireKey.
+      const interruptedId = ScheduledTaskId.make("task:interrupted-remote-once");
+      const now = yield* DateTime.now;
+      const startedAt = DateTime.formatIso(now);
+      yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+        task_id: interruptedId,
+        title: "Interrupted once",
+        prompt: "Once.",
+        enabled: 1,
+        schedule_json: JSON.stringify({ type: "once", runAt: startedAt }),
+        project_id: projectId,
+        thread_id: null,
+        thread_mode: "new_thread",
+        send_mode: "queue",
+        runs_on: "auto",
+        workspace_strategy_json: JSON.stringify(worktreeFromOrigin),
+        model_selection_json: '{"instanceId":"codex","model":"gpt-5.4"}',
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_by: "user",
+        creation_source: "web",
+        created_at: startedAt,
+        updated_at: startedAt,
+        next_run_at: startedAt,
+        last_run_at: startedAt,
+        last_run_status: "running",
+        last_run_error: null,
+        run_count: 0,
+      })}`;
+      yield* sql`INSERT INTO ultra_scheduled_task_placements ${sql.insert({
+        fire_key: `${interruptedId}:1:scheduled`,
+        task_id: interruptedId,
+        started_at: startedAt,
+        placement_json: JSON.stringify({
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          launch: {},
+        }),
+        environment_id: STUDIO_ENV_ID,
+        label: "Studio",
+        thread_id: null,
+        created_at: startedAt,
+      })}`;
+      yield* sql`INSERT INTO ultra_scheduled_task_last_remote ${sql.insert({
+        task_id: interruptedId,
+        started_at: startedAt,
+        fire_key: `${interruptedId}:1:scheduled`,
+        environment_id: STUDIO_ENV_ID,
+        label: "Studio",
+        thread_id: null,
+        run_id: null,
+        pending_outcome: 0,
+      })}`;
+
+      // 3. Pending webhook crashed after recording Studio: retry goes ONLY to Studio with the same fireKey.
+      const hookId = ScheduledTaskId.make("task:webhook-retry");
+      const deliveryId = "delivery:crash-1";
+      const hookFireKey = `${hookId}:webhook:${deliveryId}`;
+      const hookTaskRow = {
+        id: hookId,
+        title: "Webhook remote",
+        prompt: "Handle event",
+        enabled: true,
+        schedule: { type: "webhook" as const, signature: null },
+        projectId,
+        threadId: null,
+        threadMode: "new_thread" as const,
+        sendMode: "queue" as const,
+        runsOn: "auto" as const,
+        workspaceStrategy: worktreeFromOrigin,
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        createdAt: startedAt,
+        updatedAt: startedAt,
+        nextRunAt: null,
+        lastRunAt: startedAt,
+        lastRunStatus: "running" as const,
+        lastRunError: null,
+        runCount: 0,
+      };
+      yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+        task_id: hookId,
+        title: hookTaskRow.title,
+        prompt: hookTaskRow.prompt,
+        enabled: 1,
+        schedule_json: JSON.stringify(hookTaskRow.schedule),
+        project_id: projectId,
+        thread_id: null,
+        thread_mode: "new_thread",
+        send_mode: "queue",
+        runs_on: "auto",
+        workspace_strategy_json: JSON.stringify(worktreeFromOrigin),
+        model_selection_json: JSON.stringify(hookTaskRow.modelSelection),
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_by: "user",
+        creation_source: "web",
+        created_at: startedAt,
+        updated_at: startedAt,
+        next_run_at: null,
+        last_run_at: startedAt,
+        last_run_status: "running",
+        last_run_error: null,
+        last_run_webhook_delivery_id: deliveryId,
+        run_count: 0,
+        webhook_token: "token-hook-retry",
+        webhook_secret: null,
+      })}`;
+      yield* sql`INSERT INTO scheduled_task_webhook_pending ${sql.insert({
+        delivery_id: deliveryId,
+        task_id: hookId,
+        coalesce_key: "",
+        due_at: 0,
+        state: "running",
+        task_json: JSON.stringify(hookTaskRow),
+        request_json: JSON.stringify({
+          method: "POST",
+          path: `/api/hooks/${hookId}`,
+          query: "",
+          headers: {},
+          bodyText: "{}",
+        }),
+        delivery_ids_json: JSON.stringify([deliveryId]),
+      })}`;
+      yield* sql`INSERT INTO ultra_scheduled_task_placements ${sql.insert({
+        fire_key: hookFireKey,
+        task_id: hookId,
+        started_at: startedAt,
+        placement_json: JSON.stringify({
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          launch: {
+            projectId: "project:studio",
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: "origin/main",
+              startFromOrigin: true,
+            },
+          },
+        }),
+        environment_id: STUDIO_ENV_ID,
+        label: "Studio",
+        thread_id: null,
+        created_at: startedAt,
+      })}`;
+
+      // Even if AutoPlacement would now choose "here", the replayed fireKey still goes to Studio.
+      yield* Ref.set(chooseDestination, undefined);
+      yield* Ref.set(failUnconfirmed, false);
+      yield* Ref.set(remoteCalls, []);
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const recovered = yield* service.find(interruptedId);
+        assert.equal(recovered?.lastRunStatus, "failed");
+        assert.equal(
+          recovered?.lastRunError,
+          'Run was interrupted by a server restart; "Studio" may have started the thread.',
+        );
+        assert.isNull(recovered?.nextRunAt);
+        assert.deepEqual(recovered?.lastRunElsewhere, {
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          threadId: null,
+        });
+
+        const hookDone = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(
+              Stream.takeUntil((list) =>
+                list.tasks.some((task) => task.id === hookId && task.lastRunStatus === "succeeded"),
+              ),
+            ),
+        ).pipe(Effect.forkChild);
+        const tick = yield* Ref.get(pendingWebhookTick);
+        assert.isNotNull(tick);
+        yield* tick!;
+        yield* Fiber.join(hookDone);
+
+        const calls = yield* Ref.get(remoteCalls);
+        assert.deepEqual(calls, [
+          { env: STUDIO_ENV_ID, clientRequestId: `scheduled-task:${hookFireKey}` },
+        ]);
+        const replayed = yield* service.find(hookId);
+        assert.equal(replayed?.lastRunStatus, "succeeded");
+        assert.deepEqual(replayed?.lastRunElsewhere, {
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          threadId: ThreadId.make("thread:remote-replayed"),
+        });
+        assert.equal(yield* Ref.get(localLaunches), 0);
+      }).pipe(Effect.provide(makeLayer()));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "webhook replay refuses local duplicate after schedule edit and retains dedupe key on unconfirmed remote launch",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:git");
+      const worktreeFromOrigin = {
+        type: "worktree" as const,
+        baseRef: GitRefName.make("main"),
+        startFromOrigin: true,
+      };
+      const localLaunches = yield* Ref.make(0);
+      const pendingWebhookTick = yield* Ref.make<Effect.Effect<void> | null>(null);
+
+      const makeLayer = () => {
+        const remotePlacementLayer = makeTestPlacementLayer({
+          choose: () =>
+            Effect.succeed({
+              environmentId: STUDIO_ENV_ID,
+              label: "Studio",
+              projectId: ProjectId.make("project:studio"),
+              baseRef: "origin/main",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            }),
+          callLaunch: () =>
+            Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Connection dropped after sending.",
+              }),
+            ),
+        });
+        return makeScheduledTaskServiceLayer({
+          sql,
+          remotePlacementLayer,
+          scheduler: {
+            register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+              name === "webhook-coalescing"
+                ? Effect.context<R>().pipe(
+                    Effect.flatMap((context) =>
+                      Ref.set(
+                        pendingWebhookTick,
+                        work.pipe(Effect.orDie, Effect.provideContext(context)),
+                      ),
+                    ),
+                  )
+                : Effect.void,
+          },
+          decorateLaunch: (real) => ({
+            ...real,
+            isNonGitProject: () => Effect.succeed(false),
+            launch: (input) =>
+              Ref.update(localLaunches, (count) => count + 1).pipe(
+                Effect.as(makeStubLaunchResult(ThreadId.make("thread:local-never"), input)),
+              ),
+          }),
+        });
+      };
+
+      // Case 1: unconfirmed remote webhook keeps its replay/dedupe claim (not released).
+      const unconfirmedId = ScheduledTaskId.make("task:hook-unconfirmed-dedupe");
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const created = yield* service.upsert({
+          id: unconfirmedId,
+          title: "Unconfirmed hook",
+          prompt: "Run hook.",
+          enabled: true,
+          runsOn: "auto",
+          schedule: { type: "webhook", dedupe: { replayKey: "{{body.eventId}}" } },
+          projectId,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: worktreeFromOrigin,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const token = created.task.webhook?.path.split("/").at(-1);
+        assert.isString(token);
+
+        const doneUnconfirmed = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(
+              Stream.takeUntil((list) =>
+                list.tasks.some(
+                  (task) => task.id === unconfirmedId && task.lastRunStatus === "failed",
+                ),
+              ),
+            ),
+        ).pipe(Effect.forkChild);
+
+        const payload = JSON.stringify({ eventId: "evt-1" });
+        const payloadBytes = new TextEncoder().encode(payload);
+        const first = yield* service.triggerWebhook({
+          hookId: unconfirmedId,
+          token: token!,
+          method: "POST",
+          path: `/api/hooks/${unconfirmedId}`,
+          query: "",
+          headers: { "content-type": "application/json" },
+          body: payloadBytes,
+          bodyText: payload,
+        });
+        assert.equal(first._tag, "accepted");
+        if (first._tag === "accepted") {
+          assert.equal(first.outcome, "accepted");
+        }
+        yield* Fiber.join(doneUnconfirmed);
+        assert.equal(yield* Ref.get(localLaunches), 0);
+
+        const replayKeys = yield* sql<{ readonly delivery_id: string }>`
+          SELECT delivery_id FROM scheduled_task_webhook_replay_keys WHERE task_id = ${unconfirmedId}
+        `;
+        assert.deepEqual(
+          replayKeys.map((row) => row.delivery_id),
+          first._tag === "accepted" ? [first.deliveryId] : [],
+        );
+
+        const duplicate = yield* service.triggerWebhook({
+          hookId: unconfirmedId,
+          token: token!,
+          method: "POST",
+          path: `/api/hooks/${unconfirmedId}`,
+          query: "",
+          headers: { "content-type": "application/json" },
+          body: payloadBytes,
+          bodyText: payload,
+        });
+        assert.equal(duplicate._tag, "accepted");
+        if (duplicate._tag === "accepted") {
+          assert.equal(duplicate.outcome, "duplicate");
+        }
+      }).pipe(Effect.provide(makeLayer()));
+
+      // Case 2: pending webhook whose fireKey already recorded Studio does NOT start locally
+      // after the user switches the task to runsOn: "here" before replay.
+      const editedId = ScheduledTaskId.make("task:hook-edited-after-remote");
+      const deliveryId = "delivery-edited-1";
+      const editedFireKey = `${editedId}:webhook:${deliveryId}`;
+      const startedAt = "2026-10-01T00:00:00.000Z";
+      const hookTaskRow = {
+        id: editedId,
+        title: "Edited hook",
+        prompt: "Run hook.",
+        enabled: true,
+        schedule: { type: "webhook" as const, signature: null },
+        projectId,
+        threadId: null,
+        threadMode: "new_thread" as const,
+        sendMode: "queue" as const,
+        runsOn: "here" as const,
+        workspaceStrategy: { type: "root" as const },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        createdBy: "user" as const,
+        creationSource: "web" as const,
+        createdAt: startedAt,
+        updatedAt: startedAt,
+        nextRunAt: null,
+        lastRunAt: startedAt,
+        lastRunStatus: "running" as const,
+        lastRunError: null,
+        runCount: 0,
+      };
+      yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+        task_id: editedId,
+        title: hookTaskRow.title,
+        prompt: hookTaskRow.prompt,
+        enabled: 1,
+        schedule_json: JSON.stringify(hookTaskRow.schedule),
+        project_id: projectId,
+        thread_id: null,
+        thread_mode: "new_thread",
+        send_mode: "queue",
+        runs_on: "here",
+        workspace_strategy_json: JSON.stringify({ type: "root" }),
+        model_selection_json: JSON.stringify(hookTaskRow.modelSelection),
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_by: "user",
+        creation_source: "web",
+        created_at: startedAt,
+        updated_at: startedAt,
+        next_run_at: null,
+        last_run_at: startedAt,
+        last_run_status: "running",
+        last_run_error: null,
+        last_run_webhook_delivery_id: deliveryId,
+        run_count: 0,
+        webhook_token: "token-hook-edited",
+        webhook_secret: null,
+      })}`;
+      yield* sql`INSERT INTO scheduled_task_webhook_pending ${sql.insert({
+        delivery_id: deliveryId,
+        task_id: editedId,
+        coalesce_key: "",
+        due_at: 0,
+        state: "running",
+        task_json: JSON.stringify(hookTaskRow),
+        request_json: JSON.stringify({
+          method: "POST",
+          path: `/api/hooks/${editedId}`,
+          query: "",
+          headers: {},
+          bodyText: "{}",
+        }),
+        delivery_ids_json: JSON.stringify([deliveryId]),
+      })}`;
+      yield* sql`INSERT INTO ultra_scheduled_task_placements ${sql.insert({
+        fire_key: editedFireKey,
+        task_id: editedId,
+        started_at: startedAt,
+        placement_json: JSON.stringify({
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          launch: {
+            projectId: "project:studio",
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: "origin/main",
+              startFromOrigin: true,
+              repositories: [],
+            },
+          },
+        }),
+        environment_id: STUDIO_ENV_ID,
+        label: "Studio",
+        thread_id: null,
+        created_at: startedAt,
+      })}`;
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const expectedError =
+          '"Studio" may have already started this run before the schedule changed. Resolve it there before running again.';
+        const done = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(
+              Stream.takeUntil((list) =>
+                list.tasks.some(
+                  (task) =>
+                    task.id === editedId &&
+                    task.lastRunStatus === "failed" &&
+                    task.lastRunError === expectedError,
+                ),
+              ),
+            ),
+        ).pipe(Effect.forkChild);
+        const tick = yield* Ref.get(pendingWebhookTick);
+        assert.isNotNull(tick);
+        yield* tick!;
+        yield* Fiber.join(done);
+
+        assert.equal(yield* Ref.get(localLaunches), 0);
+        const failed = yield* service.find(editedId);
+        assert.equal(failed?.lastRunStatus, "failed");
+        assert.equal(failed?.lastRunError, expectedError);
+        assert.deepEqual(failed?.lastRunElsewhere, {
+          environmentId: STUDIO_ENV_ID,
+          label: "Studio",
+          threadId: null,
+        });
+      }).pipe(Effect.provide(makeLayer()));
+
+      // Case 3: a local ("here") webhook persists "here" so editing Here -> Auto before replay
+      // never duplicates the delivery onto Studio.
+      const hereToAutoId = ScheduledTaskId.make("task:hook-here-to-auto");
+      const remoteAttempts = yield* Ref.make(0);
+      const makeTrackingLayer = () => {
+        const remotePlacementLayer = makeTestPlacementLayer({
+          choose: () =>
+            Effect.succeed({
+              environmentId: STUDIO_ENV_ID,
+              label: "Studio",
+              projectId: ProjectId.make("project:studio"),
+              baseRef: "origin/main",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            }),
+          callLaunch: () =>
+            Ref.update(remoteAttempts, (n) => n + 1).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Connection dropped after sending.",
+                  }),
+                ),
+              ),
+            ),
+        });
+        return makeScheduledTaskServiceLayer({
+          sql,
+          remotePlacementLayer,
+          scheduler: {
+            register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+              name === "webhook-coalescing"
+                ? Effect.context<R>().pipe(
+                    Effect.flatMap((context) =>
+                      Ref.set(
+                        pendingWebhookTick,
+                        work.pipe(Effect.orDie, Effect.provideContext(context)),
+                      ),
+                    ),
+                  )
+                : Effect.void,
+          },
+          decorateLaunch: (real) => ({
+            ...real,
+            isNonGitProject: () => Effect.succeed(false),
+            launch: (input) =>
+              Ref.update(localLaunches, (count) => count + 1).pipe(
+                Effect.as(makeStubLaunchResult(ThreadId.make("thread:local-here-to-auto"), input)),
+              ),
+          }),
+        });
+      };
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const created = yield* service.upsert({
+          id: hereToAutoId,
+          title: "Here then auto",
+          prompt: "Run locally first.",
+          enabled: true,
+          runsOn: "here",
+          schedule: { type: "webhook" },
+          projectId,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: worktreeFromOrigin,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const token = created.task.webhook?.path.split("/").at(-1);
+        assert.isString(token);
+
+        const doneLocal = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(
+              Stream.takeUntil((list) =>
+                list.tasks.some(
+                  (task) => task.id === hereToAutoId && task.lastRunStatus === "succeeded",
+                ),
+              ),
+            ),
+        ).pipe(Effect.forkChild);
+
+        const first = yield* service.triggerWebhook({
+          hookId: hereToAutoId,
+          token: token!,
+          method: "POST",
+          path: `/api/hooks/${hereToAutoId}`,
+          query: "",
+          headers: { "content-type": "application/json" },
+          body: new TextEncoder().encode("{}"),
+          bodyText: "{}",
+        });
+        assert.equal(first._tag, "accepted");
+        yield* Fiber.join(doneLocal);
+        assert.equal(yield* Ref.get(remoteAttempts), 0);
+
+        const deliveryId = first._tag === "accepted" ? first.deliveryId : "";
+        const recorded = yield* sql<{ readonly placement_json: string }>`
+          SELECT placement_json FROM ultra_scheduled_task_placements
+          WHERE fire_key = ${`${hereToAutoId}:webhook:${deliveryId}`}
+        `;
+        assert.deepEqual(
+          recorded.map((row) => row.placement_json),
+          ['"here"'],
+        );
+
+        // Edit the task to runsOn: "auto" and replay the same delivery via pending recovery.
+        const updated = (yield* service.upsert({
+          id: hereToAutoId,
+          title: "Here then auto",
+          prompt: "Run locally first.",
+          enabled: true,
+          runsOn: "auto",
+          schedule: { type: "webhook" },
+          projectId,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: worktreeFromOrigin,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        })).task;
+        // Seed a skipped remote pending row (due_at: -2) and an unconfirmed pending row
+        // (due_at: -1) ahead of the replay (due_at: 0) so recovery drains all three in order
+        // before doneReplay completes, keeping replay keys for both remote deliveries.
+        const skippedRemoteDelivery = "delivery-skipped-remote-recovery";
+        yield* sql`INSERT INTO scheduled_task_webhook_deliveries ${sql.insert({
+          delivery_id: skippedRemoteDelivery,
+          task_id: hereToAutoId,
+          received_at: startedAt,
+          method: "POST",
+          query: "",
+          headers_json: "{}",
+          body: "{}",
+          body_bytes: 2,
+          body_truncated: 0,
+          outcome: "accepted",
+          signature_verified: 0,
+          missing_fields_json: "[]",
+          rendered_prompt: "Run remotely before task change.",
+          error: null,
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_replay_keys ${sql.insert({
+          task_id: hereToAutoId,
+          replay_key: "evt-skipped-remote-recovery",
+          delivery_id: skippedRemoteDelivery,
+          expires_at: 9_999_999_999_999,
+        })}`;
+        yield* sql`INSERT INTO ultra_scheduled_task_placements ${sql.insert({
+          fire_key: `${hereToAutoId}:webhook:${skippedRemoteDelivery}`,
+          task_id: hereToAutoId,
+          started_at: startedAt,
+          placement_json: JSON.stringify({
+            environmentId: STUDIO_ENV_ID,
+            label: "Studio",
+            launch: {},
+          }),
+          environment_id: STUDIO_ENV_ID,
+          label: "Studio",
+          thread_id: null,
+          created_at: startedAt,
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_pending ${sql.insert({
+          delivery_id: skippedRemoteDelivery,
+          task_id: hereToAutoId,
+          coalesce_key: "",
+          due_at: -2,
+          state: "running",
+          task_json: JSON.stringify({ ...updated, createdAt: "2020-01-01T00:00:00.000Z" }),
+          request_json: JSON.stringify({
+            method: "POST",
+            path: `/api/hooks/${hereToAutoId}`,
+            query: "",
+            headers: {},
+            bodyText: "{}",
+          }),
+          delivery_ids_json: JSON.stringify([skippedRemoteDelivery]),
+        })}`;
+        const unconfirmedPendingDelivery = "delivery-unconfirmed-recovery";
+        yield* sql`INSERT INTO scheduled_task_webhook_deliveries ${sql.insert({
+          delivery_id: unconfirmedPendingDelivery,
+          task_id: hereToAutoId,
+          received_at: startedAt,
+          method: "POST",
+          query: "",
+          headers_json: "{}",
+          body: "{}",
+          body_bytes: 2,
+          body_truncated: 0,
+          outcome: "accepted",
+          signature_verified: 0,
+          missing_fields_json: "[]",
+          rendered_prompt: "Run locally first.",
+          error: null,
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_replay_keys ${sql.insert({
+          task_id: hereToAutoId,
+          replay_key: "evt-unconfirmed-recovery",
+          delivery_id: unconfirmedPendingDelivery,
+          expires_at: 9_999_999_999_999,
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_pending ${sql.insert({
+          delivery_id: unconfirmedPendingDelivery,
+          task_id: hereToAutoId,
+          coalesce_key: "",
+          due_at: -1,
+          state: "unconfirmed",
+          task_json: JSON.stringify(updated),
+          request_json: JSON.stringify({
+            method: "POST",
+            path: `/api/hooks/${hereToAutoId}`,
+            query: "",
+            headers: {},
+            bodyText: "{}",
+          }),
+          delivery_ids_json: JSON.stringify([unconfirmedPendingDelivery]),
+        })}`;
+        yield* sql`INSERT INTO scheduled_task_webhook_pending ${sql.insert({
+          delivery_id: deliveryId,
+          task_id: hereToAutoId,
+          coalesce_key: "",
+          due_at: 0,
+          state: "running",
+          task_json: JSON.stringify(updated),
+          request_json: JSON.stringify({
+            method: "POST",
+            path: `/api/hooks/${hereToAutoId}`,
+            query: "",
+            headers: {},
+            bodyText: "{}",
+          }),
+          delivery_ids_json: JSON.stringify([deliveryId]),
+        })}`;
+
+        const doneReplay = yield* Stream.runCollect(
+          service
+            .subscribeList()
+            .pipe(
+              Stream.takeUntil((list) =>
+                list.tasks.some((task) => task.id === hereToAutoId && task.runCount === 2),
+              ),
+            ),
+        ).pipe(Effect.forkChild);
+        const tick = yield* Ref.get(pendingWebhookTick);
+        assert.isNotNull(tick);
+        yield* tick!;
+        yield* Fiber.join(doneReplay);
+        assert.equal(yield* Ref.get(remoteAttempts), 0);
+
+        const pendingAfter = yield* sql<{ readonly delivery_id: string }>`
+          SELECT delivery_id FROM scheduled_task_webhook_pending
+          WHERE delivery_id IN (${skippedRemoteDelivery}, ${unconfirmedPendingDelivery})
+        `;
+        assert.deepEqual(pendingAfter, []);
+        const deliveriesAfter = yield* sql<{
+          readonly delivery_id: string;
+          readonly outcome: string;
+          readonly error: string | null;
+        }>`
+          SELECT delivery_id, outcome, error FROM scheduled_task_webhook_deliveries
+          WHERE delivery_id IN (${skippedRemoteDelivery}, ${unconfirmedPendingDelivery})
+          ORDER BY delivery_id
+        `;
+        assert.deepEqual(deliveriesAfter, [
+          {
+            delivery_id: skippedRemoteDelivery,
+            outcome: "dispatch_failed",
+            error: "The task was replaced before this delivery ran.",
+          },
+          {
+            delivery_id: unconfirmedPendingDelivery,
+            outcome: "dispatch_failed",
+            error: "A linked machine may have started the run without confirming it.",
+          },
+        ]);
+        const keptReplays = yield* sql<{ readonly delivery_id: string }>`
+          SELECT delivery_id FROM scheduled_task_webhook_replay_keys
+          WHERE task_id = ${hereToAutoId}
+            AND delivery_id IN (${skippedRemoteDelivery}, ${unconfirmedPendingDelivery})
+          ORDER BY delivery_id
+        `;
+        assert.deepEqual(
+          keptReplays.map((row) => row.delivery_id),
+          [skippedRemoteDelivery, unconfirmedPendingDelivery],
+        );
+      }).pipe(Effect.provide(makeTrackingLayer()));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

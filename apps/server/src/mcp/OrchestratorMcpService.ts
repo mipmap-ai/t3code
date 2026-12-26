@@ -81,6 +81,7 @@ import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCi
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { areUsedUp, billingOf } from "@t3tools/shared/providerBilling";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -150,12 +151,14 @@ import {
 } from "../scheduledTasks/UltraBots.ts";
 import { botChatMcpSendRejection } from "../bots/BotConversation.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { isRunsOnRefusalMessage } from "../scheduledTasks/UltraScheduledTaskPlacement.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   clientModeCeiling,
   type McpInvocationScope,
   type McpThreadInvocationScope,
   requireThreadScope,
+  stableRequestCallerIdentity,
   threadLinkFor,
 } from "./McpInvocationContext.ts";
 import * as SpawnGroup from "./spawnGroup.ts";
@@ -183,7 +186,7 @@ import {
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
-import { AUTO_ENVIRONMENT } from "../peer/AutoPlacement.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
@@ -334,7 +337,8 @@ function mapScheduledTaskError(
     msg.includes("Bot is paused.") ||
     msg.includes("Cannot change a trigger's Bot.") ||
     msg.includes("Task does not belong to that Bot.") ||
-    msg.toLowerCase().includes("already exists")
+    msg.toLowerCase().includes("already exists") ||
+    isRunsOnRefusalMessage(msg)
   ) {
     return failure("invalid_request", `${prefix}: ${msg}`);
   }
@@ -417,6 +421,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
     // A fresh-session or new-thread task always queues; the stored mode returns with `continue`.
     sendMode: scheduledTaskEffectiveSendMode(task),
+    ...(task.runsOn === undefined ? {} : { runsOn: task.runsOn }),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus:
@@ -424,6 +429,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
         ? "running"
         : task.lastRunStatus,
     ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
+    ...(task.lastRunElsewhere === undefined ? {} : { lastRunElsewhere: task.lastRunElsewhere }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -1718,6 +1724,7 @@ const make = Effect.gen(function* () {
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const refuseBanned = yield* bannedModelRefusal;
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2911,7 +2918,9 @@ const make = Effect.gen(function* () {
       const project = yield* requireProject(projectId);
       const bindToCurrentThread =
         input.bindToCurrentThread ??
-        (parent !== undefined && parent.thread.projectId === projectId);
+        (input.runsOn === "auto"
+          ? false
+          : parent !== undefined && parent.thread.projectId === projectId);
       if (bindToCurrentThread && (parent === undefined || parent.thread.projectId !== projectId)) {
         return yield* failure(
           "invalid_request",
@@ -2965,6 +2974,7 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+        ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }),
         createdBy: "agent",
         creationSource: "mcp",
         ...(commandId === undefined ? {} : { commandId }),
@@ -3053,7 +3063,11 @@ const make = Effect.gen(function* () {
           limits,
         );
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
-        if (input.enabled === true) yield* refuseBanned((ownerBot ?? existing).modelSelection);
+        if (input.enabled === true) {
+          yield* refuseBanned((ownerBot ?? existing).modelSelection);
+          if (ownerBot?.fallbackModelSelection)
+            yield* refuseBanned(ownerBot.fallbackModelSelection);
+        }
         const bot = yield* botAuthority(scope, existing, parent);
         const grant = scheduledTaskCallerGrant(limits, bot);
         if (existing.botId !== undefined) {
@@ -3120,6 +3134,7 @@ const make = Effect.gen(function* () {
           workspaceStrategy,
           // Omitted keeps the stored mode, which may be one only Settings offers.
           ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+          ...(input.runsOn === undefined ? {} : { runsOn: input.runsOn }),
           modelSelection: existing.modelSelection,
           runtimeMode: existing.runtimeMode,
           interactionMode: existing.interactionMode,
@@ -3464,6 +3479,10 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const sources = Option.isSome(usageLimitSources)
+        ? yield* usageLimitSources.value.current
+        : [];
+      const now = yield* Clock.currentTimeMillis;
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3499,11 +3518,19 @@ const make = Effect.gen(function* () {
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
               isFavorite(model),
           });
+          const [billing, ...otherBilling] = new Set(
+            listed.map((model) => billingOf(provider, sources, model.slug)),
+          );
+          const usedUp = areUsedUp(
+            listed.map((model) => ({ provider, sources, model: model.slug })),
+            now,
+          );
           return {
             providerInstanceId: provider.instanceId,
             driverKind: provider.driver,
             displayName: provider.displayName ?? null,
-            models: listed.map((model) => {
+            ...(billing && otherBilling.length === 0 ? { billing } : {}),
+            models: listed.map((model, index) => {
               const options = model.capabilities?.optionDescriptors ?? [];
               return {
                 id: model.slug,
@@ -3512,6 +3539,7 @@ const make = Effect.gen(function* () {
                   : { label: model.name }),
                 ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
                 ...(isFavorite(model) ? { favorite: true as const } : {}),
+                ...(usedUp[index] ? { usedUp: true as const } : {}),
               };
             }),
             ...(omitted === 0 ? {} : { omittedModels: omitted }),
@@ -3538,7 +3566,7 @@ const make = Effect.gen(function* () {
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, asked) {
       let input = asked;
-      if (asked.target?.environmentId === AUTO_ENVIRONMENT) {
+      if (asked.target?.environmentId === PeerForwarding.AUTO_ENVIRONMENT) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
         const { environmentId: _auto, ...target } = asked.target;
         const here = Effect.gen(function* () {
@@ -3549,11 +3577,7 @@ const make = Effect.gen(function* () {
             cwd: yield* parentWorkspaceCwd(parent),
           });
           return {
-            providerInstanceId: resolved.modelSelection.instanceId,
-            model: resolved.modelSelection.model,
-            ...(target.model === undefined || target.model === resolved.modelSelection.model
-              ? {}
-              : { options: resolved.modelSelection.options }),
+            modelSelection: resolved.modelSelection,
             runtimeMode: yield* resolveRuntimeMode(
               parent.thread.runtimeMode,
               asked.runtimeMode,
@@ -4260,26 +4284,52 @@ const make = Effect.gen(function* () {
         input.statuses === undefined || input.statuses.length === 0
           ? null
           : new Set(input.statuses);
-      const threadId =
-        input.clientRequestId === undefined
-          ? undefined
-          : ThreadId.make(
-              yield* launchCommandId(scope.requestNamespace, input.clientRequestId).pipe(
-                Effect.provideService(Digest.Digest, digest),
-              ),
-            );
-      const projectThreads = yield* threadManagement
-        .listProjectThreads({
-          threadId,
-          projectId: projectId ?? undefined,
-          includeSubagents: input.includeSubagents !== false,
-          ...(input.includeHidden === true ? { includeHidden: true } : {}),
-          // The index can rule out inactive threads. Shells still determine the exact status.
-          liveCandidatesOnly:
-            statuses !== null &&
-            [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status)),
-        })
-        .pipe(Effect.mapError(listFailure));
+      const listFor = (threadId: ThreadId | undefined) =>
+        threadManagement
+          .listProjectThreads({
+            threadId,
+            projectId: projectId ?? undefined,
+            includeSubagents: input.includeSubagents !== false,
+            ...(input.includeHidden === true ? { includeHidden: true } : {}),
+            // The index can rule out inactive threads. Shells still determine the exact status.
+            liveCandidatesOnly:
+              statuses !== null &&
+              [...statuses].every((status) => LIVE_LISTED_THREAD_STATUSES.has(status)),
+          })
+          .pipe(Effect.mapError(listFailure));
+      let projectThreads: ReadonlyArray<
+        Effect.Success<ReturnType<typeof threadManagement.listProjectThreads>>[number]
+      >;
+      if (input.clientRequestId === undefined) {
+        projectThreads = yield* listFor(undefined);
+      } else {
+        const sessionThreadId = ThreadId.make(
+          yield* launchCommandId(scope.requestNamespace, input.clientRequestId).pipe(
+            Effect.provideService(Digest.Digest, digest),
+          ),
+        );
+        const stableIdentity = stableRequestCallerIdentity(scope);
+        if (stableIdentity === scope.requestNamespace) {
+          projectThreads = yield* listFor(sessionThreadId);
+        } else {
+          // Auto launches use the stable caller identity; keep ordinary launches per-session.
+          const autoThreadId = ThreadId.make(
+            yield* launchCommandId(stableIdentity, input.clientRequestId).pipe(
+              Effect.provideService(Digest.Digest, digest),
+            ),
+          );
+          const [sessionThreads, autoThreads] = yield* Effect.all([
+            listFor(sessionThreadId),
+            listFor(autoThreadId),
+          ]);
+          projectThreads =
+            autoThreads.length === 0
+              ? sessionThreads
+              : sessionThreads.length === 0
+                ? autoThreads
+                : [...sessionThreads, ...autoThreads];
+        }
+      }
       const nowMs = yield* Clock.currentTimeMillis;
       const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
       const candidates = projectThreads

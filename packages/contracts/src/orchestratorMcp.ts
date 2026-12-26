@@ -25,6 +25,7 @@ import {
 import {
   ScheduledTask,
   ScheduledTaskRunStatus,
+  ScheduledTaskRunsOn,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
 } from "./scheduledTask.ts";
@@ -261,6 +262,9 @@ export const orchestratorMcpThreadReadOnly = (
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
+// Set on a timed-out wait that recorded a wake for a run which is not the caller's own task.
+export const ORCHESTRATOR_MCP_THREAD_WAIT_NEXT =
+  "This thread is woken once when the run ends or needs an answer. Do not wait on it again or poll it. Continue other work, and end your turn when none is left.";
 // A string, not a literal: linked environments on other versions send their own wording.
 const OrchestratorMcpRunningTaskNext = Schema.String;
 
@@ -398,6 +402,12 @@ export const OrchestratorMcpEnvironmentTarget = Schema.optional(
       "Linked environment to act in. Omit for this one. Ids are then that environment's.",
   }),
 );
+
+/**
+ * `OrchestratorMcpEnvironmentTarget`, for a tool that also takes `auto`. The tool's own description
+ * has to explain it: one on a branded id does not reach the model.
+ */
+export const OrchestratorMcpLaunchEnvironmentTarget = Schema.optional(EnvironmentId);
 
 // Codex hides `minimum` and `maximum` from the model, so a value above the maximum clamps on
 // decode instead of failing the call; pagination returns the rest. Values below 1 still fail:
@@ -765,10 +775,16 @@ export const OrchestratorMcpModelOption = Schema.Struct({
 });
 export type OrchestratorMcpModelOption = typeof OrchestratorMcpModelOption.Type;
 
+/** Whether runs come out of a plan or are charged for one by one. */
+export const ProviderBilling = Schema.Literals(["subscription", "pay-per-use"]);
+export type ProviderBilling = typeof ProviderBilling.Type;
+
 export const OrchestratorMcpProviderCapability = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   driverKind: ProviderDriverKind,
   displayName: Schema.NullOr(Schema.String),
+  /** How runs on the listed models are paid for. Omitted when that is unknown or differs by model. */
+  billing: Schema.optional(ProviderBilling),
   models: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -777,6 +793,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
+      /** Set only while the subscription has nothing left for this model. */
+      usedUp: Schema.optional(Schema.Literal(true)),
     }),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */
@@ -960,6 +978,11 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
       description: "Use `auto` when the bound thread's agent waits in one long turn.",
     }),
   ),
+  runsOn: Schema.optional(
+    ScheduledTaskRunsOn.annotate({
+      description: "`auto` picks the machine with the most room; needs new worktree threads.",
+    }),
+  ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
@@ -985,10 +1008,12 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   boundThreadId: Schema.NullOr(ThreadId),
   freshSession: Schema.Boolean,
   sendMode: ScheduledTask.fields.sendMode,
+  runsOn: ScheduledTask.fields.runsOn,
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
   lastRunQueued: ScheduledTask.fields.lastRunQueued,
+  lastRunElsewhere: ScheduledTask.fields.lastRunElsewhere,
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
       "Webhook bearer URL, returned only on task creation to callers allowed to run it. Lists and updates omit it; the user can copy it from Settings. Creation may omit it without T3 Connect remote access or run permission.",
@@ -1031,6 +1056,7 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   bindToCurrentThread: Schema.optional(Schema.Boolean),
   freshSession: Schema.optional(Schema.Boolean),
   sendMode: OrchestratorMcpScheduleTaskInput.fields.sendMode,
+  runsOn: OrchestratorMcpScheduleTaskInput.fields.runsOn,
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;

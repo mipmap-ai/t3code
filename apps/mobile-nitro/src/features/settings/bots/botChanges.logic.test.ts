@@ -90,6 +90,8 @@ const context: NewBotHostContext = {
   runtimeMode: (mode) => mode,
 };
 
+const fallback = { instanceId: ProviderInstanceId.make("claude"), model: "fallback" };
+
 const newDraft = (): NewBotDraft => ({
   ...emptyNewBotDraft("draft-1", "scout"),
   name: "Scout",
@@ -99,6 +101,7 @@ const newDraft = (): NewBotDraft => ({
     environmentId,
     projectId: ProjectId.make(`project-${"abc"[index]}`),
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: `model-${index}` },
+    ...(index === 1 ? { fallbackModelSelection: fallback } : {}),
     runtimeMode: index === 1 ? "full-access" : "approval-required",
     cloudMode: "local",
   })),
@@ -223,6 +226,7 @@ describe("Nitro reviewed Bot changes", () => {
               projectId: host.bot.projectId,
               runtimeMode: host.bot.runtimeMode,
               model: host.bot.modelSelection.model,
+              fallback: host.bot.fallbackModelSelection?.model,
               matches: host.triggers.map((entry) => entry.match),
             }
           : null,
@@ -240,6 +244,7 @@ describe("Nitro reviewed Bot changes", () => {
         projectId: "project-b",
         runtimeMode: "full-access",
         model: "model-1",
+        fallback: "fallback",
         matches: ["hourly"],
       },
       {
@@ -511,6 +516,7 @@ describe("Nitro New Bot corrections", () => {
     expect(restored!.hosts.find((host) => host.environmentId === envB)).toMatchObject({
       projectId: "project-b",
       runtimeMode: "full-access",
+      fallbackModelSelection: fallback,
     });
     expectCorrection(restored!, change.progress);
   });

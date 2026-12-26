@@ -494,16 +494,18 @@ const migrationEntries = [
     () => import("./Migrations/174_ProviderThreadNativeIdIndex.ts"),
   ],
   [175, "UltraTaskRevisionSendMode", () => import("./Migrations/175_UltraTaskRevisionSendMode.ts")],
-  [176, "ProviderTurnUsageIndex", () => import("./Migrations/176_ProviderTurnUsageIndex.ts")],
+  [176, "UltraScheduledTaskRunsOn", () => import("./Migrations/176_UltraScheduledTaskRunsOn.ts")],
+  [177, "UltraBotRunModelChoice", () => import("./Migrations/177_UltraBotRunModelChoice.ts")],
+  [178, "ProviderTurnUsageIndex", () => import("./Migrations/178_ProviderTurnUsageIndex.ts")],
   [
-    177,
+    179,
     "PendingMergeBackTransferIndex",
-    () => import("./Migrations/177_PendingMergeBackTransferIndex.ts"),
+    () => import("./Migrations/179_PendingMergeBackTransferIndex.ts"),
   ],
-  [178, "RemoteDelegatedTaskIndex", () => import("./Migrations/178_RemoteDelegatedTaskIndex.ts")],
-  [179, "TurnPlanningIndexes", () => import("./Migrations/179_TurnPlanningIndexes.ts")],
-  [180, "LiveWindowReadIndexes", () => import("./Migrations/180_LiveWindowReadIndexes.ts")],
-  [181, "TaskFolderBaseBranch", () => import("./Migrations/181_TaskFolderBaseBranch.ts")],
+  [180, "RemoteDelegatedTaskIndex", () => import("./Migrations/180_RemoteDelegatedTaskIndex.ts")],
+  [181, "TurnPlanningIndexes", () => import("./Migrations/181_TurnPlanningIndexes.ts")],
+  [182, "LiveWindowReadIndexes", () => import("./Migrations/182_LiveWindowReadIndexes.ts")],
+  [183, "TaskFolderBaseBranch", () => import("./Migrations/183_TaskFolderBaseBranch.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -511,7 +513,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 149, 159, 163,
-  171, 173, 176, 179,
+  171, 173, 178, 181,
 ]);
 
 // The newest migration that can outlast the fixed 30-minute deadline of older service launchers on

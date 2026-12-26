@@ -36,6 +36,8 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import * as ThreadWaitWakeStore from "../mcp/threadWaitWakes/ThreadWaitWakeStore.ts";
+import * as ThreadWaitWakes from "../mcp/threadWaitWakes/ThreadWaitWakes.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as ModelRoutingService from "../modelRouting/service.ts";
 import {
@@ -50,6 +52,7 @@ import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
+import * as AutoPlacement from "../peer/AutoPlacement.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -304,7 +307,8 @@ const layerPeerForwarding = PeerForwarding.layer.pipe(Layer.provideMerge(layerPe
 
 const layerPeersAndHandoff = Layer.mergeAll(
   PeerLinkRequests.layer,
-  RemoteDelegation.layer,
+  RemoteDelegation.layer.pipe(Layer.provideMerge(AutoPlacement.layer)),
+  ThreadWaitWakes.layer.pipe(Layer.provide(ThreadWaitWakeStore.layer)),
   ThreadHandoff.layer,
   HandoffImport.layer,
   ThreadIssueService.layer,

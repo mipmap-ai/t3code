@@ -6,6 +6,7 @@ import {
   ModelSelection,
   ModelRoutingResolvedRouteAdmissionInput,
   PROJECT_TRACKED_FOLDERS_MAX,
+  EnvironmentId,
   TrimmedNonEmptyString,
   ThreadId,
   RunId,
@@ -21,6 +22,7 @@ import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  OrchestratorMcpLaunchEnvironmentTarget,
   OrchestratorMcpModelSelection,
   SourceControlCloneRepositoryInput,
   SourceControlCloneRepositoryResult,
@@ -164,9 +166,9 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
+    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. `environmentId:'auto'` puts a `scratch` thread or new worktree from origin on the linked or own machine with the most room. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
   parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
+    environmentId: OrchestratorMcpLaunchEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
@@ -222,6 +224,10 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   success: Schema.Struct({
     threadId: ThreadId,
     link: Schema.optional(Schema.String),
+    /** Where `auto` put it. */
+    environment: Schema.optional(
+      Schema.Struct({ environmentId: EnvironmentId, label: Schema.String }),
+    ),
     projectId: ProjectId,
     modelSelection: ModelSelection,
     runId: Schema.NullOr(RunId),
