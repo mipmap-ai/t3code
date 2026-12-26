@@ -22,7 +22,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { makeBotModelChooser } from "../bots/BotModelSelection.ts";
-import { keepWorkingReviewSequence } from "../orchestration-v2/EventSink.ts";
+import { disarmsKeepWorking, keepWorkingReviewSequence } from "../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
@@ -195,7 +195,12 @@ const make = Effect.gen(function* () {
       row.run_id = runId;
     }
     const snooze = shell.snoozedUntil ? DateTime.toEpochMillis(shell.snoozedUntil) : 0;
+    // The shell reports completion before dispatch can start a new turn.
+    // A failed capture may settle without publishing another run update.
+    const capturing =
+      shell.status === "completed" && (yield* orchestrator.hasUnsettledCheckpointCapture(id));
     const background =
+      capturing ||
       (shell.pendingBackgroundTasks?.length ?? 0) > 0 ||
       (shell.runningSubagentCount ?? 0) > 0 ||
       shell.pullRequests?.some((link) => !!link.watch) === true;
@@ -272,7 +277,8 @@ const make = Effect.gen(function* () {
       if (elapsed >= backgroundLimit) {
         yield* save(row, "blocked", "Background work has not reported completion.");
       } else {
-        const interval = elapsed < 30 * minute ? minute : 5 * minute;
+        const interval =
+          capturing && elapsed < minute ? 5000 : elapsed < 30 * minute ? minute : 5 * minute;
         yield* save(
           row,
           "waiting",
@@ -610,27 +616,10 @@ const make = Effect.gen(function* () {
 
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
-      if (
-        event.type === "thread.metadata-updated" &&
-        event.payload.handoff &&
-        event.payload.handoff.state !== "failed"
-      ) {
-        // The handoff transaction has already removed the timer.
+      if (disarmsKeepWorking(event)) {
+        // The event transaction removed the timer. A later enable owns a new generation.
         running.get(event.threadId)?.();
         return Effect.void;
-      }
-      if (
-        event.type === "thread.archived" ||
-        event.type === "thread.deleted" ||
-        event.type === "thread.settled" ||
-        (event.type === "turn-item.updated" &&
-          event.payload.type === "run_interrupt_request" &&
-          event.payload.status !== "cancelled")
-      ) {
-        running.get(event.threadId)?.();
-        return sql`DELETE FROM ultra_keep_working WHERE thread_id=${event.threadId}`.pipe(
-          Effect.ignore,
-        );
       }
       if (
         event.type !== "run.updated" &&

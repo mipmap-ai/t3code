@@ -88,6 +88,17 @@ export const keepWorkingReviewSequence = (sql: SqlClient.SqlClient, threadId: Th
     WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ${threadId}
   `.pipe(Effect.map((rows) => rows[0]!.sequence));
 
+export const disarmsKeepWorking = (event: OrchestrationV2DomainEvent) =>
+  event.type === "thread.archived" ||
+  event.type === "thread.deleted" ||
+  event.type === "thread.settled" ||
+  event.type === "checkpoint.rollback-requested" ||
+  (event.type === "thread.metadata-updated" &&
+    (event.payload.handoff?.state === "pending" || event.payload.handoff?.state === "departing")) ||
+  (event.type === "turn-item.updated" &&
+    event.payload.type === "run_interrupt_request" &&
+    event.payload.status !== "cancelled");
+
 interface ProviderBatchPublication {
   readonly publish: Array<Effect.Effect<void>>;
   readonly projection: ProjectionStore.ProviderBatchProjection;
@@ -637,6 +648,34 @@ const layerBase: Layer.Layer<
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
         yield* projectionStore.applyStoredEvents(storedEvents);
+        // The scheduler may be offline or still reviewing an earlier generation.
+        // Persist consent changes before publishing, even if the thread is reopened immediately.
+        for (const { event } of storedEvents) {
+          if (disarmsKeepWorking(event)) {
+            yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${event.threadId}`;
+          } else if (
+            event.type === "thread.snoozed" ||
+            event.type === "thread.unsnoozed" ||
+            // Group changes and limit recovery can snooze, pinning can wake early.
+            ((event.type === "thread.tags-updated" ||
+              event.type === "thread.pinned" ||
+              event.type === "thread.metadata-updated") &&
+              (Equal.equals(event.payload.snoozedAt, event.occurredAt) ||
+                Equal.equals(event.payload.lastSnoozeWakeAt, event.occurredAt)))
+          ) {
+            const until = event.payload.snoozedUntil;
+            if (until) {
+              yield* sql`UPDATE ultra_keep_working
+                SET generation=lower(hex(randomblob(16))), due_ms=${DateTime.toEpochMillis(until)}
+                WHERE thread_id=${event.threadId}`;
+            } else {
+              // The first continuation after expiry can itself emit unsnooze.
+              // Preserve its generation so it can still record the retry budget.
+              yield* sql`UPDATE ultra_keep_working SET due_ms=${DateTime.toEpochMillis(event.occurredAt)}
+                WHERE thread_id=${event.threadId}`;
+            }
+          }
+        }
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
         return yield* runOutcomes.prepare(storedEvents);
       });
@@ -1188,15 +1227,16 @@ const layerBase: Layer.Layer<
             if (!enabled) return yield* reject("Keep working was disabled or restarted.");
           }
 
-          // A new decision or settings change can invalidate the review even if
-          // its timestamp matches the last read or a move has already failed.
+          // A delegated follow-up can start or reserve a wake after the last
+          // shell read. Check it alongside decisions and settings by sequence
+          // because concurrent events can share a timestamp.
           if (input.keepWorkingReviewSequence !== undefined) {
             const [changed] = yield* sql`
               SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
               WHERE application_event_version = 2 AND aggregate_kind = 'thread'
                 AND stream_id = ${input.threadId} AND sequence > ${input.keepWorkingReviewSequence}
                 AND event_type IN (
-                  'runtime-request.updated', 'thread.metadata-updated',
+                  'runtime-request.updated', 'subagent.updated', 'thread.metadata-updated',
                   'thread.runtime-mode-updated', 'thread.interaction-mode-updated',
                   'thread.model-selection-updated', 'thread.provider-switched',
                   'thread.tool-overrides-updated'
@@ -1213,9 +1253,7 @@ const layerBase: Layer.Layer<
                   WHERE thread_id=${input.threadId} AND generation=${generation}
                 `;
               }
-              return yield* reject(
-                "A request or thread setting changed during Keep working review.",
-              );
+              return yield* reject("The thread changed during Keep working review.");
             }
           }
 
@@ -1258,19 +1296,6 @@ const layerBase: Layer.Layer<
             );
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
-          // Disarm in the move's transaction, even if it fails before the scheduler
-          // next sees the thread. An unanswered move proposal leaves the timer alone.
-          if (
-            input.commandType === "thread.handoff.update" &&
-            storedEvents.some(
-              ({ event }) =>
-                event.type === "thread.metadata-updated" &&
-                (event.payload.handoff?.state === "pending" ||
-                  event.payload.handoff?.state === "departing"),
-            )
-          ) {
-            yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${input.threadId}`;
-          }
           const cancelledEffectIds = yield* cancelUnsettledEffects(
             input.threadId,
             input.cancelUnsettledEffects,

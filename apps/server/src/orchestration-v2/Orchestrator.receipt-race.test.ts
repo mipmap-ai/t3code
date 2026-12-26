@@ -189,6 +189,7 @@ it.effect.each([
   "accept",
   "disable",
   "reenable",
+  "subagent.updated",
   "thread.metadata-updated",
   "thread.runtime-mode-updated",
   "thread.model-selection-updated",
@@ -201,7 +202,8 @@ it.effect.each([
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const threadId = ThreadId.make("thread:late-decision");
     const now = yield* DateTime.now;
-    const run = makeRun(threadId, RunId.make("run:finished"), now);
+    const rootNodeId = NodeId.make("node:finished");
+    const run = makeRun(threadId, RunId.make("run:finished"), now, { rootNodeId });
     yield* sink.write({
       events: [
         threadCreatedEvent("thread", makeThread(threadId, now)),
@@ -274,6 +276,44 @@ it.effect.each([
                 resolvedAt: now,
                 responseCapability: { type: "message" },
                 decision,
+              },
+            },
+          ],
+        });
+        return;
+      }
+      // A user can start a follow-up in a finished child after the parent was reviewed.
+      if (decision === "subagent.updated") {
+        const nodeId = NodeId.make("node:follow-up");
+        yield* sink.write({
+          events: [
+            {
+              ...event,
+              type: decision,
+              runId: run.id,
+              nodeId,
+              payload: {
+                id: nodeId,
+                threadId,
+                runId: run.id,
+                parentNodeId: rootNodeId,
+                origin: "app_owned",
+                createdBy: "user",
+                driver: adapter.driver,
+                providerInstanceId: instanceId,
+                providerThreadId: null,
+                childThreadId: ThreadId.make("thread:child"),
+                nativeTaskRef: null,
+                prompt: "Check the export again.",
+                title: null,
+                model: null,
+                completionWake: "always",
+                completionDelivery: { state: "pending", observedByRunId: null },
+                status: "running",
+                result: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
               },
             },
           ],

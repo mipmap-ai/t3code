@@ -1,5 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
+  CheckpointId,
+  CheckpointScopeId,
   CommandId,
   EnvironmentId,
   EventId,
@@ -40,6 +42,7 @@ import {
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderTurnStartFixtures from "../../testkit/ProviderTurnStartFixtures.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { EffectOutboxV2 } from "../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -1397,4 +1400,67 @@ it.effect.each(["pending", "departing"] as const)(
       yield* TestClock.adjust("5 seconds");
       assert.equal((yield* readThread).runs.length, 2);
     }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Check the parser.")))),
+);
+
+it.effect.each(["captured", "failed"] as const)(
+  "defers review until the completed run's checkpoint settles (%s)",
+  (result) => {
+    let calls = 0;
+    return Effect.gen(function* () {
+      yield* seed;
+      const sink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutboxV2;
+      const run = (yield* readThread).runs[0]!;
+      const effectId = `effect:checkpoint.capture:${run.id}`;
+      const workerId = "checkpoint-worker";
+      yield* sink.writeWithEffects({
+        events: [runEvent("event:settled", "run.updated", run)],
+        effects: [
+          {
+            id: effectId,
+            commandId: CommandId.make(`command:${effectId}`),
+            threadId,
+            request: {
+              type: "checkpoint.capture",
+              runId: run.id,
+              scopeId: CheckpointScopeId.make("scope:initial"),
+            },
+          },
+        ],
+      });
+      const control = yield* enable;
+      yield* TestClock.adjust("5 seconds");
+      yield* outbox.claimNext({ workerId });
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* control.get({ threadId })).status, "waiting");
+      assert.equal(calls, 0);
+      if (result === "captured") {
+        yield* sink.write({
+          events: [
+            runEvent(
+              "event:captured",
+              "run.updated",
+              { ...run, checkpointId: CheckpointId.make("checkpoint:initial") },
+              yield* DateTime.now,
+            ),
+          ],
+        });
+        assert.isTrue(yield* outbox.succeed({ effectId, workerId }));
+      } else {
+        assert.isTrue(yield* outbox.fail({ effectId, workerId, error: "capture failed" }));
+      }
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(calls, 1);
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(
+      Effect.provide(
+        runtime(() =>
+          Effect.sync(() => {
+            calls++;
+            return "VERIFY Check the parser.";
+          }),
+        ),
+      ),
+    );
+  },
 );

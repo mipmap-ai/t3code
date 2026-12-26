@@ -658,6 +658,125 @@ const {
   layerAll: layerTest,
 } = makePersistenceLayers();
 
+it.effect("persists Keep working lifecycle decisions without a live subscriber", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const until = DateTime.add(now, { hours: 12 });
+    const arm = Effect.fnUntraced(function* (name: string) {
+      const thread = makeThread(ThreadId.make(name), now);
+      yield* sink.write({ events: [threadCreatedEvent("create:" + name, thread)] });
+      yield* sql`INSERT INTO ultra_keep_working VALUES
+        (${thread.id}, 'original', NULL, 'waiting', '', ${DateTime.toEpochMillis(until)}, 0, '', 0, NULL)`;
+      return thread;
+    });
+    yield* arm("unrelated");
+    for (const type of ["thread.archived", "thread.settled", "thread.deleted"] as const) {
+      const thread = yield* arm(type);
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(type),
+            threadId: thread.id,
+            type,
+            occurredAt: now,
+            payload: {
+              ...thread,
+              ...(type === "thread.archived"
+                ? { archivedAt: now }
+                : type === "thread.deleted"
+                  ? { deletedAt: now }
+                  : { settledOverride: "settled" as const, settledAt: now }),
+            },
+          },
+        ],
+      });
+    }
+    const rollback = yield* arm("rollback");
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("rollback"),
+          threadId: rollback.id,
+          type: "checkpoint.rollback-requested",
+          occurredAt: now,
+          payload: {
+            scopeId: CheckpointScopeId.make("scope"),
+            checkpointId: CheckpointId.make("checkpoint"),
+            requestedAt: now,
+          },
+        },
+      ],
+    });
+    const sleeping = yield* arm("sleeping");
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("snooze"),
+          threadId: sleeping.id,
+          type: "thread.snoozed",
+          occurredAt: now,
+          payload: { ...sleeping, snoozedUntil: until, snoozedAt: now },
+        },
+      ],
+    });
+    const snapshot = sql<{
+      thread_id: string;
+      generation: string;
+      due_ms: number;
+    }>`SELECT thread_id, generation, due_ms FROM ultra_keep_working ORDER BY thread_id`;
+    const rows = yield* snapshot;
+    assert.deepEqual(
+      rows.map((row) => row.thread_id),
+      ["sleeping", "unrelated"],
+    );
+    assert.equal(rows[1]?.generation, "original");
+    assert.notEqual(rows[0]?.generation, "original");
+    assert.equal(rows[0]?.due_ms, DateTime.toEpochMillis(until));
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("wake"),
+          threadId: sleeping.id,
+          type: "thread.unsnoozed",
+          occurredAt: now,
+          payload: sleeping,
+        },
+      ],
+    });
+    const [awake, other] = yield* snapshot;
+    assert.equal(awake?.due_ms, DateTime.toEpochMillis(now));
+    assert.equal(awake?.generation, rows[0]?.generation);
+    assert.deepEqual(other, rows[1]);
+    // A group can snooze a thread, and pinning it can end the snooze early.
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("group"),
+          threadId: sleeping.id,
+          type: "thread.tags-updated",
+          occurredAt: now,
+          payload: { ...sleeping, snoozedUntil: until, snoozedAt: now },
+        },
+      ],
+    });
+    assert.equal((yield* snapshot)[0]?.due_ms, DateTime.toEpochMillis(until));
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("pin"),
+          threadId: sleeping.id,
+          type: "thread.pinned",
+          occurredAt: now,
+          payload: { ...sleeping, pinnedAt: now, lastSnoozeWakeAt: now },
+        },
+      ],
+    });
+    assert.equal((yield* snapshot)[0]?.due_ms, DateTime.toEpochMillis(now));
+  }).pipe(Effect.provide(Layer.fresh(layerTest))),
+);
+
 describe("EventSinkV2 batching and isolation", () => {
   it.effect(
     "commits an ordered provider batch atomically and publishes only after the outer commit",
