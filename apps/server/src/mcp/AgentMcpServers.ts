@@ -2,9 +2,11 @@
  * Reads the MCP servers agents load from their own config files, so Settings → Tools can offer
  * to add them to T3's list. Read-only: T3 never writes a provider's config.
  */
-import { makeStatusReader } from "./ThreadStatusMap.ts";
+import { makeStatusReader, readStatusApp } from "./ThreadStatusMap.ts";
 import {
   statusMapConnection,
+  type StatusAppInput,
+  type StatusAppResult,
   ClaudeSettings,
   CodexSettings,
   ProviderDriverKind,
@@ -343,6 +345,7 @@ export class AgentMcpServers extends Context.Service<
      * Every server the agents' config files name. The same server in several files is listed
      * once, with each file it came from; a missing or unreadable file names none.
      */
+    readonly statusApp: (input: StatusAppInput) => Effect.Effect<StatusAppResult | null>;
     readonly statusMap: Effect.Effect<import("@t3tools/contracts").ThreadStatusMap | null>;
     readonly list: Effect.Effect<{ readonly servers: ReadonlyArray<AgentMcpServer> }>;
   }
@@ -369,7 +372,12 @@ const make = Effect.gen(function* () {
     Effect.flatMap((settings) => readStatus(statusMapConnection(settings))),
     Effect.orElseSucceed(() => null),
   );
-  return AgentMcpServers.of({ list: list(), statusMap });
+  const statusApp = (input: StatusAppInput) =>
+    serverSettings.getSettings.pipe(
+      Effect.flatMap((settings) => readStatusApp(statusMapConnection(settings), input)),
+      Effect.orElseSucceed(() => null),
+    );
+  return AgentMcpServers.of({ list: list(), statusMap, statusApp });
 });
 
 export const layer = Layer.effect(AgentMcpServers, make);

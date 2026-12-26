@@ -1570,6 +1570,10 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.toolsAgentMcpServers,
     }),
     ...createKeepWorkingAtoms(runtime),
+    threadStatusApp: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:server:thread-status-app",
+      tag: WS_METHODS.threadStatusApp,
+    }),
     threadStatusMap: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:server:thread-status-map",
       tag: WS_METHODS.threadStatusMap,
