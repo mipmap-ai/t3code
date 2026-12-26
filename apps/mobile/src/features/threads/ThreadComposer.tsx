@@ -220,7 +220,7 @@ export interface ThreadComposerProps {
   readonly dockBleed: SupernovaDockBleed;
   /** The editor row, and its height on the UI thread, which leads the row's layout while it animates. */
   readonly rowRef?: AnimatedRef<Animated.View>;
-  readonly rowHeight?: SharedValue<number>;
+  readonly rowHeight?: SharedValue<number | null>;
   readonly connectionState: RemoteClientConnectionState;
   readonly environmentLabel: string | null;
   readonly selectedThread: EnvironmentThreadShell;

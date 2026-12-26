@@ -3,6 +3,7 @@ export {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,
   isSameSchedule,
+  makeSlotCorrections,
   nextScheduledRunAt,
   parseTimeOfDay,
   rezonedFixedTimeSlot,

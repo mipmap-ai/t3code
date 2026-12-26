@@ -1,5 +1,5 @@
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { requestThreadMessageJump } from "../threads/threadMessageJump";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import {
   EnvironmentId,
   MessageId,

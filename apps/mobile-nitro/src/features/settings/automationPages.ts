@@ -62,6 +62,7 @@ export const AGENT_SETTINGS_ROWS: ReadonlyArray<AgentSettingsRowDescriptor> = [
       "claude",
       "cursor",
       "opencode",
+      "copilot",
       msg({ context: "settings search keyword" })`sign in`,
       msg({ context: "settings search keyword" })`auth`,
       msg({ context: "settings search keyword" })`environment variables`,

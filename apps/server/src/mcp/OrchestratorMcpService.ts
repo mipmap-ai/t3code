@@ -2152,7 +2152,7 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(threadManagementFailure));
 
-  const resolveTargetRechecking = (
+  const resolveTargetRechecking = Effect.fn("OrchestratorMcpService.resolveTargetRechecking")((
     input: Parameters<typeof resolveTarget>[0] & { readonly cwd: string | undefined },
   ) => {
     const instanceId =
@@ -2167,7 +2167,20 @@ const make = Effect.gen(function* () {
       providers: withWorkspaceModels(input.providers, input.cwd),
     });
     if (instanceId === undefined) return resolved.pipe(Effect.tap(refuseBannedTarget));
+    const cwd = input.cwd;
     return resolved.pipe(
+      // The folder can offer options, such as its own agents, that the machine's models lack.
+      Effect.catchIf(
+        (error) => error.code === "invalid_request" && input.target?.options !== undefined,
+        (error) =>
+          cwd === undefined
+            ? Effect.fail(error)
+            : scanWorkspace(instanceId, cwd, { modelsOnly: true }).pipe(
+                Effect.flatMap((providers) =>
+                  resolveTarget({ ...input, providers: withWorkspaceModels(providers, cwd) }),
+                ),
+              ),
+      ),
       Effect.catchIf(
         (error) => error.code === "provider_unavailable" || error.code === "model_unavailable",
         () =>
@@ -2184,7 +2197,7 @@ const make = Effect.gen(function* () {
       ),
       Effect.tap(refuseBannedTarget),
     );
-  };
+  });
 
   /**
    * The user's top starred model on this instance, else their top visible model. With every model

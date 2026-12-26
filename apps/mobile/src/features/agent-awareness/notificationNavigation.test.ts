@@ -1,5 +1,8 @@
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { pendingThreadMessageJump, finishThreadMessageJump } from "../threads/threadMessageJump";
+import {
+  pendingThreadMessageJump,
+  finishThreadMessageJump,
+} from "@t3tools/client-runtime/thread-message-jump";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { NotificationResponse } from "expo-notifications";
 import * as Notifications from "expo-notifications";

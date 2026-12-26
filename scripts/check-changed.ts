@@ -515,13 +515,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const patcherReceiptPath = inRoot("node_modules/.cache/patcher-check-changed.json");
   const patcherI18nReceiptPath = inRoot("node_modules/.cache/patcher-i18n.json");
   const packages = readWorkspace();
-  const needsI18n = (changed: ReadonlyArray<string>) => {
-    const { affected } = decide(changed, packages, false);
-    return ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
-      affected.includes(app),
-    );
-  };
-  let runI18n = needsI18n(files);
+  const catalogAppsFor = (affected: ReadonlyArray<string>) =>
+    [
+      { dir: "apps/web", sources: ["@t3tools/web"] },
+      // Mobile's catalogs also include Nitro's strings.
+      { dir: "apps/mobile", sources: ["@t3tools/mobile", "@t3tools/mobile-nitro"] },
+      { dir: "apps/desktop", sources: ["@t3tools/desktop"] },
+    ].flatMap(({ dir, sources }) => (sources.some((name) => affected.includes(name)) ? [dir] : []));
+  let runI18n = catalogAppsFor(decide(files, packages, false).affected).length > 0;
   const computePatcherDigest = Effect.try({
     try: () => computePatcherVerificationDigest(root),
     catch: (cause) => String(cause),
@@ -781,7 +782,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
   // CI's Lint job checks the GT catalogs, which gt generates from these apps and the
   // packages they depend on.
-  runI18n = needsI18n(files);
+  const i18nApps = catalogAppsFor(affected);
+  runI18n = i18nApps.length > 0;
   // The affected packages include dependents, so a change is checked against its callers too.
   // A change that affects every package checks the whole workspace, root files included.
   const affectedDirs = packages.filter((pkg) => affected.includes(pkg.name)).map((pkg) => pkg.dir);
@@ -824,7 +826,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(affected.includes("@t3tools/shared") || files.includes("scripts/generate-html-render.ts")
       ? [command("HTML preview assets", ["run", "html-render:generate", "--check"])]
       : []),
-    ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
+    ...(i18nApps.length > 0 ? [command("i18n", ["run", "i18n:check", ...i18nApps])] : []),
     ...(affected.includes("@t3tools/marketing")
       ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
       : []),
