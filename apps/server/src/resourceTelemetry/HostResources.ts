@@ -106,10 +106,9 @@ function parseCpuList(list: string): ReadonlySet<number> | null {
 
 // os.cpus() compacts online CPUs, so its indices are not CPU ids; /proc/stat lines are keyed.
 function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
-  const cpu = { idle: 0, total: 0, count: 0, cpus: "" };
+  const cpu = { idle: 0, total: 0, count: 0, ids: "" };
   for (const [, id, fields] of stat.matchAll(/^cpu(\d+) (.+)$/gm)) {
     if (!allowed.has(Number(id))) continue;
-    cpu.cpus += `${id} `;
     const counters = (fields ?? "").trim().split(/\s+/).map(Number);
     const at = (index: number) => counters[index] ?? 0;
     // user nice system idle iowait irq softirq steal
@@ -117,6 +116,7 @@ function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
     cpu.idle += idle;
     cpu.total += idle + at(0) + at(1) + at(2) + at(5) + at(6) + at(7);
     cpu.count++;
+    cpu.ids += `${id},`;
   }
   return cpu.count > 0 ? cpu : null;
 }
@@ -130,7 +130,7 @@ function readCpu(getCpus: () => ReadonlyArray<HostCpuSample>) {
     }),
     { idle: 0, total: 0 },
   );
-  return { ...cpu, count: cpus.length, cpus: "all" };
+  return { ...cpu, count: cpus.length, ids: "" };
 }
 
 interface CpuLimit {
@@ -157,6 +157,7 @@ function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): nu
     after === null ||
     after.at - before.at > CPU_SAMPLE_MAX_AGE_MS ||
     before.count !== after.count ||
+    before.ids !== after.ids ||
     after.total <= before.total ||
     after.idle < before.idle
   ) {
@@ -187,7 +188,7 @@ function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): nu
 const spansCpuWindow = (before: CpuReading, after: CpuReading) =>
   after.at - before.at >= CPU_WINDOW_MS &&
   after.at - before.at <= CPU_SAMPLE_MAX_AGE_MS &&
-  before.cpus === after.cpus &&
+  before.ids === after.ids &&
   before.count === after.count &&
   before.quota === after.quota &&
   after.total > before.total &&
@@ -688,6 +689,19 @@ function parseWindowsDrives(
 function cgroupNumber(text: string, pattern: RegExp): number | null {
   const value = pattern.exec(text)?.[1];
   return value === undefined ? null : Number(value);
+}
+
+/** What stopping a cgroup frees: its memory without the cache the kernel reclaims by itself. */
+function cgroupHeldMemory(current: string, stat: string): number {
+  const reclaimable =
+    (cgroupNumber(stat, /^inactive_file (\d+)$/m) ?? 0) +
+    (cgroupNumber(stat, /^active_file (\d+)$/m) ?? 0) +
+    (cgroupNumber(stat, /^slab_reclaimable (\d+)$/m) ?? 0);
+  // The files are read apart, and cache can shrink by gigabytes in between.
+  return Math.max(
+    cgroupNumber(stat, /^anon (\d+)$/m) ?? 0,
+    (cgroupNumber(current, /^(\d+)$/m) ?? 0) - reclaimable,
+  );
 }
 
 function parseCgroupMemoryLimit(text: string): number {
@@ -1291,14 +1305,17 @@ const make = Effect.fn("makeHostResources")(function* () {
       agents === undefined || (next.memory === "none" && next.cpu === "none")
         ? macAgents
         : yield* Effect.forEach(agents.scopes, (scope) =>
-            readFile(`${root}${scope.path}/memory.current`).pipe(
-              Effect.map((text): HostPressureAgent => {
+            Effect.all([
+              readFile(`${root}${scope.path}/memory.current`),
+              readFile(`${root}${scope.path}/memory.stat`),
+            ]).pipe(
+              Effect.map(([current, stat]): HostPressureAgent => {
                 const usage = cpuUsage.get(scope.path);
                 const before = previousCpu?.usage.get(scope.path);
                 return {
                   threadId: scope.threadId === undefined ? null : ThreadId.make(scope.threadId),
                   agent: scope.agent,
-                  memoryBytes: Number(text.trim()) || 0,
+                  memoryBytes: cgroupHeldMemory(current, stat),
                   cpuCores:
                     elapsedMicros === null ||
                     elapsedMicros <= 0 ||

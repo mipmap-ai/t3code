@@ -12,6 +12,9 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   app returns to the foreground, or the network comes back. Nothing announces a host coming back,
   so the cap bounds how long a visible app takes to recover; offline and auth failures wait for an
   explicit wakeup.
+- A better route connects beside the live session, which ends only once the new one is ready. That
+  is what makes it safe to reconnect over the last working route first, whatever the saved order:
+  otherwise a LAN address the device has left delays every reconnect.
 - Foregrounding, network changes, explicit retries, offline reports, and a request the socket
   leaves unanswered probe the established session rather than blindly reconnecting (OS offline
   reports are often wrong, especially for loopback). Only a failed probe replaces the socket, with
@@ -68,6 +71,8 @@ active connections stay manageable without extending the credential's lifetime.
   `alwaysOn: false` machine that is connecting or retrying, as long as another machine is
   connected or can connect. Treat an absent value as always on. Blocked connections (sign-in,
   version), a device that is offline itself, and environments the user opened stay as they are.
+- Automatic update downloads do the opposite with an absent value: they run only on `true`,
+  because a wrong guess spends a traveler's data.
 
 ## Subscriptions, caching, and mutations
 

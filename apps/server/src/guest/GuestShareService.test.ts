@@ -25,7 +25,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -50,12 +49,13 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ResourceCleanupService from "../orchestration-v2/ResourceCleanupService.ts";
+import { docxFixture, docxParagraph } from "../../testkit/docxFixture.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 import * as GuestShareService from "./GuestShareService.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 
@@ -96,6 +96,7 @@ const layerConnect = (getHostname: Effect.Effect<string | null>) =>
       requestRecovery: () => Effect.void,
       restartConnector: () => Effect.succeed(false),
       tunnelConnected: Stream.empty,
+      tunnelWanted: Stream.empty,
       withLinkStateLock: (effect) => effect,
     }),
   );
@@ -127,15 +128,9 @@ const layerCleanup = Layer.effect(
   Layer.provide(layerConfig),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
-const layerAnalytics = AnalyticsService.layer.pipe(
-  Layer.provide(
-    ManagedPolicy.layerTest({
-      schemaVersion: 1,
-      organization: "Test",
-      limits: { telemetry: false },
-    }),
-  ),
-  Layer.provide(FetchHttpClient.layer),
+const layerAnalytics = Layer.succeed(
+  AnalyticsService.AnalyticsService,
+  makeTestAnalytics(() => Effect.succeed(true)),
 );
 const makeLayerTest = (getHostname: Effect.Effect<string | null> = Effect.succeed("env.t3.test")) =>
   GuestShareService.layer.pipe(
@@ -915,6 +910,8 @@ it.effect("refuses too many files, too many bytes, and images that are not what 
     assert.deepEqual(yield* storedFiles, before);
     assert.deepEqual(yield* waitingMessages, []);
 
+    const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    const notes = docxFixture(docxParagraph("Available"));
     yield* guestShares.submit(
       session,
       { shareId, text: "" },
@@ -927,9 +924,9 @@ it.effect("refuses too many files, too many bytes, and images that are not what 
           bytes: new TextEncoder().encode("<b>"),
         },
         {
-          name: "notes.rtf",
-          contentType: "application/rtf",
-          bytes: new TextEncoder().encode(String.raw`{\rtf1 Available}`),
+          name: "notes.docx",
+          contentType: DOCX_MIME,
+          bytes: notes,
         },
       ]),
     );
@@ -944,7 +941,7 @@ it.effect("refuses too many files, too many bytes, and images that are not what 
       [
         { type: "image", name: "screen.png", mimeType: "image/png", sizeBytes: PNG.length },
         { type: "file", name: "notes_fdp.html", mimeType: "text/html", sizeBytes: 3 },
-        { type: "file", name: "notes.rtf", mimeType: "application/rtf", sizeBytes: 17 },
+        { type: "file", name: "notes.docx", mimeType: DOCX_MIME, sizeBytes: notes.length },
       ],
     );
     // Agents read a guest's documents through the same extracted text as the owner's uploads.
@@ -956,7 +953,7 @@ it.effect("refuses too many files, too many bytes, and images that are not what 
     assert.isNotNull(document);
     const extracted = yield* DocumentText.resolveExtractedTextPath(document);
     assert.isDefined(extracted);
-    assert.equal(yield* (yield* FileSystem.FileSystem).readFileString(extracted), "Available");
+    assert.include(yield* (yield* FileSystem.FileSystem).readFileString(extracted), "Available");
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 

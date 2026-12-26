@@ -517,6 +517,15 @@ const migrationEntries = [
     () => import("./Migrations/185_PullRequestWatchCandidateIndex.ts"),
   ],
   [186, "RemoteResultIndex", () => import("./Migrations/186_RemoteResultIndex.ts")],
+  [187, "DeletedThreadIndex", () => import("./Migrations/187_DeletedThreadIndex.ts")],
+  [188, "RunProviderInstanceIndex", () => import("./Migrations/188_RunProviderInstanceIndex.ts")],
+  [189, "WorkflowStepThreadIndexes", () => import("./Migrations/189_WorkflowStepThreadIndexes.ts")],
+  [
+    190,
+    "ProviderAutoUpdateReleases",
+    () => import("./Migrations/190_ProviderAutoUpdateReleases.ts"),
+  ],
+  [191, "ScheduledTaskCreatedFrom", () => import("./Migrations/191_ScheduledTaskCreatedFrom.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

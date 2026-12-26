@@ -20,6 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as DesktopNetworkCost from "../app/DesktopNetworkCost.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as ShadowServices from "../app/ShadowServices.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -29,6 +30,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
+import * as DesktopAlwaysOn from "../backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
@@ -219,6 +221,10 @@ function makeHarness(options: {
         Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))),
       ),
     ),
+    Layer.succeed(DesktopAlwaysOn.DesktopAlwaysOn, { isAlwaysOn: () => Effect.succeed(true) }),
+    Layer.succeed(DesktopNetworkCost.DesktopNetworkCost, {
+      isMetered: () => Effect.succeed(false),
+    }),
     layerElectronApp,
     layerPowerMonitor,
     layerSshEnvironment,

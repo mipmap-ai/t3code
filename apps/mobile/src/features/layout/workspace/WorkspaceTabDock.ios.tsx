@@ -1,10 +1,10 @@
 import { ShortcutSheet, useSidebarBar } from "./SidebarShortcuts";
 import { requireNativeView } from "expo";
+import { useGT } from "gt-react-native";
 import { View, useWindowDimensions, type NativeSyntheticEvent, type ViewProps } from "react-native";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { nativeSidebarColumnWidth } from "../../../lib/layout";
 import { useDeviceType } from "../../../native/native-layout-metrics";
-
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
@@ -15,6 +15,7 @@ const NativeSidebarTabBar = requireNativeView<
   ViewProps & {
     tabs: readonly string[];
     selectedTab: string;
+    tabLabels: Readonly<Record<string, string>>;
     selectedColor: string;
     appearance: string;
     showsCompose: boolean;
@@ -35,6 +36,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const deviceType = useDeviceType();
   const { width: windowWidth } = useWindowDimensions();
   const selectTab = useSelectWorkspaceTab();
+  const gt = useGT();
   const { colors, colorScheme } = useControlTheme();
   const compose = useWorkspaceCompose();
   // Floating tabs carry compose beside them, and keep its room when it's gone so the tabs hold still.
@@ -60,8 +62,11 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
     workspace.settingsOpen ? "settings" : workspace.state.selectedTab,
   );
   const { tabs } = bar;
+  const tabLabels = Object.fromEntries(
+    tabs.map((tab) => [tab, tab === "more" ? gt`More` : bar.label(tab)]),
+  );
   // UIKit loses accessible names when updating nil-titled items in place.
-  const tabBarKey = tabs.join(":");
+  const tabBarKey = tabs.map((tab) => `${tab}=${tabLabels[tab]}`).join(":");
   return (
     <View
       pointerEvents="box-none"
@@ -80,6 +85,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         key={tabBarKey}
         tabs={tabs}
         selectedTab={bar.active}
+        tabLabels={tabLabels}
         selectedColor={colors["--color-primary"]}
         appearance={colorScheme}
         showsCompose={onCompose !== undefined}

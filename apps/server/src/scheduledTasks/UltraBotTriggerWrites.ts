@@ -589,6 +589,7 @@ export const makeUpsert = Effect.fnUntraced(function* (host: UpsertHost) {
               return yield* taskError(resolvedRunsOn.message, { taskId: id });
             }
             const creator = latestTask ? latestTask.creatorBotId : creatorBotId;
+            const { createdFrom } = latestTask ?? initialTask ?? effectiveInput;
             const task: ScheduledTask = {
               id,
               ...(botId ? { botId } : {}),
@@ -613,6 +614,7 @@ export const makeUpsert = Effect.fnUntraced(function* (host: UpsertHost) {
                 effectiveInput.createdBy ??
                 "user",
               creationSource: latestTask?.creationSource ?? effectiveInput.creationSource ?? "web",
+              ...(createdFrom === undefined ? {} : { createdFrom }),
               createdAt: latestTask?.createdAt ?? iso(now),
               updatedAt: iso(now),
               nextRunAt: scheduleUnchanged

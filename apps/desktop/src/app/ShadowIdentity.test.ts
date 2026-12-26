@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 
 import type * as Electron from "electron";
 
+import * as DesktopAlwaysOn from "../backend/DesktopAlwaysOn.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
@@ -31,6 +32,7 @@ import * as DesktopCliCommand from "./DesktopCliCommand.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopLegacyLocalStorage from "./DesktopLegacyLocalStorage.ts";
+import * as DesktopNetworkCost from "./DesktopNetworkCost.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopUserData from "./DesktopUserData.ts";
 import {
@@ -313,6 +315,10 @@ describe("ShadowIdentity and ShadowServices", () => {
                 DesktopUpdatePolicy.DesktopUpdatePolicy,
                 DesktopUpdatePolicy.unmanagedUpdatePolicy,
               ),
+              Layer.succeed(DesktopAlwaysOn.DesktopAlwaysOn, { isAlwaysOn: () => Effect.succeed(true) }),
+              Layer.succeed(DesktopNetworkCost.DesktopNetworkCost, {
+                isMetered: () => Effect.succeed(false),
+              }),
               layerInMemoryPowerMonitor,
               layerInMemorySshEnvironment,
               layerInMemoryUpdater,

@@ -5,6 +5,7 @@ import { TestClock } from "effect/testing";
 
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
+import { makeTestAnalytics } from "../../testkit/AnalyticsFixtures.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 import { makeBotTelemetry } from "./BotTelemetry.ts";
 
@@ -16,15 +17,15 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
     const sql = yield* SqlClient.SqlClient;
     const failures: unknown[] = [];
     const telemetry = yield* makeBotTelemetry.pipe(
-      Effect.provideService(AnalyticsService, {
-        record: (event, properties) =>
+      Effect.provideService(
+        AnalyticsService,
+        makeTestAnalytics((event, properties) =>
           Effect.sync(() => {
             failures.push({ event, properties });
             return true;
           }),
-        recordOwners: () => Effect.void,
-        flush: Effect.void,
-      }),
+        ),
+      ),
     );
 
     const request = (messageId: string, threadId: string, runId: string, timedOut = 0) =>
