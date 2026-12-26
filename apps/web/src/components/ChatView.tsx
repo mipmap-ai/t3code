@@ -1,3 +1,4 @@
+import { StatusMapHost } from "./chat/ThreadStatusMap";
 import { BotPortal, BotTyping } from "./chat/BotPortal";
 import {
   botQuickSettingsHasEdits,
@@ -4996,16 +4997,6 @@ export default function ChatView(props: ChatViewProps) {
                   preferredScriptId={
                     activeProject ? (lastInvokedScriptByProjectId[activeProject.id] ?? null) : null
                   }
-                  keybindings={keybindings}
-                  availableEditors={availableEditors}
-                  showOpenInPicker={showOpenInPicker}
-                  openInShortcutEnabled={
-                    !(
-                      rightPanelOpen &&
-                      renderedRightPanelSurface?.kind === "file" &&
-                      renderedRightPanelSurface.attachment === undefined
-                    )
-                  }
                   gitCwd={gitCwd}
                   workspaceMutationId={workspaceRevision.revision}
                   isGitRepo={isGitRepo}
@@ -5195,7 +5186,13 @@ export default function ChatView(props: ChatViewProps) {
       checkpoints={serverProjection?.checkpoints}
       checkpointScopes={serverProjection?.checkpointScopes}
     >
-      {content}
+      {embedded ? (
+        content
+      ) : (
+        <StatusMapHost environmentId={detailsEnvironmentId} threadId={detailsThreadId}>
+          {content}
+        </StatusMapHost>
+      )}
     </FileMetadataThreadProvider>
   );
 }

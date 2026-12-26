@@ -31,6 +31,7 @@ describe("thread details items", () => {
     });
     expect(visibility.usage).toBe(row.usage);
     expect(visibility.context).toBe(row.context);
+    expect(visibility.scripts).toBe(false);
     expect(visibility.servers).toBe(true);
     expect(visibility.gitActions).toBe(false);
     expect(visibility.branch).toBe(true);
@@ -56,7 +57,14 @@ describe("thread details items", () => {
   it("orders blocks from the saved list, keeping unknown ids out and missing ones near their default neighbor", () => {
     expect(
       resolveThreadDetailsOrder({
-        threadDetailsOrder: ["relationships", "retired", "environment", "branch", "relationships"],
+        threadDetailsOrder: [
+          "relationships",
+          "openIn",
+          "retired",
+          "environment",
+          "branch",
+          "relationships",
+        ],
       }),
     ).toEqual([
       "relationships",
@@ -66,10 +74,10 @@ describe("thread details items", () => {
       "machineLoad",
       "environment",
       "workspace",
-      "openIn",
       "scripts",
       "branch",
       "git",
+      "statusMap",
       "repositories",
       "servers",
       "automations",
