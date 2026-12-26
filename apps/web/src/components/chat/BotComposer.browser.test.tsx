@@ -321,6 +321,7 @@ describe("BotPicker", () => {
     await userEvent.type(page.getByPlaceholder("Search Bots"), "zzz");
     await expect.element(page.getByText("No Bots match your search.")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByPlaceholder("Search Bots")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Clear Bot" }));
     expect(onSelect).toHaveBeenLastCalledWith(undefined);
     await expect.element(screen.getByRole("button", { name: /Choose Bot/i })).toBeInTheDocument();
