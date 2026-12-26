@@ -1255,6 +1255,7 @@ export const AntigravityDriver: ProviderDriver<
     });
     const textGeneration = yield* makeLazyProviderTextGeneration({
       driver: DRIVER,
+      readOnlyBotChat: true,
       load: Effect.promise(() => import("../../textGeneration/AntigravityTextGeneration.ts")).pipe(
         Effect.flatMap(({ makeAntigravityTextGeneration }) =>
           makeAntigravityTextGeneration({

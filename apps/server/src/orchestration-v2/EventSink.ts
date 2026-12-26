@@ -1,6 +1,8 @@
 import {
   CommandId,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
+  OrchestrationV2RuntimeRequestJson,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
@@ -12,7 +14,6 @@ import {
   RuntimeRequestId,
   NodeId,
   type ProjectId,
-  ProviderUserInputAnswers,
   ThreadId,
   ThreadTokenUsageSnapshot,
 } from "@t3tools/contracts";
@@ -21,6 +22,7 @@ import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Deferred from "effect/Deferred";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as Statement from "effect/sql/Statement";
@@ -76,6 +78,26 @@ export class EventSinkStreamError extends Schema.TaggedError<EventSinkStreamErro
 
 export const EventSinkV2Error = Schema.Union([EventSinkWriteError, EventSinkStreamError]);
 export type EventSinkV2Error = typeof EventSinkV2Error.Type;
+
+// Read the thread's high-water mark, so the commit check only needs to
+// inspect events appended during this review, including same-timestamp replies.
+export const keepWorkingReviewSequence = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql<{ sequence: number }>`
+    SELECT COALESCE(MAX(sequence), 0) AS sequence
+    FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+    WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ${threadId}
+  `.pipe(Effect.map((rows) => rows[0]!.sequence));
+
+export const disarmsKeepWorking = (event: OrchestrationV2DomainEvent) =>
+  event.type === "thread.archived" ||
+  event.type === "thread.deleted" ||
+  event.type === "thread.settled" ||
+  event.type === "checkpoint.rollback-requested" ||
+  (event.type === "thread.metadata-updated" &&
+    (event.payload.handoff?.state === "pending" || event.payload.handoff?.state === "departing")) ||
+  (event.type === "turn-item.updated" &&
+    event.payload.type === "run_interrupt_request" &&
+    event.payload.status !== "cancelled");
 
 interface ProviderBatchPublication {
   readonly publish: Array<Effect.Effect<void>>;
@@ -231,6 +253,8 @@ export interface EventSinkV2Shape {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly cancelUnsettledEffects?: EffectCancellation;
+    readonly keepWorkingReviewSequence?: number;
+    readonly keepWorkingGeneration?: string;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
   }) => Effect.Effect<
@@ -412,74 +436,105 @@ const layerBase: Layer.Layer<
         publish,
       );
 
-    // A user can answer after terminal normalization reads the pending request.
-    // Recheck inside the write transaction so stale cleanup cannot erase answers.
-    const guardRequestCancellations =
-      /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-      Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2DomainEvent>) {
-        const staleRequests = new Set<RuntimeRequestId>();
-        const staleNodes = new Set<NodeId>();
-        for (const event of events) {
-          if (event.type !== "runtime-request.updated" || event.payload.status !== "cancelled")
-            continue;
-          const current = yield* projectionStore.getRuntimeRequest(
-            event.threadId,
-            event.payload.id,
-          );
-          if (
-            current?.status !== "pending" ||
-            current.kind !== event.payload.kind ||
-            current.providerTurnId !== event.payload.providerTurnId ||
-            current.responseCapability.type === "message"
-          ) {
-            staleRequests.add(event.payload.id);
-            staleNodes.add(event.payload.nodeId);
-          }
-        }
-        return events.filter((event) => {
-          switch (event.type) {
-            case "runtime-request.updated":
-              return event.payload.status !== "cancelled" || !staleRequests.has(event.payload.id);
-            case "node.updated":
-              return event.payload.status !== "cancelled" || !staleNodes.has(event.payload.id);
-            case "turn-item.updated":
-              return (
-                (event.payload.type !== "user_input_request" &&
-                  event.payload.type !== "approval_request") ||
-                event.payload.status !== "cancelled" ||
-                !staleRequests.has(event.payload.requestId)
-              );
-            default:
-              return true;
-          }
-        });
-      });
-
-    // Live adapters report a resolved question from their own pending copy, which
-    // never carries the user's answer. Keep the answer the orchestrator recorded.
-    const decodeStoredAnswers = Schema.decodeUnknownEffect(
-      Schema.fromJsonString(ProviderUserInputAnswers),
+    const encodeRequestIds = Schema.encodeEffect(
+      Schema.fromJsonString(Schema.Array(RuntimeRequestId)),
     );
+    const decodeRequest = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(OrchestrationV2RuntimeRequestJson),
+    );
+
+    // The thread itself may still be in this batch. Read just the affected requests
+    // in the write transaction, then fold earlier updates into later echoes in order.
+    const normalizeRequests = Effect.fnUntraced(function* (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      guardCancellations: boolean,
+    ) {
+      const ids = new Set<RuntimeRequestId>();
+      for (const event of events) {
+        if (event.type === "runtime-request.updated" && event.payload.status !== "pending")
+          ids.add(event.payload.id);
+      }
+      if (ids.size === 0) return events;
+      const keys = yield* encodeRequestIds([...ids]);
+      const rows = yield* sql<{ thread_id: ThreadId; payload_json: string }>`
+        SELECT thread_id, payload_json FROM orchestration_v2_projection_runtime_requests
+        WHERE runtime_request_id IN (SELECT value FROM json_each(${keys}))
+      `;
+      const requests = new Map<
+        RuntimeRequestId,
+        { threadId: ThreadId; request: OrchestrationV2RuntimeRequest }
+      >();
+      for (const row of rows) {
+        const request = yield* decodeRequest(row.payload_json);
+        requests.set(request.id, { threadId: row.thread_id, request });
+      }
+      const staleRequests = new Set<RuntimeRequestId>();
+      const staleNodes = new Set<NodeId>();
+      const merged = events.map((event) => {
+        if (event.type !== "runtime-request.updated") return event;
+        const echo = event.payload;
+        const previous = requests.get(echo.id);
+        const recorded = previous?.threadId === event.threadId ? previous.request : undefined;
+        // Terminal cleanup can race the user's answer to a pending request.
+        if (
+          guardCancellations &&
+          echo.status === "cancelled" &&
+          (recorded?.status !== "pending" ||
+            recorded.kind !== echo.kind ||
+            recorded.providerTurnId !== echo.providerTurnId ||
+            recorded.responseCapability.type === "message")
+        ) {
+          staleRequests.add(echo.id);
+          staleNodes.add(echo.nodeId);
+          return event;
+        }
+        // Pi and OpenCode echo a pending snapshot after a response commits.
+        // Keep the response and its timestamp, including declines and feedback.
+        if (
+          echo.status !== "pending" &&
+          echo.responseCapability.type !== "message" &&
+          recorded?.status === "resolved" &&
+          recorded.responseCapability.type === "live" &&
+          (echo.responseCapability.type === "not_resumable" ||
+            recorded.responseCapability.providerSessionId ===
+              echo.responseCapability.providerSessionId) &&
+          Equal.equals(recorded.nativeRequestRef, echo.nativeRequestRef) &&
+          recorded.kind === echo.kind &&
+          recorded.nodeId === echo.nodeId &&
+          recorded.providerTurnId === echo.providerTurnId &&
+          DateTime.toEpochMillis(recorded.createdAt) === DateTime.toEpochMillis(echo.createdAt) &&
+          (recorded.answers !== undefined ||
+            recorded.decision !== undefined ||
+            recorded.feedback !== undefined)
+        )
+          return { ...event, payload: recorded };
+        requests.set(echo.id, { threadId: event.threadId, request: echo });
+        return event;
+      });
+      if (!staleRequests.size) return merged;
+      return merged.filter((event) => {
+        switch (event.type) {
+          case "runtime-request.updated":
+            return event.payload.status !== "cancelled" || !staleRequests.has(event.payload.id);
+          case "node.updated":
+            return event.payload.status !== "cancelled" || !staleNodes.has(event.payload.id);
+          case "turn-item.updated":
+            return (
+              (event.payload.type !== "user_input_request" &&
+                event.payload.type !== "approval_request") ||
+              event.payload.status !== "cancelled" ||
+              !staleRequests.has(event.payload.requestId)
+            );
+          default:
+            return true;
+        }
+      });
+    });
+
     // The enclosing write span already traces this projection bookkeeping.
     const keepRecordedAnswer = Effect.fnUntraced(function* (
       event: OrchestrationV2DomainEvent,
     ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
-      if (
-        event.type === "runtime-request.updated" &&
-        event.payload.kind === "user_input" &&
-        event.payload.answers === undefined
-      ) {
-        const rows = yield* sql<{ readonly answers: string | null }>`
-          SELECT json_extract(payload_json, '$.answers') AS answers
-          FROM orchestration_v2_projection_runtime_requests
-          WHERE thread_id = ${event.threadId} AND runtime_request_id = ${event.payload.id}
-        `;
-        const stored = rows[0]?.answers;
-        if (stored != null) {
-          const answers = yield* decodeStoredAnswers(stored);
-          return { ...event, payload: { ...event.payload, answers } };
-        }
-      }
       if (
         event.type === "turn-item.updated" &&
         event.payload.type === "user_input_request" &&
@@ -550,11 +605,18 @@ const layerBase: Layer.Layer<
       };
     });
 
-    const normalizeEvents = (
-      events: ReadonlyArray<OrchestrationV2DomainEvent>,
-      moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
-      keepStoredContextUsage = false,
-    ) => {
+    const normalizeEvents = Effect.fnUntraced(function* (
+      inputs: ReadonlyArray<OrchestrationV2DomainEvent>,
+      options?: {
+        readonly moveTurnItemToEnd?: OrchestrationV2TurnItem["id"];
+        readonly keepStoredContextUsage?: boolean;
+        readonly guardPendingRequestCancellations?: boolean;
+      },
+    ) {
+      const events = yield* normalizeRequests(
+        inputs,
+        options?.guardPendingRequestCancellations === true,
+      );
       const runOrdinals = new Map(
         events.flatMap((event) =>
           event.type === "run.created" || event.type === "run.updated"
@@ -562,30 +624,47 @@ const layerBase: Layer.Layer<
             : [],
         ),
       );
-      return Effect.forEach(
+      return yield* Effect.forEach(
         events,
         (input) =>
           Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
             const event = yield* keepNewerContextUsage(
               yield* keepRecordedAnswer(input),
-              keepStoredContextUsage,
+              options?.keepStoredContextUsage === true,
             );
             if (event.type !== "turn-item.updated") return event;
             const payload = yield* turnItemPositions.normalize(
               event.payload,
               event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
-              event.payload.id === moveTurnItemToEnd,
+              event.payload.id === options?.moveTurnItemToEnd,
             );
             return { ...event, payload };
           }),
         { concurrency: 1 },
       );
-    };
+    });
 
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
         yield* projectionStore.applyStoredEvents(storedEvents);
+        // The scheduler may be offline or still reviewing an earlier generation.
+        // Persist consent changes before publishing, even if the thread is reopened immediately.
+        for (const { event } of storedEvents) {
+          if (disarmsKeepWorking(event)) {
+            yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${event.threadId}`;
+          } else if (
+            event.type === "thread.snoozed" ||
+            ((event.type === "thread.tags-updated" || event.type === "thread.metadata-updated") &&
+              event.payload.snoozedUntil != null &&
+              Equal.equals(event.payload.snoozedAt, event.occurredAt))
+          ) {
+            // Invalidate the previous review. The snooze lives on the thread,
+            // independently of a pending dependency check or retry deadline.
+            yield* sql`UPDATE ultra_keep_working SET generation=lower(hex(randomblob(16)))
+              WHERE thread_id=${event.threadId}`;
+          }
+        }
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
         return yield* runOutcomes.prepare(storedEvents);
       });
@@ -809,13 +888,7 @@ const layerBase: Layer.Layer<
           const events = input.updateDelegatedCompletionOnly
             ? yield* updateDelegatedCompletionOnly(input.events, () => true)
             : input.events;
-          const normalized = yield* normalizeEvents(
-            input.guardPendingRequestCancellations === true
-              ? yield* guardRequestCancellations(events)
-              : events,
-            input.moveTurnItemToEnd,
-            input.keepStoredContextUsage,
-          );
+          const normalized = yield* normalizeEvents(events, input);
           const committed = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
             events: normalized,
@@ -897,13 +970,7 @@ const layerBase: Layer.Layer<
               }
             }
 
-            const normalized = yield* normalizeEvents(
-              input.guardPendingRequestCancellations === true
-                ? yield* guardRequestCancellations(input.events)
-                : input.events,
-              undefined,
-              input.keepStoredContextUsage,
-            );
+            const normalized = yield* normalizeEvents(input.events, input);
             const storedEvents = yield* eventStore.append({
               ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
               events: normalized,
@@ -975,11 +1042,7 @@ const layerBase: Layer.Layer<
             };
           }
 
-          const normalized = yield* normalizeEvents(
-            input.guardPendingRequestCancellations === true
-              ? yield* guardRequestCancellations(input.events)
-              : input.events,
-          );
+          const normalized = yield* normalizeEvents(input.events, input);
           const storedEvents = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
             events: normalized,
@@ -1124,6 +1187,65 @@ const layerBase: Layer.Layer<
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
 
+          const reject = Effect.fn("EventSinkV2.rejectCommand")(function* (error: string) {
+            const receipt: CommandReceiptStore.CommandReceiptV2 = {
+              commandId: input.commandId,
+              threadId: input.threadId,
+              commandType: input.commandType,
+              acceptedAt: input.acceptedAt,
+              resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+              status: "rejected",
+              error,
+            };
+            yield* commandReceipts.upsert(receipt);
+            return {
+              receipt,
+              storedEvents: [],
+              committed: false as const,
+              cancelledEffectIds: [],
+            };
+          });
+
+          // The receipt reservation serializes this check with disable, re-enable
+          // and handoff. A worker that lost its authorization cannot start a turn.
+          const generation = input.keepWorkingGeneration;
+          if (generation !== undefined) {
+            const [enabled] = yield* sql`
+              SELECT 1 FROM ultra_keep_working WHERE thread_id=${input.threadId} AND generation=${generation}
+            `;
+            if (!enabled) return yield* reject("Keep working was disabled or restarted.");
+          }
+
+          // A delegated follow-up can start or reserve a wake after the last
+          // shell read. Check it alongside decisions and settings by sequence
+          // because concurrent events can share a timestamp.
+          if (input.keepWorkingReviewSequence !== undefined) {
+            const [changed] = yield* sql`
+              SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+              WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+                AND stream_id = ${input.threadId} AND sequence > ${input.keepWorkingReviewSequence}
+                AND event_type IN (
+                  'runtime-request.updated', 'subagent.updated', 'thread.metadata-updated',
+                  'thread.runtime-mode-updated', 'thread.interaction-mode-updated',
+                  'thread.model-selection-updated', 'thread.provider-switched',
+                  'thread.tool-overrides-updated'
+                ) LIMIT 1
+            `;
+            if (changed) {
+              // The old command stays rejected. Re-read the decision on the next
+              // tick under a new command id, fencing off the old worker's save.
+              if (generation !== undefined) {
+                yield* sql`
+                  UPDATE ultra_keep_working
+                  SET generation=lower(hex(randomblob(16))), status='queued', detail='',
+                      due_ms=${DateTime.toEpochMillis(input.acceptedAt)}
+                  WHERE thread_id=${input.threadId} AND generation=${generation}
+                `;
+              }
+              return yield* reject("The thread changed during Keep working review.");
+            }
+          }
+
           // Planning does not lock the source. Once deletion commits, maintenance
           // can remove its checkpoints, so a new fork must not revive that history.
           if (input.commandType === "thread.fork") {
@@ -1136,22 +1258,7 @@ const layerBase: Layer.Layer<
                 WHERE thread_id = ${sourceId} AND deleted_at IS NULL
               `;
               if (source.length === 0) {
-                const receipt: CommandReceiptStore.CommandReceiptV2 = {
-                  commandId: input.commandId,
-                  threadId: input.threadId,
-                  commandType: input.commandType,
-                  acceptedAt: input.acceptedAt,
-                  resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
-                  status: "rejected",
-                  error: "Cannot fork a missing or deleted thread.",
-                };
-                yield* commandReceipts.upsert(receipt);
-                return {
-                  receipt,
-                  storedEvents: [],
-                  committed: false as const,
-                  cancelledEffectIds: [],
-                };
+                return yield* reject("Cannot fork a missing or deleted thread.");
               }
             }
           }

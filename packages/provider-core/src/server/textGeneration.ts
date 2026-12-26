@@ -4,8 +4,8 @@ import type {
   ModelSelection,
   ProjectId,
   PullRequestReviewGuide,
-  TextGenerationError,
 } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts";
 import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
 
@@ -122,6 +122,12 @@ export interface TranscriptionPostProcessingInput {
 export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
+
+export const botReplyUnsupported = () =>
+  new TextGenerationError({
+    operation: "generateBotReply",
+    detail: "This provider cannot answer Bot questions read-only.",
+  });
 
 export interface ProviderTextGeneration {
   /** Available only on runners that can answer without granting write or job execution tools. */

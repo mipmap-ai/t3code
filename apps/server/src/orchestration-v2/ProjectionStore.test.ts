@@ -29,6 +29,7 @@ import {
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   isLiveSubagentShell,
@@ -71,12 +72,17 @@ import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
 
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import {
+  makeMessage,
+  makeNode,
   makeProviderThread,
   makeRun,
   makeThread,
+  messageUpdatedEvent,
+  nodeUpdatedEvent,
   providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
+  turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 
 declare module "node:sqlite" {
@@ -4163,6 +4169,333 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
       );
       for (const id of pendingCardIds) assert.notInclude(visibleIds, id);
     }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const assignmentHistory = Effect.fnUntraced(function* (threadId: ThreadId, botId?: string) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const now = yield* DateTime.now;
+  yield* store.apply(threadCreatedEvent("event:thread", makeThread(threadId, now, { botId })));
+  let ordinal = 0;
+  const add = Effect.fnUntraced(function* (
+    name: string,
+    runFields: Parameters<typeof makeRun>[3] = {},
+    messageFields: Parameters<typeof makeMessage>[3] = {},
+  ) {
+    const at = DateTime.add(now, { seconds: ++ordinal });
+    const run = makeRun(threadId, RunId.make(name), at, {
+      ordinal,
+      userMessageId: MessageId.make(name),
+      ...runFields,
+    });
+    yield* store.apply(runEvent(`run:${name}`, "run.created", run));
+    const message = makeMessage(threadId, run.userMessageId, at, {
+      role: "user",
+      runId: run.id,
+      ...messageFields,
+    });
+    yield* store.apply(messageUpdatedEvent(`message:${name}`, message));
+    if (run.freshContext && message.scheduledTaskId) {
+      yield* store.apply(
+        turnItemUpdatedEvent(`prompt:${name}`, {
+          id: TurnItemId.make(name),
+          threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: null,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+          type: "user_message",
+          createdBy: message.createdBy,
+          creationSource: message.creationSource,
+          messageId: message.id,
+          scheduledTaskId: message.scheduledTaskId,
+          inputIntent: "turn_start",
+          text: message.text,
+          attachments: [],
+        }),
+      );
+    }
+  });
+  const read = (recentMessageLimit: number) =>
+    store
+      .getThreadRecords(threadId, ["messages"], {
+        assignmentMessagesOnly: true,
+        recentMessageLimit,
+      })
+      .pipe(Effect.map(({ messages }) => messages.map((message) => message.id)));
+  return { add, read };
+});
+
+it.effect("assignment messages respect clear and discard abandoned prompts before limiting", () =>
+  Effect.gen(function* () {
+    const { add, read } = yield* assignmentHistory(ThreadId.make("thread:clear"));
+    yield* add("before-clear");
+    yield* add("new-assignment", { freshContext: true });
+    yield* add("mobile-correction", {}, { creationSource: "mobile" });
+    yield* add("rollback", { status: "rolled_back", freshContext: true });
+    yield* add("cancelled", { status: "cancelled" });
+    yield* add("never-started", { status: "cancelled", startedAt: null, freshContext: true });
+    yield* add("failed-before-start", { status: "failed", startedAt: null });
+    yield* add("queued", { status: "queued", freshContext: true });
+    yield* add("orphan", {}, { runId: null });
+    yield* add("missing", {}, { runId: RunId.make("missing-run") });
+    assert.deepEqual(yield* read(20), ["new-assignment", "mobile-correction"]);
+    assert.deepEqual(yield* read(1), ["mobile-correction"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "assignment messages retain direct Bot input across fresh schedules and automatic turns",
+  () =>
+    Effect.gen(function* () {
+      const { add, read } = yield* assignmentHistory(ThreadId.make("thread:bot"), "bot");
+      yield* add("direct");
+      yield* add(
+        "agent-schedule",
+        {},
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          scheduledTaskId: ScheduledTaskId.make("agent"),
+        },
+      );
+      yield* add(
+        "webhook",
+        { freshContext: true },
+        {
+          createdBy: "user",
+          creationSource: "web",
+          scheduledTaskId: ScheduledTaskId.make("webhook"),
+        },
+      );
+      for (let index = 0; index < 49; index++) {
+        yield* add(`automatic-${index}`, {}, { createdBy: "agent", creationSource: "server" });
+      }
+      assert.deepEqual(yield* read(6), ["direct"]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["scheduled fresh", "scheduled in place", "direct fresh"] as const)(
+  "assignment messages isolate steers on provider wakes by session opener (%s)",
+  (opener) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:provider-wake");
+      const { add, read } = yield* assignmentHistory(threadId, "bot");
+      const now = yield* DateTime.now;
+      const providerThreadId = ProviderThreadId.make("provider:wake");
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:provider",
+          makeProviderThread(threadId, providerThreadId, now, {
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 3,
+          }),
+        ),
+      );
+      yield* add(
+        "opener",
+        { providerThreadId, freshContext: opener !== "scheduled in place" },
+        opener === "direct fresh" ? {} : { scheduledTaskId: ScheduledTaskId.make("schedule") },
+      );
+      yield* add("wake", { providerThreadId }, { createdBy: "agent", creationSource: "provider" });
+      yield* store.apply(
+        messageUpdatedEvent(
+          "event:steer",
+          makeMessage(
+            threadId,
+            MessageId.make("steer"),
+            DateTime.add(now, { milliseconds: 2500 }),
+            {
+              role: "user",
+              runId: RunId.make("wake"),
+            },
+          ),
+        ),
+      );
+      assert.deepEqual(yield* read(1), opener === "scheduled fresh" ? [] : ["steer"]);
+      // A provider switch or a schedule-only thread can reuse this same session
+      // for an ordinary new user turn. Its own first prompt establishes ownership.
+      yield* add("standalone", { providerThreadId }, { creationSource: "mobile" });
+      assert.deepEqual(yield* read(1), ["standalone"]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  "recovery",
+  "rewound opener",
+  "rewound on main",
+  "stopped before start",
+  "async side",
+  "async main",
+] as const)("assignment messages follow notification ownership after %s", (scenario) =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:recovery-wakes");
+    const { add, read } = yield* assignmentHistory(threadId, "bot");
+    const now = yield* DateTime.now;
+    const main = ProviderThreadId.make("main");
+    const dedicated = scenario === "recovery" || scenario === "rewound opener";
+    const providerThreadId = dedicated ? ProviderThreadId.make("recovery") : main;
+    yield* store.apply(
+      providerThreadUpdatedEvent(
+        "event:provider",
+        makeProviderThread(threadId, providerThreadId, now, {
+          firstRunOrdinal: dedicated ? 3 : 1,
+          lastRunOrdinal: 5,
+        }),
+      ),
+    );
+    yield* add("main", { providerThreadId: main });
+    yield* add(
+      "side",
+      {
+        providerThreadId: ProviderThreadId.make("side"),
+        freshContext: true,
+        status: scenario.startsWith("async") ? "completed" : "failed",
+      },
+      {
+        createdBy: "agent",
+        creationSource: "mcp",
+        scheduledTaskId: ScheduledTaskId.make("schedule"),
+      },
+    );
+    const server = { createdBy: "agent", creationSource: "server" } as const;
+    if (scenario === "async side" || scenario === "async main") {
+      const id = RuntimeRequestId.make("question");
+      const nodeId = NodeId.make("question");
+      const runId = RunId.make(scenario === "async side" ? "side" : "main");
+      yield* store.apply(
+        nodeUpdatedEvent(
+          "event:question",
+          makeNode(threadId, nodeId, now, {
+            runId,
+            kind: "user_input_request",
+            runtimeRequestId: id,
+            status: "completed",
+          }),
+        ),
+      );
+      yield* store.apply({
+        id: EventId.make("event:answer"),
+        type: "runtime-request.updated",
+        threadId,
+        runId,
+        nodeId,
+        occurredAt: now,
+        payload: {
+          id,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "resolved",
+          createdAt: now,
+          resolvedAt: now,
+          responseCapability: { type: "message" },
+          answers: { choice: "yes" },
+        },
+      });
+      yield* add("async-answer:question", { providerThreadId }, { creationSource: "server" });
+    } else if (scenario === "stopped before start") {
+      yield* add(
+        "retry",
+        {
+          providerThreadId,
+          status: "interrupted",
+          startedAt: null,
+          usageLimitContinuationOfRunId: RunId.make("side"),
+        },
+        server,
+      );
+    } else {
+      yield* add(
+        "resume",
+        {
+          providerThreadId,
+          status: scenario === "recovery" ? "completed" : "rolled_back",
+          manualContinuationOfRunId: RunId.make("side"),
+        },
+        server,
+      );
+    }
+    const wake = {
+      createdBy: "agent",
+      creationSource: "provider",
+      notification: {
+        source: { kind: "background_task" },
+        outcome: "updated",
+        summary: "Background update",
+      },
+    } as const;
+    yield* add("wake", { providerThreadId }, wake);
+    const at = DateTime.add(now, { milliseconds: 4500 });
+    const runId = RunId.make("wake");
+    const steer = makeMessage(threadId, MessageId.make("steer"), at, { role: "user", runId });
+    yield* store.apply(messageUpdatedEvent("event:steer", steer));
+    const item = {
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      status: "completed",
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+    } as const;
+    yield* store.apply(
+      turnItemUpdatedEvent("event:notification", {
+        ...item,
+        id: TurnItemId.make("notification"),
+        ordinal: 4,
+        type: "notification",
+        ...wake.notification,
+      }),
+    );
+    if (scenario === "recovery")
+      yield* store.apply(
+        turnItemUpdatedEvent("event:input", {
+          ...item,
+          id: TurnItemId.make("steer"),
+          ordinal: 5,
+          type: "user_message",
+          createdBy: steer.createdBy,
+          creationSource: steer.creationSource,
+          messageId: steer.id,
+          inputIntent: "steer",
+          text: steer.text,
+          attachments: [],
+        }),
+      );
+    yield* add("next", { providerThreadId }, wake);
+    yield* store.apply(
+      messageUpdatedEvent(
+        "event:next",
+        makeMessage(
+          threadId,
+          MessageId.make("next-steer"),
+          DateTime.add(now, { milliseconds: 5500 }),
+          { role: "user", runId: RunId.make("next") },
+        ),
+      ),
+    );
+    const side = dedicated || scenario === "async side";
+    assert.deepEqual(
+      [...(yield* read(10))].sort(),
+      side ? ["main"] : ["main", "next-steer", "steer"],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

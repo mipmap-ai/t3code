@@ -46,12 +46,15 @@ interface PromptContext {
   readonly cwd: string;
 }
 
+const mcpConfig = '{"mcpServers":{"server":{"command":"do-not-run"}}}';
+
 const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* (
   options: {
     readonly outputs?: ReadonlyArray<string>;
     readonly prompt?: (context: PromptContext) => Effect.Effect<AcpSchema.PromptResponse, AcpError>;
     readonly sessionId?: string;
     readonly startupSkills?: boolean;
+    readonly prepareMcp?: boolean;
     readonly initialModel?: string;
     readonly rejectThinkingUpdate?: boolean;
   } = {},
@@ -79,6 +82,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     promptThinkingLevels: [] as Array<string>,
     thinkingUpdates: [] as Array<string>,
     nativeFilesAtClose: [] as Array<boolean>,
+    starts: 0,
     cancellations: 0,
   };
   const outputs = [...(options.outputs ?? ['{"title":"Repair login"}'])];
@@ -94,6 +98,13 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     Effect.gen(function* () {
       const events = yield* Queue.unbounded<AcpSessionRuntime.AcpSessionRuntimeEvent>();
       state.workspaces.push(cwd);
+      if (options.prepareMcp) {
+        const config = path.join(profileDirectory, "config");
+        yield* fs.makeDirectory(config, { recursive: true }).pipe(Effect.orDie);
+        yield* fs
+          .writeFileString(path.join(config, "mcp_config.json"), mcpConfig)
+          .pipe(Effect.orDie);
+      }
       expect(yield* fs.readDirectory(cwd).pipe(Effect.orDie)).toEqual([]);
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
@@ -108,6 +119,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
       return {
         start: () =>
           Effect.gen(function* () {
+            state.starts += 1;
             if (options.startupSkills) {
               for (const directory of [".agents", ".gemini"]) {
                 yield* fs.makeDirectory(path.join(cwd, directory, "skills"), { recursive: true });
@@ -487,7 +499,7 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
     },
     {
       name: "mcp_config.json",
-      value: '{"mcpServers":{"server":{"command":"do-not-run"}}}',
+      value: mcpConfig,
       available: false,
     },
     { name: "hooks.json", value: "{}", available: true },
@@ -503,6 +515,42 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
         .pipe(Effect.exit);
       expect(Exit.isSuccess(result)).toBe(available);
       expect(fixture.state.workspaces.length).toBe(available ? 1 : 0);
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("blocks a server added during profile preparation before the helper starts", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({ prepareMcp: true });
+      const result = yield* fixture.textGeneration.generateBotReply!({
+        cwd: fixture.projectDirectory,
+        modelSelection,
+        projectId: ProjectId.make("bot-question"),
+        prompt: "Review the previous run.",
+      }).pipe(Effect.exit);
+      expect(fixture.state.workspaces).toHaveLength(1);
+      expect(fixture.state.starts).toBe(0);
+      expect(fixture.state.prompts).toEqual([]);
+      expect(Exit.isFailure(result)).toBe(true);
+      yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect.each([
+    { value: mcpConfig, available: false },
+    { value: '{"mcpServers":{}}', available: true },
+  ])("checks plugin configuration before startup, available=$available", ({ value, available }) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture();
+      const plugin = fixture.path.join(fixture.profileDirectory, "config", "plugins", "example");
+      yield* fixture.fs.makeDirectory(plugin, { recursive: true });
+      yield* fixture.fs.writeFileString(fixture.path.join(plugin, "plugin.json"), "{}");
+      yield* fixture.fs.writeFileString(fixture.path.join(plugin, "mcp_config.json"), value);
+      const result = yield* fixture.textGeneration
+        .generateThreadTitle(fixture.titleInput)
+        .pipe(Effect.exit);
+      expect(fixture.state.starts).toBe(available ? 1 : 0);
+      expect(Exit.isSuccess(result)).toBe(available);
       yield* fixture.assertCleaned;
     }),
   );

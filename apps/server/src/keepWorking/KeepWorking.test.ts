@@ -1,0 +1,1689 @@
+import { assert, it } from "@effect/vitest";
+import {
+  CheckpointId,
+  CheckpointScopeId,
+  CommandId,
+  EnvironmentId,
+  EventId,
+  NodeId,
+  RuntimeRequestId,
+  ProviderSessionId,
+  ProviderThreadId,
+  GuestMessageId,
+  MessageId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import {
+  TEST_PROVIDER_DRIVER,
+  TEST_MODEL_SELECTION,
+  makeNode,
+  nodeUpdatedEvent,
+  makeMessage,
+  makeProviderThread,
+  makeRun,
+  makeThread,
+  messageUpdatedEvent,
+  providerThreadUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import * as ProviderTurnStartFixtures from "../../testkit/ProviderTurnStartFixtures.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { EffectOutboxV2 } from "../orchestration-v2/EffectOutbox.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as KeepWorking from "./KeepWorking.ts";
+
+const threadId = ThreadId.make("thread:keep-working");
+const at = "2026-11-06T12:00:00.000Z";
+const assignment = "Build the parser and exercise it.";
+
+function runtime(answer: (prompt: string) => Effect.Effect<string>) {
+  const databaseLayer = SqlitePersistence.layerMemory;
+  return Layer.mergeAll(
+    databaseLayer,
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "keep-working" },
+      ProviderAdapterRegistry.layerSingle(
+        McpToolkitSupport.makeScriptedProviderAdapter({
+          ...TEST_MODEL_SELECTION,
+          driver: TEST_PROVIDER_DRIVER,
+          cwd: process.cwd(),
+          capabilities: CodexProviderCapabilities,
+          turns: [],
+        }),
+      ),
+      {
+        databaseLayer,
+        runEffectWorker: false,
+        textGeneration: {
+          generateBotReply: ({ prompt }) =>
+            answer(prompt).pipe(Effect.map((answer) => ({ answer }))),
+        },
+      },
+    ),
+    ProviderTurnStartFixtures.layer,
+  );
+}
+
+const seed = Effect.gen(function* () {
+  yield* TestClock.setTime(Date.parse(at));
+  const now = yield* DateTime.now;
+  const sink = yield* EventSink.EventSinkV2;
+  const thread = makeThread(threadId, now);
+  yield* (yield* ProjectService.ProjectService).bootstrap({
+    commandId: CommandId.make("command:bootstrap"),
+    projectId: thread.projectId,
+    title: "Replay",
+    workspaceRoot: process.cwd(),
+  });
+  const runId = RunId.make("run:initial");
+  const run = makeRun(threadId, runId, now);
+  yield* sink.write({
+    events: [
+      threadCreatedEvent("event:thread", thread, now),
+      runEvent("event:run", "run.created", run, now),
+      messageUpdatedEvent(
+        "event:request",
+        makeMessage(threadId, run.userMessageId, now, {
+          runId,
+          role: "user",
+          text: assignment,
+        }),
+      ),
+      messageUpdatedEvent(
+        "event:answer",
+        makeMessage(threadId, MessageId.make("message:reply"), now, {
+          runId,
+          text: "I built the parser.",
+        }),
+      ),
+    ],
+  });
+});
+
+const worker = KeepWorking.layer.pipe(Layer.provide(Scheduler.layer));
+const enable = Effect.gen(function* () {
+  const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+  yield* control.set({ threadId, enabled: true });
+  return control;
+});
+const readThread = Effect.gen(function* () {
+  return yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadRecords(threadId, [
+    "messages",
+    "runs",
+  ]);
+});
+
+it.effect("services another thread while a slow review holds one of four slots", () => {
+  const other = ThreadId.make("thread:other");
+  let slowReviews = 0;
+  let released = false;
+  return Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    yield* TestClock.adjust("5 seconds");
+    assert.equal(slowReviews, 1);
+    const now = yield* DateTime.now;
+    const thread = makeThread(other, now, { projectId: makeThread(threadId, now).projectId });
+    const run = makeRun(other, RunId.make("run:other"), now);
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        threadCreatedEvent("event:other", thread, now),
+        runEvent("event:other-run", "run.created", run, now),
+        messageUpdatedEvent(
+          "event:other-request",
+          makeMessage(other, run.userMessageId, now, {
+            role: "user",
+            runId: run.id,
+            text: "Independent request",
+          }),
+        ),
+      ],
+    });
+    yield* control.set({ threadId: other, enabled: true });
+    yield* TestClock.adjust("10 seconds");
+    assert.equal((yield* control.get({ threadId: other })).status, "needsInput");
+    assert.equal(slowReviews, 1);
+    yield* control.set({ threadId, enabled: false });
+    yield* TestClock.adjust("5 seconds");
+    assert.isTrue(released, "disabling frees the slot before the provider timeout");
+  }).pipe(
+    Effect.provide(
+      runtime((prompt) =>
+        Effect.suspend(() => {
+          if (prompt.includes("Independent request")) return Effect.succeed("INPUT Which fixture?");
+          slowReviews++;
+          return Effect.never.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                released = true;
+              }),
+            ),
+          );
+        }),
+      ),
+    ),
+  );
+});
+
+const permissionUpdates = Effect.gen(function* () {
+  const sink = yield* EventSink.EventSinkV2;
+  const createdAt = yield* DateTime.now;
+  let sequence = 0;
+  return Effect.fnUntraced(function* (
+    status: "pending" | "resolved",
+    decision?: "accept" | "decline",
+  ) {
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:" + status + ++sequence),
+          type: "runtime-request.updated",
+          threadId,
+          runId: RunId.make("run:initial"),
+          occurredAt: now,
+          payload: {
+            id: RuntimeRequestId.make("request:approval"),
+            nodeId: NodeId.make("node:approval"),
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "command",
+            status,
+            ...(decision === undefined ? {} : { decision }),
+            responseCapability: {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("session:approval"),
+            },
+            createdAt,
+            resolvedAt: status === "pending" ? null : now,
+          },
+        },
+      ],
+    });
+  });
+});
+
+it.effect.each(["disable", "accept", "decline", "stale run"] as const)(
+  "handles a late %s while the automatic message is waiting for dispatch planning",
+  (action) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const manager = yield* ThreadManagement.ThreadManagementService;
+      const ready = yield* Deferred.make<void>();
+      let attempts = 0;
+      const control = Context.get(
+        yield* Layer.build(worker).pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ...manager,
+            dispatch: (command) =>
+              Effect.gen(function* () {
+                attempts++;
+                yield* Deferred.await(ready);
+                if (action === "stale run" && command.type === "message.dispatch") {
+                  return yield* manager.dispatch({
+                    ...command,
+                    keepWorkingAfterRunId: RunId.make("run:stale"),
+                  });
+                }
+                return yield* manager.dispatch(command);
+              }),
+          }),
+        ),
+        KeepWorking.KeepWorking,
+      );
+      yield* control.set({ threadId, enabled: true });
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(attempts, 1);
+      if (action === "stale run") {
+        yield* Deferred.succeed(ready, undefined);
+        yield* TestClock.adjust("2 minutes");
+        assert.equal(attempts, 1);
+        assert.equal((yield* control.get({ threadId })).status, "blocked");
+        assert.equal((yield* readThread).runs.length, 1);
+        return;
+      }
+      if (action !== "disable") {
+        const update = yield* permissionUpdates;
+        yield* update("pending");
+        yield* Deferred.succeed(ready, undefined);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal((yield* control.get({ threadId })).status, "needsInput");
+        assert.equal(attempts, 1);
+        yield* update("resolved", action);
+        yield* TestClock.adjust("2 minutes");
+        const approved = action === "accept";
+        assert.equal(attempts, approved ? 2 : 1);
+        assert.equal((yield* readThread).runs.length, approved ? 2 : 1);
+        assert.equal(
+          (yield* control.get({ threadId })).status,
+          approved ? "working" : "needsInput",
+        );
+        return;
+      }
+      yield* control
+        .set({ threadId, enabled: false })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* control.get({ threadId })).status, "off");
+      yield* Deferred.succeed(ready, undefined);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Run tests")))),
+);
+
+it.effect.each(["during", "after"] as const)(
+  "rechecks the same run when a permission clears %s verification",
+  (when) =>
+    Effect.gen(function* () {
+      const answer = yield* Deferred.make<string>();
+      let calls = 0;
+      yield* Effect.gen(function* () {
+        yield* seed;
+        const control = yield* enable;
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(calls, 2);
+        const update = yield* permissionUpdates;
+        yield* update("pending");
+        if (when === "during") yield* update("resolved");
+        yield* Deferred.succeed(answer, "DONE All checks passed.");
+        yield* TestClock.adjust("10 seconds");
+        if (when === "after") {
+          assert.equal((yield* control.get({ threadId })).status, "needsInput");
+          assert.equal(calls, 2);
+          yield* update("resolved");
+          yield* TestClock.adjust("10 seconds");
+        }
+        assert.equal(calls, 3);
+        // A separate runtime permission does not answer the reviewer's question.
+        yield* update("pending");
+        yield* TestClock.adjust("10 seconds");
+        yield* update("resolved");
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(calls, 3);
+        assert.equal((yield* control.get({ threadId })).detail, "Which fixture?");
+        assert.equal((yield* readThread).runs.length, 1);
+      }).pipe(
+        Effect.provide(
+          runtime(() =>
+            Effect.suspend(() => {
+              calls++;
+              if (calls === 1) return Effect.succeed("DONE Parser complete.");
+              if (calls === 2) return Deferred.await(answer);
+              return Effect.succeed("INPUT Which fixture?");
+            }),
+          ),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "checks claimed completion independently and starts only one server-authored turn for missing evidence",
+  () => {
+    const prompts: string[] = [];
+    return Effect.gen(function* () {
+      yield* seed;
+      yield* enable;
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(prompts.length, 2);
+      assert.notEqual(prompts[0], prompts[1]);
+      assert.include(prompts[0] ?? "", "Build the parser and exercise it.");
+      assert.include(prompts[1] ?? "", "I built the parser.");
+      const { messages, runs } = yield* readThread;
+      assert.equal(runs.length, 2);
+      const continuation = messages.find(
+        (message) => message.role === "user" && message.createdBy === "agent",
+      );
+      assert.equal(continuation?.creationSource, "server");
+      assert.include(continuation?.text ?? "", "exercise the parser");
+    }).pipe(
+      Effect.provide(
+        runtime((prompt) =>
+          Effect.sync(() => {
+            prompts.push(prompt);
+            return prompts.length === 1 ? "DONE Parser built" : "VERIFY exercise the parser";
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect.each(["short snooze", "long snooze", "undo snooze"] as const)(
+  "keeps the dependency deadline separate from %s",
+  (mode) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      yield* TestClock.adjust("5 seconds");
+      const original = yield* control.get({ threadId });
+      assert.equal(original.status, "waiting");
+      const due = Date.parse(original.nextCheckAt!);
+      const until = due + (mode === "short snooze" ? -60_000 : 60_000);
+      yield* threads.dispatch({
+        type: "thread.snooze",
+        threadId,
+        commandId: CommandId.make("snooze"),
+        snoozedUntil: DateTime.formatIso(DateTime.makeUnsafe(until)),
+      });
+      yield* TestClock.adjust("5 seconds");
+      if (mode === "undo snooze") {
+        yield* threads.dispatch({
+          type: "thread.unsnooze",
+          reason: "user",
+          threadId,
+          commandId: CommandId.make("undo"),
+        });
+      }
+      const expected = mode === "long snooze" ? until : due;
+      const next = yield* control.get({ threadId });
+      assert.equal(Date.parse(next.nextCheckAt!), expected);
+      yield* TestClock.adjust(expected - DateTime.toEpochMillis(yield* DateTime.now) - 1);
+      assert.equal((yield* readThread).runs.length, 1);
+      yield* TestClock.adjust("6 seconds");
+      const { messages, runs } = yield* readThread;
+      assert.equal(runs.length, 2);
+      assert.include(
+        messages.find((message) => message.creationSource === "server")?.text ?? "",
+        "build 42",
+      );
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check build 42.")))),
+);
+
+it.effect.each(["3 minutes", "21 minutes"] as const)(
+  "respects the dependency deadline after restarting the worker %s later",
+  (delay) =>
+    Effect.gen(function* () {
+      yield* seed;
+      yield* Effect.gen(function* () {
+        const control = yield* enable;
+        yield* TestClock.adjust("5 seconds");
+        const state = yield* control.get({ threadId });
+        assert.equal(state.status, "waiting");
+        assert.isNotNull(state.nextCheckAt);
+      }).pipe(Effect.scoped);
+      yield* TestClock.adjust(delay);
+      assert.equal((yield* readThread).runs.length, 1);
+      const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      yield* TestClock.adjust("5 seconds");
+      const { messages, runs } = yield* readThread;
+      if (delay === "21 minutes") {
+        const state = yield* control.get({ threadId });
+        assert.equal(state.status, "blocked");
+        assert.isNull(state.nextCheckAt);
+        assert.equal(runs.length, 1);
+        return;
+      }
+      assert.equal(runs.length, 2);
+      assert.include(
+        messages.find((message) => message.creationSource === "server")?.text ?? "",
+        "build 42",
+      );
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check build 42.")))),
+);
+
+it.effect.each(["turning off", "a newer human message"] as const)(
+  "%s during a pending review invalidates its proposed follow-up",
+  (reason) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const reply = yield* Deferred.make<string>();
+      yield* Effect.gen(function* () {
+        yield* seed;
+        const control = yield* enable;
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(started);
+        if (reason === "turning off") {
+          yield* control.set({ threadId, enabled: false });
+        } else {
+          yield* (yield* ThreadManagement.ThreadManagementService).dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("command:human"),
+            messageId: MessageId.make("message:human"),
+            threadId,
+            createdBy: "user",
+            creationSource: "web",
+            text: "Explain the parser instead.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+        }
+        yield* Deferred.succeed(reply, "CONTINUE Run tests");
+        yield* TestClock.adjust("10 seconds");
+        const { runs, messages } = yield* readThread;
+        assert.equal(runs.length, reason === "turning off" ? 1 : 2);
+        assert.isFalse(messages.some((message) => message.creationSource === "server"));
+        if (reason === "turning off")
+          assert.equal((yield* control.get({ threadId })).status, "off");
+      }).pipe(
+        Effect.provide(
+          runtime(() =>
+            Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(reply))),
+          ),
+        ),
+      );
+    }),
+);
+
+it.effect.each([
+  { reply: "DONE Parser behavior verified.", status: "complete", reviews: 2 },
+  { reply: "", status: "blocked", reviews: 3 },
+  { reply: null, status: "blocked", reviews: 3 },
+] as const)(
+  "leaves a stable $status state without starting more work for reply $reply",
+  ({ reply, status, reviews }) => {
+    let calls = 0;
+    return Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      yield* TestClock.adjust("3 minutes");
+      const result = yield* control.get({ threadId });
+      assert.equal(result.status, status);
+      assert.isNull(result.nextCheckAt);
+      assert.equal(calls, reviews);
+      assert.equal((yield* readThread).runs.length, 1);
+    }).pipe(
+      Effect.provide(
+        runtime(() =>
+          Effect.sync(() => {
+            calls++;
+            if (reply === null) throw new Error("Reviewer threw.");
+            return reply;
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "retains the user's assignment beyond 48 automatic turns without promoting guest or generated messages",
+  () => {
+    const prompts: string[] = [];
+    return Effect.gen(function* () {
+      yield* seed;
+      const now = yield* DateTime.now;
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({
+        events: Array.from({ length: 51 }, (_, index) => {
+          const ordinal = index + 2;
+          const when = DateTime.add(now, { seconds: ordinal });
+          const runId = RunId.make(`run:continuation:${ordinal}`);
+          const guest = index === 49;
+          const run = makeRun(threadId, runId, when, {
+            ordinal,
+            userMessageId: MessageId.make(
+              guest ? "message:guest" : `keep-working:session:${ordinal}`,
+            ),
+          });
+          return [
+            runEvent(`event:run:${ordinal}`, "run.created", run, when),
+            messageUpdatedEvent(
+              `event:request:${ordinal}`,
+              makeMessage(threadId, run.userMessageId, when, {
+                runId,
+                role: "user",
+                ...(guest
+                  ? {
+                      text: "guest-only suggestion",
+                      context: {
+                        version: 1,
+                        records: [],
+                        guest: {
+                          guestMessageId: GuestMessageId.make("guest:message"),
+                          name: "Visitor",
+                          text: "guest-only suggestion",
+                        },
+                      },
+                    }
+                  : { createdBy: "agent", creationSource: "server", text: "automatic suggestion" }),
+              }),
+            ),
+          ];
+        }).flat(),
+      });
+      yield* TestClock.adjust("1 minute");
+      const control = yield* enable;
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* control.get({ threadId })).status, "needsInput");
+      assert.equal(prompts.length, 1);
+      assert.include(prompts[0] ?? "", "Build the parser and exercise it.");
+      assert.notInclude(prompts[0] ?? "", "guest-only suggestion");
+      assert.notInclude(prompts[0] ?? "", "automatic suggestion");
+    }).pipe(
+      Effect.provide(
+        runtime((prompt) =>
+          Effect.sync(() => {
+            prompts.push(prompt);
+            return "INPUT Which fixture is correct?";
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+const appendDirect = Effect.fnUntraced(function* (texts: readonly string[], freshContext = false) {
+  const now = yield* DateTime.now;
+  yield* (yield* EventSink.EventSinkV2).write({
+    events: texts.flatMap((text, index) => {
+      const ordinal = index + 2;
+      const when = DateTime.add(now, { seconds: index + 1 });
+      const run = makeRun(threadId, RunId.make(`run:direct:${ordinal}`), when, {
+        ordinal,
+        freshContext,
+      });
+      return [
+        runEvent(`event:direct:${ordinal}`, "run.created", run, when),
+        messageUpdatedEvent(
+          `event:message:${ordinal}`,
+          makeMessage(threadId, run.userMessageId, when, { runId: run.id, role: "user", text }),
+        ),
+      ];
+    }),
+  });
+  yield* TestClock.adjust(`${texts.length} seconds`);
+});
+
+it.effect("keeps the entire seventh most recent instruction in both reviews", () => {
+  const instruction = "a".repeat(1200) + "Exercise malformed input too." + "b".repeat(1200);
+  const prompts: string[] = [];
+  return Effect.gen(function* () {
+    yield* seed;
+    yield* appendDirect([instruction, ...Array<string>(6).fill("status?")]);
+    yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    assert.equal(prompts.length, 2);
+    assert.notEqual(prompts[0], prompts[1]);
+    for (const prompt of prompts) assert.include(prompt, instruction);
+  }).pipe(
+    Effect.provide(
+      runtime((prompt) =>
+        Effect.sync(() => {
+          prompts.push(prompt);
+          return "DONE Parser verified.";
+        }),
+      ),
+    ),
+  );
+});
+
+it.effect.each([
+  { limit: "32,001 characters", texts: ["x".repeat(32_001 - assignment.length)] },
+  { limit: "257 instructions", texts: Array<string>(256).fill("status?") },
+])("requires input without review or dispatch for $limit of direct history", ({ texts }) => {
+  let calls = 0;
+  return Effect.gen(function* () {
+    yield* seed;
+    yield* appendDirect(texts);
+    const control = yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    assert.equal((yield* control.get({ threadId })).status, "needsInput");
+    assert.equal(calls, 0);
+    assert.equal((yield* readThread).runs.length, texts.length + 1);
+  }).pipe(
+    Effect.provide(
+      runtime(() =>
+        Effect.sync(() => {
+          calls++;
+          return "CONTINUE Run tests.";
+        }),
+      ),
+    ),
+  );
+});
+
+it.effect.each([
+  { source: "coordinator", result: "PARALLEL" },
+  { source: "coordinator", result: "INPUT" },
+  { source: "verifier", result: "PARALLEL" },
+  { source: "verifier", result: "INPUT" },
+] as const)(
+  "checks a split from the $source and respects the evidence reviewer's $result decision",
+  ({ source, result }) => {
+    const reviewers = new Set<string>();
+    return Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(reviewers.size, 2);
+      const { messages, runs } = yield* readThread;
+      if (result === "INPUT") {
+        assert.equal((yield* control.get({ threadId })).status, "needsInput");
+        assert.equal(runs.length, 1);
+      } else {
+        assert.equal(runs.length, 2);
+        const followup = messages.find((message) => message.creationSource === "server");
+        assert.include(followup?.text ?? "", "Separate parser and tests");
+        assert.include(followup?.text ?? "", "Verify invalid inputs");
+      }
+    }).pipe(
+      Effect.provide(
+        runtime((prompt) =>
+          Effect.gen(function* () {
+            if (source === "verifier" && prompt.startsWith("You are Ultra"))
+              return "DONE Parser complete.";
+            const plan = prompt.startsWith("Plan independent work");
+            if (!plan && !prompt.startsWith("Independently identify"))
+              return "PARALLEL Split implementation and tests";
+            reviewers.add(plan ? "plan" : "audit");
+            yield* Effect.sleep("1 second");
+            assert.equal(reviewers.size, 2);
+            return plan ? "PARALLEL Separate parser and tests" : result + " Verify invalid inputs";
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect("resets the old wait when a new human assignment starts before the next check", () => {
+  const prompts: string[] = [];
+  return Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    assert.equal((yield* control.get({ threadId })).status, "waiting");
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const runId = RunId.make("run:next-human");
+    const run = makeRun(threadId, runId, now, { ordinal: 2, status: "running" });
+    yield* sink.write({
+      events: [
+        runEvent("event:human-start", "run.created", run, now),
+        messageUpdatedEvent(
+          "event:human-request",
+          makeMessage(threadId, run.userMessageId, now, {
+            runId,
+            role: "user",
+            text: "Check a different build.",
+          }),
+        ),
+      ],
+    });
+    yield* TestClock.adjust("21 minutes");
+    assert.equal((yield* control.get({ threadId })).status, "working");
+    const finished = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        runEvent(
+          "event:human-finished",
+          "run.updated",
+          { ...run, status: "completed", completedAt: finished },
+          finished,
+        ),
+      ],
+    });
+    yield* TestClock.adjust("65 seconds");
+    assert.equal(prompts.length, 2);
+    assert.include(prompts[1] ?? "", "Check a different build.");
+    assert.include(prompts[1] ?? "", '"previousAction":""');
+    assert.equal((yield* control.get({ threadId })).status, "waiting");
+    assert.equal((yield* readThread).runs.length, 2);
+  }).pipe(
+    Effect.provide(
+      runtime((prompt) =>
+        Effect.sync(() => {
+          prompts.push(prompt);
+          return "WAIT Check the current build.";
+        }),
+      ),
+    ),
+  );
+});
+
+it.effect.each([
+  "decline",
+  "correction",
+  "correction then status",
+  "answer after clear",
+  "decline then status",
+  "decline then manual compaction",
+  "decline then manual compaction then status",
+  "decline then fresh assignment",
+  "schedule",
+  "scheduled restart",
+  "rollback",
+  "side answer",
+] as const)("respects a later %s before continuing a direct assignment", (kind) => {
+  const prompts: string[] = [];
+  return Effect.gen(function* () {
+    yield* seed;
+    const cleared = kind === "answer after clear";
+    if (cleared) yield* appendDirect(["Check another build."], true);
+    yield* TestClock.adjust("1 second");
+    const now = yield* DateTime.now;
+    const sink = yield* EventSink.EventSinkV2;
+    const declined = kind.startsWith("decline");
+    const response = declined ? "Wrong fixture." : "Use only local fixtures.";
+    const status = kind.endsWith("then status");
+    const compact = kind.includes("manual compaction");
+    const fresh = kind === "decline then fresh assignment";
+    const discarded = kind === "rollback" || kind === "side answer";
+    const side = kind === "scheduled restart" || kind === "side answer" || kind === "schedule";
+    if (side || discarded) {
+      const run = makeRun(threadId, RunId.make("run:schedule"), now, {
+        ordinal: 2,
+        freshContext: side,
+        ...(kind === "rollback" ? { status: "rolled_back" as const } : {}),
+      });
+      yield* sink.write({
+        events: [
+          runEvent("event:schedule", "run.created", run, now),
+          messageUpdatedEvent(
+            "event:scheduled-message",
+            makeMessage(threadId, run.userMessageId, now, {
+              runId: run.id,
+              role: "user",
+              createdBy: "agent",
+              creationSource: "mcp",
+              ...(side ? { scheduledTaskId: ScheduledTaskId.make("task:scheduled") } : {}),
+              text: "External delivery",
+            }),
+          ),
+        ],
+      });
+      if (side) {
+        yield* sink.write({
+          events: [
+            turnItemUpdatedEvent("event:scheduled-prompt", {
+              id: TurnItemId.make("scheduled-prompt"),
+              threadId,
+              runId: run.id,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "user_message",
+              createdBy: "agent",
+              creationSource: "mcp",
+              messageId: run.userMessageId,
+              scheduledTaskId: ScheduledTaskId.make("task:scheduled"),
+              inputIntent: "turn_start",
+              text: "External delivery",
+              attachments: [],
+            }),
+          ],
+        });
+      }
+      if (kind !== "schedule") {
+        const next = makeRun(threadId, RunId.make("run:resume"), now, {
+          ordinal: 3,
+          ...(kind === "scheduled restart" ? { restartContinuationOfRunId: run.id } : {}),
+        });
+        yield* sink.write({
+          events: [
+            runEvent("event:resume", "run.created", next, now),
+            messageUpdatedEvent(
+              "event:resume-message",
+              makeMessage(threadId, next.userMessageId, now, {
+                runId: next.id,
+                role: "user",
+                createdBy: "agent",
+                creationSource: "server",
+                text: "Resume the existing conversation.",
+              }),
+            ),
+          ],
+        });
+      }
+    }
+    if (!side || discarded) {
+      const runId = RunId.make(discarded ? "run:schedule" : "run:initial");
+      const id = RuntimeRequestId.make("request:resolved");
+      // A message-based question stays on its original node when its answer
+      // goes to a separate run. Neither run alone establishes eligibility.
+      const nodeId = NodeId.make("node:resolved");
+      const original = RunId.make("run:initial");
+      const split = cleared || kind === "rollback";
+      const answer = makeRun(threadId, RunId.make("run:async"), now, {
+        ordinal: 3,
+        userMessageId: MessageId.make("async-answer:" + id),
+      });
+      if (split) {
+        const question = makeNode(threadId, nodeId, DateTime.makeUnsafe(Date.parse(at)), {
+          runId: original,
+          kind: "user_input_request",
+          runtimeRequestId: id,
+          status: "completed",
+          completedAt: now,
+        });
+        yield* sink.write({
+          events: [
+            nodeUpdatedEvent("event:question", question, now),
+            ...(cleared ? [runEvent("event:async", "run.created", answer)] : []),
+          ],
+        });
+      }
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:resolved"),
+            type: "runtime-request.updated",
+            threadId,
+            runId: split ? original : runId,
+            occurredAt: now,
+            payload: {
+              id,
+              nodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              status: "resolved",
+              createdAt: split ? DateTime.makeUnsafe(Date.parse(at)) : now,
+              resolvedAt: now,
+              responseCapability: { type: "message" },
+              ...(declined
+                ? {
+                    kind: "command" as const,
+                    decision: "decline" as const,
+                    feedback: response,
+                  }
+                : {
+                    kind: "user_input" as const,
+                    answers: { choice: response },
+                  }),
+            },
+          },
+          messageUpdatedEvent(
+            "event:correction",
+            makeMessage(
+              threadId,
+              MessageId.make((declined ? "approval-feedback:" : "async-answer:") + id),
+              now,
+              {
+                role: "user",
+                creationSource: "server",
+                runId: cleared ? answer.id : runId,
+                text: response,
+              },
+            ),
+          ),
+        ],
+      });
+    }
+    if (kind === "decline") {
+      yield* TestClock.adjust("1 second");
+      const later = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          messageUpdatedEvent(
+            "event:unrelated",
+            makeMessage(threadId, MessageId.make("async-answer:other"), later, {
+              role: "user",
+              runId: RunId.make("run:initial"),
+              creationSource: "mobile",
+              text: "The blue fixture.",
+            }),
+          ),
+        ],
+      });
+    }
+    if (compact || status) {
+      yield* appendDirect([...(compact ? [" /COMPACT "] : []), ...(status ? ["status?"] : [])]);
+    }
+    if (fresh) yield* appendDirect(["Check a different build."], true);
+    const control = yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    if (status) {
+      assert.equal(prompts.length, 1);
+      const prompt = prompts[0] ?? "";
+      if (declined) assert.include(prompt, "User refused");
+      assert.notInclude(prompt, "/COMPACT");
+      assert.include(prompt, response);
+      assert.isBelow(prompt.indexOf(response), prompt.indexOf("status?"));
+    } else if (fresh) {
+      assert.equal(prompts.length, 1);
+      assert.include(prompts[0] ?? "", "Check a different build.");
+      assert.notInclude(prompts[0] ?? "", "User refused");
+      assert.notInclude(prompts[0] ?? "", response);
+    } else if (kind === "correction") {
+      assert.equal(prompts.length, 1);
+      assert.include(prompts[0] ?? "", response);
+    } else if (discarded) {
+      assert.equal(prompts.length, 1);
+      assert.notInclude(prompts[0] ?? "", response);
+    } else {
+      assert.equal(prompts.length, 0);
+    }
+    assert.equal((yield* control.get({ threadId })).status, "needsInput");
+    assert.equal(
+      (yield* readThread).runs.length,
+      (kind === "schedule" || status || fresh ? 2 : side || discarded || cleared ? 3 : 1) +
+        Number(compact),
+    );
+  }).pipe(
+    Effect.provide(
+      runtime((prompt) =>
+        Effect.sync(() => {
+          prompts.push(prompt);
+          return kind === "decline then manual compaction"
+            ? "CONTINUE Retry the task."
+            : "INPUT Confirm fixture.";
+        }),
+      ),
+    ),
+  );
+});
+
+const inputEvents = (
+  run: ReturnType<typeof makeRun>,
+  now: DateTime.Utc,
+  text: string,
+  scheduled: boolean,
+  intent: "turn_start" | "steer" | "promoted_queued_to_steer" = "turn_start",
+) => {
+  const first = intent === "turn_start";
+  const key = run.ordinal + "-" + intent;
+  const messageId = first ? run.userMessageId : MessageId.make("message:" + key);
+  const origin = scheduled
+    ? ({
+        createdBy: "agent",
+        creationSource: "mcp",
+        scheduledTaskId: ScheduledTaskId.make("task:side"),
+      } as const)
+    : ({ createdBy: "user", creationSource: "web" } as const);
+  return [
+    messageUpdatedEvent(
+      "event:message:" + key,
+      makeMessage(threadId, messageId, now, { runId: run.id, role: "user", text, ...origin }),
+    ),
+    turnItemUpdatedEvent("event:item:" + key, {
+      ...origin,
+      id: TurnItemId.make("item:" + key),
+      threadId,
+      runId: run.id,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: run.ordinal * 100 + (first ? 0 : 1),
+      status: "completed",
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "user_message",
+      messageId,
+      inputIntent: intent,
+      text,
+      attachments: [],
+    }),
+  ];
+};
+
+it.effect.each([
+  "queued fresh assignment",
+  "scheduled steer",
+  "promoted scheduled steer",
+  "human steer into a side session",
+  "human steer restarting a side session",
+] as const)("keeps the right assignment after a %s", (scenario) => {
+  const prompts: string[] = [];
+  return Effect.gen(function* () {
+    yield* seed;
+    const sink = yield* EventSink.EventSinkV2;
+    const queued = scenario === "queued fresh assignment";
+    const side = scenario.startsWith("human");
+    const now = yield* DateTime.now;
+    const atSecond = (seconds: number) => DateTime.add(now, { seconds });
+    const run = makeRun(threadId, RunId.make("run:active"), atSecond(1), {
+      ordinal: 2,
+      status: "running",
+      freshContext: side,
+    });
+    const next = makeRun(threadId, RunId.make("run:next"), atSecond(queued ? 2 : 6), {
+      ordinal: 3,
+      freshContext: queued,
+      ...(queued
+        ? { status: "queued" as const, startedAt: null, completedAt: null, queuePosition: 1 }
+        : {}),
+    });
+    const startNext = [
+      runEvent("event:next", "run.created", next),
+      ...inputEvents(next, next.requestedAt, "Check another build.", false),
+    ];
+    yield* sink.write({
+      events: [
+        runEvent("event:active", "run.created", run),
+        ...inputEvents(run, run.requestedAt, side ? "Send a digest." : "Test the CLI.", side),
+        ...(queued
+          ? startNext
+          : inputEvents(
+              run,
+              atSecond(2),
+              side ? "Limit the digest to today." : "Send a digest.",
+              !side,
+              scenario === "promoted scheduled steer" ? "promoted_queued_to_steer" : "steer",
+            )),
+      ],
+    });
+    if (!side) {
+      // This request opened and closed after the fresh prompt was queued, on the earlier run.
+      const id = RuntimeRequestId.make("request:choice");
+      const resolvedAt = atSecond(4);
+      const response = queued ? "No network." : "Use the local fixture.";
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:choice"),
+            type: "runtime-request.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: resolvedAt,
+            payload: {
+              id,
+              nodeId: NodeId.make("node:choice"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              status: "resolved",
+              createdAt: atSecond(3),
+              resolvedAt,
+              responseCapability: { type: "message" },
+              ...(queued
+                ? { kind: "command" as const, decision: "decline" as const, feedback: response }
+                : { kind: "user_input" as const, answers: { choice: response } }),
+            },
+          },
+          messageUpdatedEvent(
+            "event:choice-answer",
+            makeMessage(
+              threadId,
+              MessageId.make((queued ? "approval-feedback:" : "async-answer:") + id),
+              resolvedAt,
+              { role: "user", creationSource: "server", runId: run.id, text: response },
+            ),
+          ),
+        ],
+      });
+    }
+    yield* sink.write({
+      events: [
+        runEvent(
+          "event:end",
+          "run.updated",
+          {
+            ...run,
+            ...(scenario === "human steer restarting a side session"
+              ? { userMessageId: MessageId.make("message:2-steer") }
+              : {}),
+            status: "completed",
+            completedAt: atSecond(5),
+          },
+          atSecond(5),
+        ),
+        ...(side ? startNext : []),
+        ...(queued
+          ? [
+              runEvent(
+                "event:promoted",
+                "run.updated",
+                {
+                  ...next,
+                  status: "completed",
+                  queuePosition: null,
+                  startedAt: atSecond(6),
+                  completedAt: atSecond(7),
+                },
+                atSecond(7),
+              ),
+            ]
+          : []),
+      ],
+    });
+    yield* TestClock.adjust("8 seconds");
+    yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    assert.equal(prompts.length, 1);
+    const review = JSON.parse(prompts[0]!.split("\n").at(-1)!);
+    assert.deepEqual(
+      review.instructions,
+      queued
+        ? ["Check another build."]
+        : side
+          ? [assignment, "Check another build."]
+          : [
+              assignment,
+              "Test the CLI.",
+              "User response to a previous request: Use the local fixture.",
+            ],
+    );
+  }).pipe(
+    Effect.provide(
+      runtime((prompt) =>
+        Effect.sync(() => {
+          prompts.push(prompt);
+          return "INPUT Choose a fixture.";
+        }),
+      ),
+    ),
+  );
+});
+
+it.effect("resumes once when a registered child clears after thirty minutes", () => {
+  let calls = 0;
+  return Effect.gen(function* () {
+    yield* seed;
+    const sink = yield* EventSink.EventSinkV2;
+    const provider = makeProviderThread(
+      threadId,
+      ProviderThreadId.make("child"),
+      yield* DateTime.now,
+    );
+    yield* sink.write({
+      events: [
+        providerThreadUpdatedEvent("event:pending", {
+          ...provider,
+          pendingBackgroundTasks: [{ kind: "subagent", taskId: "child" }],
+        }),
+      ],
+    });
+    const control = yield* enable;
+    yield* TestClock.adjust("31 minutes");
+    const state = yield* control.get({ threadId });
+    assert.equal(state.status, "waiting");
+    assert.isNotNull(state.nextCheckAt);
+    assert.equal(calls, 0);
+    yield* sink.write({
+      events: [
+        providerThreadUpdatedEvent("event:clear", {
+          ...provider,
+          updatedAt: yield* DateTime.now,
+          pendingBackgroundTasks: [],
+        }),
+      ],
+    });
+    yield* TestClock.adjust("5 minutes");
+    assert.equal(calls, 1);
+    assert.equal((yield* readThread).runs.length, 2);
+  }).pipe(
+    Effect.provide(
+      runtime(() =>
+        Effect.sync(() => {
+          calls++;
+          return "VERIFY Check the remaining tests.";
+        }),
+      ),
+    ),
+  );
+});
+
+it.effect.each([true, false])(
+  "retains the refusal when queue order changes (items=%s)",
+  (items) => {
+    const prompts: string[] = [];
+    return Effect.gen(function* () {
+      yield* seed;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const at = (seconds: number) => DateTime.add(now, { seconds });
+      // Queue the status first, then start the newer assignment before it.
+      const first = makeRun(threadId, RunId.make("run:fresh"), at(2), {
+        ordinal: 3,
+        freshContext: true,
+        startedAt: at(3),
+        completedAt: at(5),
+      });
+      const last = makeRun(threadId, RunId.make("run:status"), at(1), {
+        ordinal: 4,
+        startedAt: at(6),
+        completedAt: at(7),
+      });
+      const inputs = (run: typeof first, text: string) => {
+        const [message] = inputEvents(run, run.requestedAt, text, false);
+        const [, item] = inputEvents(run, run.startedAt!, text, false);
+        return items ? [message!, item!] : [message!];
+      };
+      const id = RuntimeRequestId.make("request:order");
+      yield* sink.write({
+        events: [
+          runEvent("event:fresh", "run.created", first),
+          ...inputs(first, "Check the export."),
+          {
+            id: EventId.make("event:refused"),
+            type: "runtime-request.updated",
+            threadId,
+            runId: first.id,
+            occurredAt: at(4),
+            payload: {
+              id,
+              nodeId: NodeId.make("node:order"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              status: "resolved",
+              createdAt: at(3),
+              resolvedAt: at(4),
+              responseCapability: { type: "message" },
+              kind: "command",
+              decision: "decline",
+              feedback: "No upload.",
+            },
+          },
+          messageUpdatedEvent(
+            "event:denial",
+            makeMessage(threadId, MessageId.make("approval-feedback:" + id), at(4), {
+              role: "user",
+              creationSource: "server",
+              runId: first.id,
+              text: "No upload.",
+            }),
+          ),
+          runEvent("event:status", "run.created", last),
+          ...inputs(last, "Status?"),
+        ],
+      });
+      yield* TestClock.adjust("8 seconds");
+      yield* enable;
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(prompts.length, 1);
+      const { instructions } = JSON.parse(prompts[0]!.split("\n").at(-1)!);
+      assert.deepEqual(instructions, [
+        "Check the export.",
+        "User refused the previous request. Do not retry it. No upload.",
+        "Status?",
+      ]);
+    }).pipe(
+      Effect.provide(
+        runtime((prompt) =>
+          Effect.sync(() => {
+            prompts.push(prompt);
+            return "INPUT Which artifact?";
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect.each(["side", "main", "side retry", "main retry"] as const)(
+  "respects the provider session of an untagged background wake (%s)",
+  (kind) => {
+    let reviews = 0;
+    return Effect.gen(function* () {
+      yield* seed;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const side = kind.startsWith("side");
+      const retry = kind.endsWith("retry");
+      const mainId = ProviderThreadId.make("provider:main");
+      const sideId = ProviderThreadId.make("provider:scheduled");
+      const scheduled = makeRun(threadId, RunId.make("run:scheduled"), now, {
+        ordinal: 2,
+        freshContext: true,
+        providerThreadId: sideId,
+      });
+      const nodeId = NodeId.make("node:wake");
+      const run = makeRun(threadId, RunId.make("run:wake"), now, {
+        ordinal: 3,
+        providerThreadId: side ? sideId : mainId,
+        rootNodeId: nodeId,
+        status: retry ? "failed" : "completed",
+      });
+      yield* sink.write({
+        events: [
+          providerThreadUpdatedEvent(
+            "event:main",
+            makeProviderThread(threadId, mainId, now, { lastRunOrdinal: side ? 1 : 3 }),
+          ),
+          providerThreadUpdatedEvent(
+            "event:side",
+            makeProviderThread(threadId, sideId, now, {
+              firstRunOrdinal: 2,
+              lastRunOrdinal: side ? 3 : 2,
+            }),
+          ),
+          runEvent("event:schedule", "run.created", scheduled),
+          ...inputEvents(scheduled, now, "Send a digest.", true),
+          runEvent("event:wake", "run.created", run),
+          messageUpdatedEvent(
+            "event:notification",
+            makeMessage(threadId, run.userMessageId, now, {
+              runId: run.id,
+              role: "user",
+              createdBy: "agent",
+              creationSource: "provider",
+              notification: {
+                source: { kind: "background_task" },
+                outcome: "updated",
+                summary: "Background activity updated",
+              },
+            }),
+          ),
+        ],
+      });
+      if (retry)
+        yield* sink.write({
+          events: [
+            turnItemUpdatedEvent("event:error", {
+              id: TurnItemId.make("error:wake"),
+              threadId,
+              runId: run.id,
+              nodeId,
+              providerThreadId: run.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 300,
+              status: "failed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "error",
+              failure: {
+                class: "transport_error",
+                message: "Transient disconnect.",
+                retryable: true,
+                code: null,
+              },
+            }),
+          ],
+        });
+      const control = yield* enable;
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(reviews, side || retry ? 0 : 1);
+      assert.equal((yield* readThread).runs.length, side ? 3 : 4);
+      if (side) assert.equal((yield* control.get({ threadId })).status, "needsInput");
+    }).pipe(
+      Effect.provide(
+        runtime(() =>
+          Effect.sync(() => {
+            reviews++;
+            return "VERIFY Check the remaining tests.";
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect.each(["pending", "departing"] as const)(
+  "disarms a %s move even when it is cancelled before the next tick",
+  (state) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      const host = yield* OrchestratorV2;
+      yield* host.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("command:move"),
+        threadId,
+        expected: null,
+        handoff: {
+          state,
+          handoffId: "move",
+          environmentId: EnvironmentId.make("other"),
+          label: "Other host",
+        },
+      });
+      assert.equal((yield* control.get({ threadId })).status, "off");
+      assert.isTrue(yield* Effect.isFailure(control.set({ threadId, enabled: true })));
+      yield* host.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("command:cancel-move"),
+        threadId,
+        expected: state,
+        handoff: null,
+      });
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+      yield* control.set({ threadId, enabled: true });
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Check the parser.")))),
+);
+
+it.effect.each(["captured", "failed"] as const)(
+  "defers review until the completed run's checkpoint settles (%s)",
+  (result) => {
+    let calls = 0;
+    return Effect.gen(function* () {
+      yield* seed;
+      const sink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutboxV2;
+      const run = (yield* readThread).runs[0]!;
+      const effectId = `effect:checkpoint.capture:${run.id}`;
+      const workerId = "checkpoint-worker";
+      yield* sink.writeWithEffects({
+        events: [runEvent("event:settled", "run.updated", run)],
+        effects: [
+          {
+            id: effectId,
+            commandId: CommandId.make(`command:${effectId}`),
+            threadId,
+            request: {
+              type: "checkpoint.capture",
+              runId: run.id,
+              scopeId: CheckpointScopeId.make("scope:initial"),
+            },
+          },
+        ],
+      });
+      const control = yield* enable;
+      yield* TestClock.adjust("5 seconds");
+      yield* outbox.claimNext({ workerId });
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* control.get({ threadId })).status, "waiting");
+      assert.equal(calls, 0);
+      if (result === "captured") {
+        yield* sink.write({
+          events: [
+            runEvent(
+              "event:captured",
+              "run.updated",
+              { ...run, checkpointId: CheckpointId.make("checkpoint:initial") },
+              yield* DateTime.now,
+            ),
+          ],
+        });
+        assert.isTrue(yield* outbox.succeed({ effectId, workerId }));
+      } else {
+        assert.isTrue(yield* outbox.fail({ effectId, workerId, error: "capture failed" }));
+      }
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(calls, 1);
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(
+      Effect.provide(
+        runtime(() =>
+          Effect.sync(() => {
+            calls++;
+            return "VERIFY Check the parser.";
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect.each(["17 minutes", "18 minutes"] as const)(
+  "preserves the dependency deadline when the automatic checkpoint takes %s",
+  (duration) => {
+    let reviews = 0;
+    return Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      yield* TestClock.adjust("125 seconds");
+      const run = (yield* readThread).runs[1]!;
+      const sink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutboxV2;
+      const workerId = "checkpoint-worker";
+      const turn = Option.getOrThrow(yield* outbox.claimNext({ workerId, lane: "turns" }));
+      assert.isTrue(yield* outbox.succeed({ workerId, effectId: turn.id }));
+      const effectId = `effect:checkpoint.capture:${run.id}`;
+      const now = yield* DateTime.now;
+      yield* sink.writeWithEffects({
+        events: [
+          runEvent(
+            "event:check",
+            "run.updated",
+            { ...run, status: "completed", completedAt: now },
+            now,
+          ),
+        ],
+        effects: [
+          {
+            id: effectId,
+            commandId: CommandId.make(`command:${effectId}`),
+            threadId,
+            request: {
+              type: "checkpoint.capture",
+              runId: run.id,
+              scopeId: CheckpointScopeId.make("scope:check"),
+            },
+          },
+        ],
+      });
+      yield* outbox.claimNext({ workerId, lane: "housekeeping" });
+      yield* TestClock.adjust(duration);
+      assert.equal(reviews, 1);
+      assert.isTrue(yield* outbox.succeed({ effectId, workerId }));
+      yield* TestClock.adjust("65 seconds");
+      const result = yield* control.get({ threadId });
+      assert.equal(reviews, 2);
+      assert.equal(result.status, "blocked");
+      assert.isNull(result.nextCheckAt);
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(
+      Effect.provide(
+        runtime(() =>
+          Effect.sync(() => {
+            reviews++;
+            return "WAIT Check build 42.";
+          }),
+        ),
+      ),
+    );
+  },
+);
+it.effect("does not let a new generation start work during a rewind", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    const sink = yield* EventSink.EventSinkV2;
+    const outbox = yield* EffectOutboxV2;
+    const now = yield* DateTime.now;
+    const effectId = "effect:rollback";
+    const workerId = "rollback-worker";
+    const scopeId = CheckpointScopeId.make("scope:initial");
+    const checkpointId = CheckpointId.make("checkpoint:initial");
+    yield* sink.writeWithEffects({
+      events: [
+        {
+          id: EventId.make("event:rewind"),
+          type: "checkpoint.rollback-requested",
+          threadId,
+          occurredAt: now,
+          payload: { scopeId, checkpointId, requestedAt: now },
+        },
+      ],
+      effects: [
+        {
+          id: effectId,
+          commandId: CommandId.make("command:rewind"),
+          threadId,
+          request: {
+            type: "provider-thread.rollback",
+            providerThreadId: ProviderThreadId.make("provider:initial"),
+            scopeId,
+            checkpointId,
+          },
+        },
+      ],
+    });
+    assert.equal((yield* control.get({ threadId })).status, "off");
+    const pending = yield* Effect.isFailure(control.set({ threadId, enabled: true }));
+    yield* outbox.claimNext({ workerId });
+    const running = yield* Effect.isFailure(control.set({ threadId, enabled: true }));
+    yield* TestClock.adjust("10 seconds");
+    assert.equal((yield* readThread).runs.length, 1);
+    assert.isTrue(pending);
+    assert.isTrue(running);
+    assert.isTrue(yield* outbox.fail({ effectId, workerId, error: "rewind failed" }));
+    assert.equal((yield* control.get({ threadId })).status, "off");
+    yield* control.set({ threadId, enabled: true });
+    yield* TestClock.adjust("5 seconds");
+    assert.equal((yield* readThread).runs.length, 2);
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Check the parser.")))),
+);
+
+it.effect.each(["cancelled", "interrupted", "rolled_back"] as const)(
+  "reports off immediately when enabled on a stopped run (%s)",
+  (status) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const run = (yield* readThread).runs[0]!;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [runEvent("event:stopped", "run.updated", { ...run, status })],
+      });
+      const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      assert.equal((yield* control.set({ threadId, enabled: true })).status, "off");
+      yield* appendDirect(["Another task."]);
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* control.get({ threadId })).status, "off");
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Check the parser.")))),
+);
+
+it.effect.each(["onReturn", "beforeCacheExpires"] as const)(
+  "keeps the saved dependency time during %s compaction",
+  (idleCompaction) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      yield* TestClock.adjust("10 seconds");
+      const initial = yield* control.get({ threadId });
+      assert.equal(initial.status, "waiting");
+      const now = yield* DateTime.now;
+      const run = makeRun(threadId, RunId.make("run:compact"), now, { ordinal: 2 });
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          runEvent("event:compact", "run.created", run, now),
+          messageUpdatedEvent(
+            "event:compact-message",
+            makeMessage(threadId, run.userMessageId, now, {
+              role: "user",
+              runId: run.id,
+              text: "/compact",
+              idleCompaction,
+            }),
+          ),
+        ],
+      });
+      yield* TestClock.adjust("15 seconds");
+      assert.equal((yield* readThread).runs.length, 2);
+      assert.equal((yield* control.get({ threadId })).nextCheckAt, initial.nextCheckAt);
+      yield* TestClock.adjust("2 minutes");
+      assert.equal((yield* readThread).runs.length, 3);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check the build.")))),
+);

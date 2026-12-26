@@ -25,8 +25,12 @@ if (argv.includes("--dangerously-skip-permissions")) {
 if (!argv.includes("--disable-slash-commands")) {
   fail("text generation must disable skills", 8);
 }
-if (!argv.includes("--strict-mcp-config")) {
-  fail("text generation must not load configured MCP servers", 9);
+const managedMcp = process.env.T3_FAKE_CLAUDE_MANAGED_MCP;
+if (argv.includes("--strict-mcp-config") === (managedMcp === "true")) {
+  fail("text generation must respect managed MCP configuration", 9);
+}
+if (managedMcp !== undefined && process.env.ENABLE_CLAUDEAI_MCP_SERVERS !== "false") {
+  fail("Bot replies must disable cloud MCP", 17);
 }
 if (process.env.T3_FAKE_CLAUDE_REJECTS_NO_SESSION_PERSISTENCE === "1") {
   if (argv.includes("--no-session-persistence")) {
@@ -38,6 +42,13 @@ if (process.env.T3_FAKE_CLAUDE_REJECTS_NO_SESSION_PERSISTENCE === "1") {
 const settingsIndex = argv.indexOf("--settings");
 const settingsValue = settingsIndex === -1 ? "{}" : argv[settingsIndex + 1];
 // Like the CLI: a value starting with a brace is inline JSON, anything else a file path.
+if (
+  process.env.T3_FAKE_CLAUDE_CHECK_MODE === "1" &&
+  !settingsValue.startsWith("{") &&
+  (NodeFS.statSync(settingsValue).mode & 0o777) !== 0o600
+) {
+  fail("temporary user settings must be owner-only", 18);
+}
 const settingsText = settingsValue.startsWith("{")
   ? settingsValue
   : NodeFS.readFileSync(settingsValue, "utf8");

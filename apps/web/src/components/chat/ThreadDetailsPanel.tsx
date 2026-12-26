@@ -13,6 +13,7 @@ import ProjectScriptsControl, { type ProjectScriptActionResult } from "../Projec
 import { T } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
+import { ThreadKeepWorking } from "./ThreadKeepWorking";
 import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadDetailsTstackLoopsPanel } from "./ThreadDetailsTstackLoopsPanel";
@@ -344,6 +345,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                   compact={density !== "full"}
                 />
               </div>
+            ) : null}
+            {props.isServerThread && !props.draftId ? (
+              <ThreadKeepWorking
+                key={`${props.environmentId}:${props.threadId}`}
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+              />
             ) : null}
             <div className="group/details-items">
               <ThreadDetailsBlocks order={order} blocks={blocks} density={density} />

@@ -570,11 +570,15 @@ export const makeBots = Effect.gen(function* () {
       status: string;
       silent: number;
       pr_wake: number;
+      server_message_id: string | null;
       cancelled_before_start: number;
     }>`
       SELECT r.run_id, r.status, ${isSilentShellRun("r")} AS silent,
         (json_extract(m.payload_json, '$.notification.source.kind') = 'monitor'
           AND json_type(m.payload_json, '$.notification.source.pullRequest') = 'object') IS TRUE AS pr_wake,
+        CASE WHEN json_extract(m.payload_json, '$.createdBy') = 'agent'
+          AND json_extract(m.payload_json, '$.creationSource') = 'server'
+          THEN m.message_id END AS server_message_id,
         (r.status = 'cancelled' AND json_extract(r.payload_json, '$.startedAt') IS NULL
           AND json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NULL) AS cancelled_before_start
       FROM orchestration_v2_projection_runs r
@@ -583,6 +587,16 @@ export const makeBots = Effect.gen(function* () {
       WHERE r.thread_id = ${threadId} AND r.ordinal > (
         SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id = ${runId})
       ORDER BY r.ordinal`;
+    // Settling removes the switch. A finished Bot turn may still be under review,
+    // awaiting a dependency or asking for input. Only the verified head can settle.
+    const [working] = yield* sql<{
+      generation: string;
+      run_id: RunId | null;
+      status: string;
+    }>`SELECT generation,run_id,status FROM ultra_keep_working WHERE thread_id=${threadId}`;
+    if (working && (working.status !== "complete" || working.run_id !== shell.latestRunId))
+      return "defer";
+
     // The shell can hide cancelled queued wakes and idle compactions. The command guards
     // against the actual newest ordinal, including those hidden runs.
     let visibleHead = runId;
@@ -590,8 +604,14 @@ export const makeBots = Effect.gen(function* () {
       if (!TERMINAL_RUN_STATUSES.includes(run.status)) return "defer";
       if (run.run_id === shell.latestRunId) visibleHead = run.run_id;
       if (run.silent) continue;
-      if (!run.pr_wake) return "skip";
-      if (run.cancelled_before_start) continue;
+      if (run.pr_wake) {
+        if (run.cancelled_before_start) continue;
+      } else if (
+        !working ||
+        !run.server_message_id?.startsWith(`keep-working:${working.generation}:`)
+      ) {
+        return "skip";
+      }
       if (run.status !== "completed") return "skip";
       visibleHead = run.run_id;
     }
