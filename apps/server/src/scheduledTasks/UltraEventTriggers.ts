@@ -1,11 +1,10 @@
+import type { ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { HostPressure } from "@t3tools/contracts/resourceTelemetry";
 import {
   DEFAULT_EVENT_COOLDOWN_SECONDS,
-  type HostPressure,
-  type ProjectId,
   type ScheduledTaskEventSchedule,
-  type ScheduledTaskId,
   type UltraBotEventType,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

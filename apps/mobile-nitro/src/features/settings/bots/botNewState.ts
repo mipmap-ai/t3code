@@ -3,7 +3,9 @@ import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
-import { clampManagedRuntimeMode, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Atom from "effect/reactivity/Atom";
 
 import { useMessages } from "../../../i18n/messages.ts";

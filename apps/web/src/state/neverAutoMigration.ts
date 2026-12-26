@@ -1,5 +1,5 @@
 import { startNeverAutoMigration as startMigration } from "@t3tools/client-runtime/never-auto";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 

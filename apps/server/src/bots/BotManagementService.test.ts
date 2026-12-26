@@ -3,36 +3,40 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   AuthSessionId,
-  BOT_SETTINGS_REQUESTS_CAPABILITY,
-  botMcpToolCatalog,
-  CLIENT_CAPABILITIES_QUERY_PARAM,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GuestMessageId,
   GuestShareId,
-  HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   MessageId,
+  ProjectId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  BOT_SETTINGS_REQUESTS_CAPABILITY,
+  CLIENT_CAPABILITIES_QUERY_PARAM,
+  HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
+  SETTINGS_SECRET_REFERENCES_CAPABILITY,
+} from "@t3tools/contracts/environment";
+import type { ManagedPolicyDocument, ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import {
   OrchestrationV2SubscribeThreadInput,
   OrchestrationV2ThreadStreamItem,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  type ScheduledTaskError,
-  ScheduledTaskId,
-  SETTINGS_SECRET_REFERENCES_CAPABILITY,
-  ThreadId,
-  type BotCommand,
-  type ManagedPolicyDocument,
-  type ManagedPolicySummary,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  botMcpToolCatalog,
+  type ScheduledTaskError,
+  type BotCommand,
   type ScheduledTaskUpsertInput,
-  type ServerProvider,
   type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";

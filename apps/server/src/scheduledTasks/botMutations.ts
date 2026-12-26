@@ -6,7 +6,7 @@ import {
   type BotMutationRejection,
   type BotMutationStep,
   type BotMutationTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

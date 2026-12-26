@@ -10,7 +10,7 @@ import {
   waitingSendResult,
   type WaitingThread,
 } from "@t3tools/client-runtime/state/waiting-on-you";
-import type { ProviderApprovalDecision } from "@t3tools/contracts";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { useMessages } from "gt-react-native";
 
 import { scopedThreadKey } from "../../lib/scopedEntities";

@@ -13,7 +13,8 @@ import {
   type WaitingEntry,
   type WaitingThread,
 } from "@t3tools/client-runtime/state/waiting-on-you";
-import { AuthOrchestrationOperateScope, type ProviderApprovalDecision } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import { useRouter } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { useContext } from "react";

@@ -28,7 +28,8 @@ import {
   type PortalActivity,
   type PortalStatus,
 } from "@t3tools/client-runtime/bot-portal";
-import type { EnvironmentId, UltraBot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 import { useAssetUrlState } from "~/assets/assetUrls";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { serverEnvironment } from "~/state/server";

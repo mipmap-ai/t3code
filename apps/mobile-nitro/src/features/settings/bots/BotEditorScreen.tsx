@@ -40,21 +40,21 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { type EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  type EnvironmentId,
   managedRuntimeModeDenial,
+} from "@t3tools/contracts/managedPolicy";
+import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
+import {
   normalizeBotMcpToolName,
-  ProjectId,
-  resolveProjectProviderInstanceEnabled,
   type ScheduledTask,
-  ScheduledTaskId,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
   type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";

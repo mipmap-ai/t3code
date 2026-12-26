@@ -4,29 +4,28 @@ import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels
 import { weekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
 import {
-  AuthOrchestrationOperateScope,
-  clampManagedRuntimeMode,
   resolveProjectProviderInstanceEnabled,
   resolveReportedProviderEnabled,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { readEnvironmentScope } from "../../state/session";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts/orchestrationV2";
 import type {
-  EnvironmentId,
-  OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  ProjectId,
   ScheduledTask,
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import { trimAsciiWhitespace } from "@t3tools/contracts/baseSchemas";
 import {
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
-  resolveEnvironmentMachineKind,
   scheduledTaskStaysHere,
   scheduledTaskThreadMode,
-  trimAsciiWhitespace,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import type { MenuAction } from "@react-native-menu/menu";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";

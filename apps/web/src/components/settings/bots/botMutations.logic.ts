@@ -17,21 +17,25 @@ import {
   type BotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
-  BOT_MUTATION_VERSION,
   ProjectId,
-  ProviderInstanceId,
+  type EnvironmentId,
+  type ScheduledTaskId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  BOT_MUTATION_VERSION,
   type BotMutationRejection,
   type BotMutationStep,
   type BotTriggerDefinition,
-  type EnvironmentId,
-  type ModelSelection,
-  type RuntimeMode,
-  type ScheduledTask,
-  type ScheduledTaskId,
-  type ScheduledTaskListResult,
-  type ScheduledTaskSchedule,
-  type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type {
+  ScheduledTask,
+  ScheduledTaskListResult,
+  ScheduledTaskSchedule,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
 import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 
 import type { BotsHost } from "./botsFleet.logic";

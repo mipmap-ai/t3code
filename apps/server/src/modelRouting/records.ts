@@ -1,4 +1,4 @@
-import { ModelRoutingRecord, isPlainObject, type Sha256Hex } from "@t3tools/contracts";
+import { ModelRoutingRecord, isPlainObject, type Sha256Hex } from "@t3tools/contracts/modelRouting";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";

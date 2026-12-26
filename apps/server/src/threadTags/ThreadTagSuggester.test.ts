@@ -1,4 +1,4 @@
-import { ThreadTagName } from "@t3tools/contracts";
+import { ThreadTagName } from "@t3tools/contracts/threadTags";
 import { describe, expect, it } from "@effect/vitest";
 
 import {

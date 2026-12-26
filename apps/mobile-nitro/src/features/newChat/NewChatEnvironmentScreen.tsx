@@ -2,11 +2,9 @@ import { useDraftAttachments } from "../../state/composerAttachments.ts";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { startWorktreeBaseCheck } from "@t3tools/client-runtime/state/vcs";
-import {
-  type EnvironmentId,
-  repositoryGroupingKeyOf,
-  resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";

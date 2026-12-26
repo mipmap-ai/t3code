@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   BotFleetBot,
   BotFleetBucket,
@@ -7,11 +8,8 @@ import type {
   BotFleetRunEvidence,
   BotFleetWaitingRun,
   BotFleetWindow,
-  EnvironmentId,
-  ScheduledTask,
-  UltraBot,
-  UltraBotFieldLink,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
+import type { ScheduledTask, UltraBot, UltraBotFieldLink } from "@t3tools/contracts/scheduledTask";
 
 import { installationKey, type BotInstallation, type LogicalBot } from "./botIdentity.ts";
 

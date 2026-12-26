@@ -4,16 +4,15 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
-  type ModelSelection,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
-  type ServerProvider,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { threadLinkRefs } from "@t3tools/shared/threadLinks";

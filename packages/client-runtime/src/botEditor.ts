@@ -1,24 +1,21 @@
 import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BOT_THREAD_TITLE_MARK, parseBotThreadTitle } from "@t3tools/contracts/botThreadTitle";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   botAutoSettle,
-  EnvironmentAuthorizationError,
   normalizeBotMcpToolName,
-  BOT_THREAD_TITLE_MARK,
-  parseBotThreadTitle,
   ScheduledTaskError,
   type BotCommand,
   type BotRun,
-  type EnvironmentId,
-  type ModelSelection,
   type ScheduledTask,
   type ScheduledTaskListResult,
   type ScheduledTaskUpsertInput,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  type ThreadId,
   type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { scopeThreadRef, scopedThreadKey } from "./environment/scoped.ts";

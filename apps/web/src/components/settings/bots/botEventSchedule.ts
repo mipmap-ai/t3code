@@ -1,5 +1,5 @@
 import { formatBotEventDelay } from "@t3tools/client-runtime/bot-trigger-draft";
-import type { ScheduledTaskSchedule } from "@t3tools/contracts";
+import type { ScheduledTaskSchedule } from "@t3tools/contracts/scheduledTask";
 import { msg } from "gt-react";
 
 import type { MessageResolver } from "../../../i18n/messages";

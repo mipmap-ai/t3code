@@ -5,7 +5,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   sessionGrantsScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
 import * as Effect from "effect/Effect";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import * as Option from "effect/Option";

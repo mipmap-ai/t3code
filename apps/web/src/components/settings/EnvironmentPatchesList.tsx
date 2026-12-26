@@ -1,9 +1,7 @@
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
-import {
-  type EnvironmentId,
-  type ExecutionEnvironmentPatch,
-  resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentPatch } from "@t3tools/contracts/environment";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { createContext, type ReactNode, useContext, useState } from "react";

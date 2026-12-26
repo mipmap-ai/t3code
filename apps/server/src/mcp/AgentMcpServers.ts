@@ -4,17 +4,21 @@
  */
 import { makeStatusReader } from "./ThreadStatusMap.ts";
 import {
-  statusMapConnection,
-  ClaudeSettings,
-  CodexSettings,
-  ProviderDriverKind,
-  type ProviderInstanceConfig,
-  type ProviderInstanceConfigMap,
-  resolveProviderInstanceEnabled,
   type AgentMcpServer,
   type AgentMcpServerSource,
   McpServerTransport,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentTools";
+import {
+  ProviderDriverKind,
+  type ProviderInstanceConfig,
+  type ProviderInstanceConfigMap,
+} from "@t3tools/contracts/providerInstance";
+import {
+  ClaudeSettings,
+  CodexSettings,
+  resolveProviderInstanceEnabled,
+} from "@t3tools/contracts/settings";
+import { statusMapConnection } from "@t3tools/contracts/statusMap";
 import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -368,7 +372,9 @@ export class AgentMcpServers extends Context.Service<
      * Every server the agents' config files name. The same server in several files is listed
      * once, with each file it came from; a missing or unreadable file names none.
      */
-    readonly statusMap: Effect.Effect<import("@t3tools/contracts").ThreadStatusMap | null>;
+    readonly statusMap: Effect.Effect<
+      import("@t3tools/contracts/statusMap").ThreadStatusMap | null
+    >;
     readonly list: Effect.Effect<{ readonly servers: ReadonlyArray<AgentMcpServer> }>;
   }
 >()("t3/mcp/AgentMcpServers") {}

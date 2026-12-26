@@ -1,5 +1,6 @@
 import { makePickSaveQueue } from "@t3tools/client-runtime/picks";
-import { EnvironmentId, type PicksBatchView, ThreadId, TurnItemId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { PicksBatchView } from "@t3tools/contracts/picks";
 import { expect, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

@@ -1,4 +1,4 @@
-import type { ThreadTagColor } from "@t3tools/contracts";
+import type { ThreadTagColor } from "@t3tools/contracts/threadTags";
 import { useGT } from "gt-react";
 import { useTagWatch } from "../../state/threadTags";
 import { Button } from "../ui/button";

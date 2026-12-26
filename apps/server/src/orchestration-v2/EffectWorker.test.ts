@@ -1,12 +1,9 @@
 import { assert, it } from "@effect/vitest";
 import {
-  CALM_HOST_PRESSURE,
   CheckpointId,
   CheckpointScopeId,
   CommandId,
-  type HostPressure,
   MessageId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -14,8 +11,10 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
-  VcsProcessExitError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { CALM_HOST_PRESSURE, type HostPressure } from "@t3tools/contracts/resourceTelemetry";
+import { VcsProcessExitError } from "@t3tools/contracts/vcs";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

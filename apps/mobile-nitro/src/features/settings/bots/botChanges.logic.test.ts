@@ -15,16 +15,10 @@ import {
   botTriggerToggleDefinition,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import { computeBotTriggerDraftPreview } from "@t3tools/client-runtime/bot-trigger-preview";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ScheduledTaskId,
-  type BotMutationInput,
-  type BotMutationResult,
-  type ScheduledTask,
-  type ScheduledTaskListResult,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { BotMutationInput, BotMutationResult } from "@t3tools/contracts/botFleet";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import { describe, expect, it } from "@effect/vitest";
 import { mSource } from "gt-i18n";
 

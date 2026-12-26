@@ -1,5 +1,9 @@
 import * as NodeOS from "node:os";
-import { BOT_AVATAR_CLIPS, BOT_AVATAR_OPTION_COUNT, type BotAvatarClip } from "@t3tools/contracts";
+import {
+  BOT_AVATAR_CLIPS,
+  BOT_AVATAR_OPTION_COUNT,
+  type BotAvatarClip,
+} from "@t3tools/contracts/scheduledTask";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

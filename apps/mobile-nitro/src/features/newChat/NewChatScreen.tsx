@@ -7,11 +7,9 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { pendingWorktreeBaseCheck } from "@t3tools/client-runtime/state/vcs";
-import {
-  AuthFilesystemReadScope,
-  type OrchestrationMessageContext,
-  resolveEnvironmentMachineKind,
-} from "@t3tools/contracts";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { truncate } from "@t3tools/shared/String";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, part, select } from "gt-i18n";

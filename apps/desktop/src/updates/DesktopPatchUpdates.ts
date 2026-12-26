@@ -5,8 +5,11 @@ import type {
   DesktopPatchUpdateItem,
   DesktopPatchUpdateState,
   DesktopPatchUpdateStep,
-} from "@t3tools/contracts";
-import { DesktopPatchUpdateChangeSchema, DesktopPatchUpdateStepSchema } from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
+import {
+  DesktopPatchUpdateChangeSchema,
+  DesktopPatchUpdateStepSchema,
+} from "@t3tools/contracts/ipc";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

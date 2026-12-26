@@ -2,7 +2,7 @@ import type {
   DesktopPatchUpdateState,
   DesktopPatchUpdateStep,
   DesktopUpdateState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 
 /** One thing the patcher's update changes: T3 Code or a patch, from one version to another, added or removed. */
 export interface PatchUpdateRow {

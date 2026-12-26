@@ -24,11 +24,9 @@ import {
   type BotScopeCatalogs,
 } from "@t3tools/client-runtime/bot-configuration-scope";
 import { installationKey } from "@t3tools/client-runtime/bot-identity";
-import {
-  BOT_CONFIG_PATCH_VERSION,
-  type EnvironmentId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BOT_CONFIG_PATCH_VERSION } from "@t3tools/contracts/botFleet";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../../i18n/messages";

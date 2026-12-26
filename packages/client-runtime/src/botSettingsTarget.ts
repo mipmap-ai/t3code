@@ -3,13 +3,12 @@ import type {
   EnvironmentConnectionPhase,
   EnvironmentServerConfig,
 } from "./connection/presentation.ts";
-import {
-  EnvironmentId,
-  type ScheduledTask,
-  type ScheduledTaskListResult,
-  type ThreadId,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ScheduledTask,
+  ScheduledTaskListResult,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
 
 export type BotSettingsTargetRouteParams = {
   readonly environmentId?: EnvironmentId | string | undefined;

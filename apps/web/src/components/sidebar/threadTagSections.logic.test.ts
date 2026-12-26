@@ -1,13 +1,12 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import {
-  DEFAULT_SERVER_SETTINGS,
   defaultThreadTagColor,
-  EnvironmentId,
-  type ServerSettings,
   THREAD_TAG_COLORS,
   threadTagKey,
   type ThreadTagColor,
   type ThreadTagColors,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadTags";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { describe, expect, it } from "vite-plus/test";
 

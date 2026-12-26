@@ -1,4 +1,12 @@
 import {
+  CommandId,
+  ForwardCompatibleArray,
+  MessageId,
+  type ProjectId,
+  ThreadId,
+  RunId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   BOT_CONFIG_PATCH_VERSION,
   BotConfigPatchApplied,
   BotConfigPatchRejection,
@@ -6,32 +14,28 @@ import {
   type BotConfigPatchResult,
   type BotMutationResult,
   type BotMutationStep,
-  CommandId,
-  ForwardCompatibleArray,
-  MessageId,
   type UltraBotClearableField,
+} from "@t3tools/contracts/botFleet";
+import { botThreadTitle, botThreadTopic } from "@t3tools/contracts/botThreadTitle";
+import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  type OrchestrationV2ThreadShell,
+  linkOriginIsFenced,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
   UltraBotFieldLink,
   type UltraBotLinkableField,
-  type ProviderInteractionMode,
-  type RuntimeMode,
   ScheduledTaskError,
   UltraBot,
   botAutoSettle,
   botMcpToolCatalog,
-  type OrchestrationV2ThreadShell,
-  type ProjectId,
   type BotCommand,
   type BotResult,
   type BotRun,
   type ScheduledTask,
-  ThreadId,
-  linkOriginIsFenced,
-  type ModelSelection,
-  RunId,
-  botThreadTitle,
-  botThreadTopic,
-  managedRuntimeModeDenial,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";

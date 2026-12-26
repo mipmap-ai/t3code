@@ -8,7 +8,7 @@ import {
   type BotConfigurationProgress,
 } from "@t3tools/client-runtime/bot-configuration";
 import { botGroupsOverlap } from "@t3tools/client-runtime/bot-manage-groups";
-import type { BotConfigPatchResult } from "@t3tools/contracts";
+import type { BotConfigPatchResult } from "@t3tools/contracts/botFleet";
 import { useSyncExternalStore } from "react";
 
 import {

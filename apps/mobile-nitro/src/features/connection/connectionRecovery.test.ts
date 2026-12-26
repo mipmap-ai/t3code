@@ -8,7 +8,7 @@ import {
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import type { WorkspaceState } from "@t3tools/client-runtime/state/workspace";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import { mSource } from "gt-i18n";
 import { describe, expect, it } from "@effect/vitest";

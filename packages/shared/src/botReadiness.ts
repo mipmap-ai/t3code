@@ -1,4 +1,4 @@
-import { type ScheduledTask, type UltraBot, botAutoSettle } from "@t3tools/contracts";
+import { type ScheduledTask, type UltraBot, botAutoSettle } from "@t3tools/contracts/scheduledTask";
 
 /** Run limit a new Bot gets when its creator does not choose one. */
 export const DEFAULT_BOT_LIMIT_MINUTES = 15;

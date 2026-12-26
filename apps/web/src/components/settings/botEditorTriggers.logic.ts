@@ -9,15 +9,13 @@ import {
   type BotTriggerChange,
 } from "@t3tools/client-runtime/bot-mutations";
 import { botTriggerToggleDefinition } from "@t3tools/client-runtime/bot-trigger-draft";
-import {
-  BOT_MUTATION_VERSION,
-  type BotTriggerDefinition,
-  type EnvironmentId,
-  type ScheduledTask,
-  type ScheduledTaskId,
-  type ScheduledTaskListResult,
-  type UltraBot,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { BOT_MUTATION_VERSION, type BotTriggerDefinition } from "@t3tools/contracts/botFleet";
+import type {
+  ScheduledTask,
+  ScheduledTaskListResult,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
 
 import { supportsBotMutations } from "./bots/botMutations.logic";
 

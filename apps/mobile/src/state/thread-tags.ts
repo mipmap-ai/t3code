@@ -1,15 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   ThreadTagName,
   threadTagKey,
-  type EnvironmentId,
-  type ScopedThreadRef,
   type ThreadTagColor,
   type ThreadTagColors,
   type ThreadTagSuggestResult,
   type ThreadTagSuggestion,
   type ThreadTagSuggestionCandidate,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadTags";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";

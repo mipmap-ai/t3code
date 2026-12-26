@@ -1,14 +1,14 @@
+import { MODEL_SLUG_ALIASES_BY_PROVIDER } from "@t3tools/contracts/model";
 import {
   MODEL_ROUTING_UNKNOWN,
-  MODEL_SLUG_ALIASES_BY_PROVIDER,
-  ProviderDriverKind,
   isValidGregorianDate,
   type ModelRoutingAccessMode,
   type ModelRoutingCatalogEntry,
   type ModelRoutingResolvedProviderModel,
   type ModelRoutingResolvedServedModel,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { normalizeModelSlug } from "@t3tools/shared/model";
 import { BUNDLED_MODEL_MANIFEST, type ModelManifestData } from "../provider/ModelManifest.ts";
 

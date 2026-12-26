@@ -2,8 +2,8 @@ import {
   diskWarningBytes,
   HOST_PRESSURE_KINDS,
   type HostPressure,
-  type UltraHostResourceSample,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
+import type { UltraHostResourceSample } from "@t3tools/contracts/ultraServerDashboard";
 
 type Reading = Pick<
   UltraHostResourceSample,

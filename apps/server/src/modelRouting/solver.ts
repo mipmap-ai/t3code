@@ -19,7 +19,7 @@ import {
   type ModelRoutingValidateInput,
   type ModelRoutingValidateResult,
   type Sha256Hex,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 
 import { canonicalJson, compareCodeUnits, sha256Hex } from "./canonicalJson.ts";
 import { headroomRank } from "./health.ts";

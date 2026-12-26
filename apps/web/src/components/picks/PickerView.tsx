@@ -37,13 +37,13 @@ import {
   savedNote,
   steppedTimes,
 } from "@t3tools/client-runtime/picks";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   PICK_NOTE_MAX_LENGTH,
   PICK_TIE,
   type PickViewChoice,
   type PicksBatchView,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/picks";
 import { Link } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {

@@ -1,8 +1,8 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   ULTRA_BOT_LINKABLE_FIELDS,
-  type EnvironmentId,
   type ScheduledTaskListResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";

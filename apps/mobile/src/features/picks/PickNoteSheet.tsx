@@ -1,4 +1,4 @@
-import { PICK_NOTE_MAX_LENGTH } from "@t3tools/contracts";
+import { PICK_NOTE_MAX_LENGTH } from "@t3tools/contracts/picks";
 import { useGT } from "gt-react-native";
 import {
   KeyboardAvoidingView,

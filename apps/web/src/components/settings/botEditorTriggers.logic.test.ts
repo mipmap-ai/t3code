@@ -5,18 +5,15 @@ import {
   type BotMutationDestination,
   type BotMutationProgress,
 } from "@t3tools/client-runtime/bot-mutations";
+import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import {
   BOT_MUTATION_VERSION,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ScheduledTaskId,
   type BotMutationInput,
   type BotMutationResult,
   type BotTriggerDefinition,
-  type ScheduledTask,
-  type ScheduledTaskListResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

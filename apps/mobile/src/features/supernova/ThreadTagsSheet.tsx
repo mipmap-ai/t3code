@@ -1,9 +1,9 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   THREAD_TAG_COLORS,
   threadTagKey,
-  type ScopedThreadRef,
   type ThreadTagColor,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadTags";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
 import { useState } from "react";

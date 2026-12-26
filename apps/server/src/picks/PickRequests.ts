@@ -4,10 +4,18 @@
  */
 import {
   CommandId,
-  isDelegatedAppThread,
   MessageId,
+  NonNegativeInt,
+  PositiveInt,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  isDelegatedAppThread,
   type OrchestrationV2TurnItem,
-  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
   PICK_TIE,
   PICKS_MAX_TEXT_BYTES,
   type PickMediaKind,
@@ -21,11 +29,7 @@ import {
   type PicksRequestInput,
   type PicksRequestResult,
   type PickTextFormat,
-  NonNegativeInt,
-  PositiveInt,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/picks";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as Duration from "effect/Duration";

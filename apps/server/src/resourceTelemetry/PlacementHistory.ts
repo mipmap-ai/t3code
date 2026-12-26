@@ -1,4 +1,4 @@
-import type { HostPlacementHistory } from "@t3tools/contracts";
+import type { HostPlacementHistory } from "@t3tools/contracts/resourceTelemetry";
 
 export const PLACEMENT_HISTORY_HALF_LIFE_MS = 20 * 60_000;
 // Samples come only while something reads the host. In a longer gap (asleep, unwatched) the last

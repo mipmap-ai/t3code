@@ -3,7 +3,8 @@ import type {
   PreparedHttpAuthorization,
 } from "@t3tools/client-runtime/connection";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
-import { TstackLoopsStatusResponse, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { TstackLoopsStatusResponse } from "@t3tools/contracts/tstackLoops";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

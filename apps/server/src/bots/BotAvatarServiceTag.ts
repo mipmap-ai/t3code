@@ -1,4 +1,9 @@
-import type { BotAvatarChange, ScheduledTaskError, ThreadId, UltraBot } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  BotAvatarChange,
+  ScheduledTaskError,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 

@@ -1,4 +1,4 @@
-import { applyThreadTagChange } from "@t3tools/contracts";
+import { applyThreadTagChange } from "@t3tools/contracts/threadTags";
 import * as DateTime from "effect/DateTime";
 
 import type {

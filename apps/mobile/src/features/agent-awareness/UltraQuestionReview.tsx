@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { provideAtomRuntime } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, UltraQuestionContext, UltraQuestionLookup } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { UltraQuestionContext, UltraQuestionLookup } from "@t3tools/contracts/ultraQuestions";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { useGT } from "gt-react-native";

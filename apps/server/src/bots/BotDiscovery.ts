@@ -3,8 +3,8 @@ import type {
   IsoDateTime,
   ProjectId,
   ScheduledTaskId,
-  UltraBotMcpTool,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { UltraBotMcpTool } from "@t3tools/contracts/scheduledTask";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

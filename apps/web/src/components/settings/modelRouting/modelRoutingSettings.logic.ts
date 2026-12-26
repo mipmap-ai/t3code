@@ -6,7 +6,7 @@ import type {
   ModelRoutingRunLogEntry,
   ModelRoutingSettingsResponse,
   ModelRoutingSettingsRoute,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 
 export interface TargetIdentity {
   readonly key: string;

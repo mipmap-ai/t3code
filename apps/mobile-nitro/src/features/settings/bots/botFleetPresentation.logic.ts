@@ -8,12 +8,12 @@ import type {
   BotInstallationHealth,
   LogicalBotHealth,
 } from "@t3tools/client-runtime/bot-fleet-health";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   BotFleetBucket,
   BotFleetRunEvidence,
   BotFleetWindow,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
 import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 

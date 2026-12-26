@@ -7,13 +7,9 @@ import {
   resolveBotTriggerWebhookSignatureConflict,
   taskToBotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  type ScheduledTask,
-  ScheduledTaskId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { initializeGT, m } from "gt-i18n";
 
 import {

@@ -1,4 +1,5 @@
-import type { HostResourcesSnapshot, UltraHostResourceSample } from "@t3tools/contracts";
+import type { HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
+import type { UltraHostResourceSample } from "@t3tools/contracts/ultraServerDashboard";
 
 export const SERVER_DASHBOARD_RANGES = [
   { key: "15m", windowMs: 15 * 60_000 },

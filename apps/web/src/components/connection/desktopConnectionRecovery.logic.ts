@@ -5,7 +5,8 @@ import {
   type ConnectionDiagnosis,
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
-import type { DesktopConnectionProbe, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopConnectionProbe } from "@t3tools/contracts/ipc";
 import {
   isLocalLoopbackHost,
   isPrivateNetworkHost,

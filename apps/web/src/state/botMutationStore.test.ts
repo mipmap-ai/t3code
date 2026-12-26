@@ -5,7 +5,7 @@ import {
   startBotMutationProgress,
   type BotMutationStorage,
 } from "@t3tools/client-runtime/bot-mutations";
-import { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts";
+import { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "vite-plus/test";
 
 import { createBotMutationStore } from "./botMutationStore";

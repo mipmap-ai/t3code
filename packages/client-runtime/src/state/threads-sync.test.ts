@@ -1,31 +1,34 @@
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  RuntimeRequestId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   BOT_SETTINGS_REQUESTS_CAPABILITY,
   CLIENT_CAPABILITIES_QUERY_PARAM,
-  CommandId,
-  EnvironmentAuthorizationError,
-  EnvironmentId,
-  EventId,
   HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
-  MessageId,
-  NodeId,
+  SETTINGS_SECRET_REFERENCES_CAPABILITY,
+} from "@t3tools/contracts/environment";
+import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ProjectedTurnItem,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RuntimeRequestId,
-  RunId,
-  SETTINGS_SECRET_REFERENCES_CAPABILITY,
-  ThreadId,
-  TurnItemId,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";

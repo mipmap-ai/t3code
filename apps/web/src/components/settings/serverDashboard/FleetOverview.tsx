@@ -1,7 +1,8 @@
 import { PressureDetails } from "./PressureDetails";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
-import { resolveEnvironmentMachineKind, type HostResourcesSnapshot } from "@t3tools/contracts";
+import type { HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { ChevronRightIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";

@@ -1,13 +1,11 @@
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  EnvironmentAuthorizationError,
-  EnvironmentId,
-  ProjectId,
   ScheduledTaskError,
-  ProviderInstanceId,
-  ThreadId,
   type ScheduledTaskUpsertInput,
   type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Cause from "effect/Cause";
 import { describe, expect, it } from "vite-plus/test";
 import {

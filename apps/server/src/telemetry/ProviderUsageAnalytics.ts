@@ -4,17 +4,16 @@
  *
  * @module ProviderUsageAnalytics
  */
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
-  ModelSelection,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2ProviderTurn,
   OrchestrationV2RunAttempt,
-  ProviderInteractionMode,
-  RunId,
-  RuntimeMode,
-  TurnTokenUsage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import { botAnalyticsProperties, readBotAttribution } from "../bots/BotTelemetry.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";

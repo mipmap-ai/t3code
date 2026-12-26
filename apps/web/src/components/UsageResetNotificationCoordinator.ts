@@ -1,10 +1,7 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import {
-  type EnvironmentId,
-  PROVIDER_DISPLAY_NAMES,
-  ProjectId,
-  type UsageLimitSourceSnapshot,
-} from "@t3tools/contracts";
+import { type EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
 import * as Schema from "effect/Schema";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-react";

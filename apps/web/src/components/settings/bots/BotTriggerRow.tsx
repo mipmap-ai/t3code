@@ -8,14 +8,14 @@ import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
 } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
   reportedScheduledRunStatus,
   scheduledTaskThreadMode,
-  type EnvironmentId,
   type ScheduledTask,
   type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { getMessages, T, useGT, useLocale, useMessages } from "gt-react";
 import { InboxIcon, MoreHorizontalIcon, PencilIcon, PlayIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";

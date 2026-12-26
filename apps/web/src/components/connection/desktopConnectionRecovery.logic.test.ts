@@ -5,7 +5,8 @@ import {
   SshConnectionTarget,
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
-import { EnvironmentId, type DesktopConnectionProbe } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopConnectionProbe } from "@t3tools/contracts/ipc";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "@effect/vitest";
 

@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/connection";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
-import { EnvironmentId, ThreadId, RuntimeRequestId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import { directPushBase, syncUltraPush, fetchQuestionContext } from "./ultraPushHttp";
 import { describe, expect, it, vi } from "vite-plus/test";

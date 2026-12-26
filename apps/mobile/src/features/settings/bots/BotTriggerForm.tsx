@@ -20,12 +20,10 @@ import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  clampManagedRuntimeMode,
-  type EnvironmentId,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 import { getMessages, msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { View } from "react-native";

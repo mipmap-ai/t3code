@@ -1,5 +1,5 @@
 import { ULTRA_HEADER_NAME } from "@t3tools/shared/appBranding";
-import type { DesktopAppBranding } from "@t3tools/contracts";
+import type { DesktopAppBranding } from "@t3tools/contracts/ipc";
 import * as Option from "effect/Option";
 
 import {

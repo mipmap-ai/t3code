@@ -1,4 +1,4 @@
-import type { ScheduledTaskSchedule, UltraBotCloudMode } from "@t3tools/contracts";
+import type { ScheduledTaskSchedule, UltraBotCloudMode } from "@t3tools/contracts/scheduledTask";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";

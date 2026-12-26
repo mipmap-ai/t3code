@@ -1,4 +1,4 @@
-import { ThreadStatusMap } from "@t3tools/contracts";
+import { ThreadStatusMap } from "@t3tools/contracts/statusMap";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

@@ -1,4 +1,4 @@
-import type { TstackLoopsStatusResponse } from "@t3tools/contracts";
+import type { TstackLoopsStatusResponse } from "@t3tools/contracts/tstackLoops";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

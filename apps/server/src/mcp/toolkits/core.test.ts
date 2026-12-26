@@ -3,28 +3,28 @@ import { AnalyticsService } from "../../telemetry/AnalyticsService.ts";
 import { UltraPush } from "../../relay/UltraPush.ts";
 import { expect, it } from "@effect/vitest";
 import {
-  ChatImageAttachment,
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GitRefName,
   MessageId,
   NodeId,
-  OrchestratorMcpThreadReadResult,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
-  ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2ThreadShell,
-  type ScheduledTask,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatImageAttachment } from "@t3tools/contracts/chatAttachment";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpThreadReadResult } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ScheduledTaskError, type ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";

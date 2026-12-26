@@ -1,19 +1,20 @@
 import {
+  EnvironmentId,
+  TrimmedNonEmptyString,
+  type ScheduledTaskId,
+  type SecretRef,
+} from "@t3tools/contracts/baseSchemas";
+import {
   BOT_MUTATION_VERSION,
   BotMutationInput,
   BotMutationResult,
   BotMutationStep,
-  EnvironmentId,
-  TrimmedNonEmptyString,
   type BotMutationApplied,
   type BotMutationConflict,
   type BotMutationRejected,
   type BotTriggerDefinition,
-  type ScheduledTaskId,
-  type ScheduledTaskListResult,
-  type SecretRef,
-  type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
+import type { ScheduledTaskListResult, UltraBot } from "@t3tools/contracts/scheduledTask";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 

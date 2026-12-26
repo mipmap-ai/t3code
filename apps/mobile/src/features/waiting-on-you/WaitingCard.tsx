@@ -11,7 +11,7 @@ import {
   type WaitingEntry,
   type WaitingThread,
 } from "@t3tools/client-runtime/state/waiting-on-you";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { T, useGT, useMessages } from "gt-react-native";
 import { Pressable, View } from "react-native";
 

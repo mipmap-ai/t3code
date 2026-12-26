@@ -1,10 +1,10 @@
+import type { HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
 import type {
-  HostResourcesSnapshot,
   UltraHostResourceHistory,
   UltraHostResourceHistoryInput,
   UltraHostResourceSample,
-} from "@t3tools/contracts";
-import { ULTRA_HOST_HISTORY_MAX_WINDOW_MS } from "@t3tools/contracts";
+} from "@t3tools/contracts/ultraServerDashboard";
+import { ULTRA_HOST_HISTORY_MAX_WINDOW_MS } from "@t3tools/contracts/ultraServerDashboard";
 
 export const HOST_HISTORY_SAMPLE_INTERVAL_MS = 60_000;
 const capacity = Math.ceil(ULTRA_HOST_HISTORY_MAX_WINDOW_MS / HOST_HISTORY_SAMPLE_INTERVAL_MS);

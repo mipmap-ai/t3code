@@ -1,18 +1,22 @@
 import {
-  canonicalJsonDigest,
   CommandId,
   type EnvironmentId,
-  isDelegatedAppThread,
   MessageId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import {
+  isDelegatedAppThread,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   ORCHESTRATOR_MCP_THREAD_WAIT_NEXT,
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
-  type OrchestrationV2DomainEvent,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";

@@ -1,21 +1,16 @@
 import * as NodeUtil from "node:util";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  IsoDateTime,
-  type ManagedPolicyDocument,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ScheduledTask,
-  ScheduledTaskId,
-  type ScheduledTaskListResult,
-  type ServerSettings,
-  TextGenerationError,
-  ThreadId,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { IsoDateTime, ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type {
+  ScheduledTask,
+  ScheduledTaskListResult,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Deferred from "effect/Deferred";

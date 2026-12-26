@@ -1,8 +1,5 @@
-import {
-  EnvironmentId,
-  TSTACK_MIDDLE_STAGE_IDS,
-  type TstackLoopRunSummary,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { TSTACK_MIDDLE_STAGE_IDS, type TstackLoopRunSummary } from "@t3tools/contracts/tstackLoops";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

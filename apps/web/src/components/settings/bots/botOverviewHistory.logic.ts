@@ -1,4 +1,5 @@
-import type { BotRun, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotRun } from "@t3tools/contracts/scheduledTask";
 
 /** The server returns at most this many runs per history page. */
 const BOT_HISTORY_PAGE_SIZE = 50;

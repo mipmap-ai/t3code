@@ -2,7 +2,7 @@ import type {
   ModelRoutingActiveRunCompleted,
   ModelRoutingDiscovery,
   ModelRoutingStatusResponse,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 
 export interface DiscoverySummaryCounts {
   readonly awaitingEvals: number;

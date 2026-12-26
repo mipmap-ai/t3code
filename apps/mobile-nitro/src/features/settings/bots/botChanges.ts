@@ -18,12 +18,9 @@ import {
   withoutBotMutationEnvironments,
 } from "@t3tools/client-runtime/bot-mutation-environments";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  ScheduledTaskId,
-  type BotMutationInput,
-  type EnvironmentId,
-  type ScheduledTaskListResult,
-} from "@t3tools/contracts";
+import { ScheduledTaskId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotMutationInput } from "@t3tools/contracts/botFleet";
+import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import * as Atom from "effect/reactivity/Atom";
 import { useEffect } from "react";
 

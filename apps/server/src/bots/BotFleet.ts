@@ -1,3 +1,4 @@
+import { ForwardCompatibleArray, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BOT_CONFIG_PATCH_VERSION,
   BOT_FLEET_VERSION,
@@ -17,17 +18,16 @@ import {
   type BotMutationInput,
   type BotMutationResult,
   type BotMutationStep,
-  type ModelSelection,
-  type ProviderOptionSelection,
-  type ServerProvider,
+} from "@t3tools/contracts/botFleet";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   type UltraBot,
-  ForwardCompatibleArray,
-  MessageId,
   ScheduledTaskError,
-  ThreadId,
   UltraBotFieldLink,
-  canonicalJsonDigest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

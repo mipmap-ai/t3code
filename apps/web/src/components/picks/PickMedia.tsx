@@ -1,4 +1,4 @@
-import type { PickMediaKind } from "@t3tools/contracts";
+import type { PickMediaKind } from "@t3tools/contracts/picks";
 import { useGT } from "gt-react";
 import { type CSSProperties, useState } from "react";
 

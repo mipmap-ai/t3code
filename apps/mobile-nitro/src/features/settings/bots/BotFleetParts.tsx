@@ -1,5 +1,5 @@
-import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
-import type { BotFleetWindow } from "@t3tools/contracts";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
+import type { BotFleetWindow } from "@t3tools/contracts/botFleet";
 import { msg } from "gt-i18n";
 import type { ReactNode } from "react";
 import { type ColorValue, Text, View } from "nitro-ui-renderer";

@@ -5,7 +5,7 @@ import {
   type ScheduledTaskUpsertSchedule,
   type UltraBot,
   type UltraBotEventType,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import {
   currentFixedTimeSlot,
   isMissedFixedTimeRun,

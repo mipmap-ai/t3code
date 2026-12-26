@@ -1,10 +1,10 @@
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import {
   PICK_TIE,
-  type OrchestrationV2TurnItem,
   type PickDisplay,
   type PickViewChoice,
   type PicksBatchView,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/picks";
 
 export type PickRequestItem = Extract<OrchestrationV2TurnItem, { readonly type: "pick_request" }>;
 

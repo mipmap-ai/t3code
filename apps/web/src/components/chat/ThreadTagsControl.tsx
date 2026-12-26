@@ -1,9 +1,6 @@
-import {
-  AuthOrchestrationOperateScope,
-  type ScopedThreadRef,
-  ThreadTagName,
-  threadTagKey,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { ThreadTagName, threadTagKey } from "@t3tools/contracts/threadTags";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";

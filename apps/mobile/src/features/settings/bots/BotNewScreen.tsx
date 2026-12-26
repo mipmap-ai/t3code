@@ -8,13 +8,10 @@ import {
 import { resolveBotTriggerTitle } from "@t3tools/client-runtime/bot-trigger-draft";
 import { computeBotTriggerDraftPreview } from "@t3tools/client-runtime/bot-trigger-preview";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
-import {
-  BOT_MUTATION_VERSION,
-  clampManagedRuntimeMode,
-  ScheduledTaskId,
-  type EnvironmentId,
-  type ModelSelection,
-} from "@t3tools/contracts";
+import { ScheduledTaskId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BOT_MUTATION_VERSION } from "@t3tools/contracts/botFleet";
+import { clampManagedRuntimeMode } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useGT, useLocale, useMessages } from "gt-react-native";

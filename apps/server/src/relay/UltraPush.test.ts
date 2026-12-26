@@ -4,6 +4,7 @@ import { makeWatches, resolveOutcome } from "./VerifiedOutcome.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
   EventId,
   PlanId,
@@ -11,15 +12,13 @@ import {
   TurnItemId,
   MessageId,
   NodeId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
-  AuthOrchestrationOperateScope,
   AuthSessionId,
   EnvironmentId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Base64 from "effect/encoding/Base64";
 import { jpegPreview, thumbnail } from "./UltraPushThumbnail.ts";

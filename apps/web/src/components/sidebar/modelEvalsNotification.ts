@@ -1,4 +1,5 @@
-import { ProjectId, type EnvironmentId, type ModelRoutingStatusResponse } from "@t3tools/contracts";
+import { ProjectId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelRoutingStatusResponse } from "@t3tools/contracts/modelRouting";
 import { getMessages, msg } from "gt-react";
 
 import { readPrimaryEnvironmentId } from "../../state/environments";

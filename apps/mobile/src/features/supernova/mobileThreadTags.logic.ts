@@ -4,7 +4,7 @@ import {
   threadTagKey,
   type ThreadTagColor,
   type ThreadTagColors,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadTags";
 
 export interface MobileTagChipPalette {
   readonly dot: string;

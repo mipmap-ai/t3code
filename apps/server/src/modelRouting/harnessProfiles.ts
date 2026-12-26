@@ -1,7 +1,7 @@
 import type {
   ModelRoutingHarnessProfile,
   ModelRoutingHarnessProfileVersion,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 
 const HARNESS_PROFILES: ReadonlyMap<string, ModelRoutingHarnessProfile> = new Map<
   ModelRoutingHarnessProfileVersion,

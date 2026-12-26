@@ -5,7 +5,10 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { render, stubGlobal } from "../../../test/render";
 import { SidebarModelEvalsPill } from "./SidebarModelEvalsPill";
-import type { ModelRoutingStatusResponse, ModelRoutingUnevaluatedTarget } from "@t3tools/contracts";
+import type {
+  ModelRoutingStatusResponse,
+  ModelRoutingUnevaluatedTarget,
+} from "@t3tools/contracts/modelRouting";
 
 const model: ModelRoutingUnevaluatedTarget = {
   driverKind: "codex",

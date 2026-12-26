@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 interface RootStack {
   readonly routes: ReadonlyArray<{ readonly name: string; readonly params?: object | undefined }>;

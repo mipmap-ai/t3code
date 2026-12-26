@@ -3,8 +3,8 @@ import type {
   ModelRoutingBan,
   ModelRoutingLedgerStatus,
   ModelRoutingRecord,
-  ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 

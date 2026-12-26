@@ -1,10 +1,6 @@
-import type {
-  HostPressure,
-  HostResourcesSnapshot,
-  RunId,
-  ServerSettings,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { HostPressure, HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 
 type Mode = ServerSettings["autopilotMode"];
 const limits = { build: 1, test: 2, install: 1, browser: 2, general: Infinity };

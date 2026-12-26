@@ -1,5 +1,5 @@
 import { makePickSaveQueue } from "@t3tools/client-runtime/picks";
-import { type PicksBatchView } from "@t3tools/contracts";
+import type { PicksBatchView } from "@t3tools/contracts/picks";
 import * as DateTime from "effect/DateTime";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";

@@ -1,11 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  type EnvironmentId,
-  type ThreadId,
-  type ScopedThreadRef,
-  statusMapConnection,
-  type ThreadStatusMap,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { statusMapConnection, type ThreadStatusMap } from "@t3tools/contracts/statusMap";
 import { hostedThreadLink, parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useWorkflowThreadOpen } from "../workflows/useWorkflowThreadOpen";
 import { openLinkedThreadRead } from "../../lib/sideChatPane";

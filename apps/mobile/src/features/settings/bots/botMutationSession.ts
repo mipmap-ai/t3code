@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { botMutationDestination } from "@t3tools/client-runtime/bot-mutations";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { BotMutationInput, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotMutationInput } from "@t3tools/contracts/botFleet";
 import * as Atom from "effect/reactivity/Atom";
 
 import { serverEnvironment } from "../../../state/server";

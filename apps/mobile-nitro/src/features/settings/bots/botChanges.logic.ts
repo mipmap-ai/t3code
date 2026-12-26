@@ -32,19 +32,22 @@ import {
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import { webhookFilterDrafts } from "@t3tools/client-runtime/scheduled-task-webhook";
 import {
-  BOT_MUTATION_VERSION,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  type BotTriggerDefinition,
   type EnvironmentId,
-  type ModelSelection,
   type ProjectId,
-  type RuntimeMode,
   ScheduledTaskId,
-  type ScheduledTask,
-  type ScheduledTaskListResult,
-  type ScheduledTaskUpsertSchedule,
-  type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { BOT_MUTATION_VERSION, type BotTriggerDefinition } from "@t3tools/contracts/botFleet";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  type RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
+import type {
+  ScheduledTask,
+  ScheduledTaskListResult,
+  ScheduledTaskUpsertSchedule,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
 import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

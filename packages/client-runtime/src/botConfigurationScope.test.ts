@@ -1,10 +1,6 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  type ScheduledTaskListResult,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTaskListResult, UltraBot } from "@t3tools/contracts/scheduledTask";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";

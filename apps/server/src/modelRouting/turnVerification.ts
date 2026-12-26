@@ -4,7 +4,7 @@ import type {
   ModelRoutingOptions,
   ModelRoutingRequestEvidence,
   ModelRoutingTurnFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 
 import type { CanonicalCatalog } from "./canonicalCatalog.ts";
 import { canonicalJson, compareCodeUnits } from "./canonicalJson.ts";

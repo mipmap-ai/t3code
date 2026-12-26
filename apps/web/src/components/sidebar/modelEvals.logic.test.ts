@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ModelRoutingActiveRunCompleted, ModelRoutingDiscovery } from "@t3tools/contracts";
+import type {
+  ModelRoutingActiveRunCompleted,
+  ModelRoutingDiscovery,
+} from "@t3tools/contracts/modelRouting";
 import {
   evalRunOutcome,
   scorePercent,

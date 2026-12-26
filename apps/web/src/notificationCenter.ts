@@ -1,4 +1,10 @@
-import { EnvironmentId, ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 
 import type { ThreadNotificationKind } from "./components/ThreadNotificationCoordinator.logic";

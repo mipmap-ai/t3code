@@ -2,7 +2,7 @@ import type {
   BotConfigurationHost,
   BotConfigurationIds,
 } from "@t3tools/client-runtime/bot-configuration";
-import { BOT_CONFIG_PATCH_VERSION } from "@t3tools/contracts";
+import { BOT_CONFIG_PATCH_VERSION } from "@t3tools/contracts/botFleet";
 import { msg } from "gt-i18n";
 import type { ReactNode } from "react";
 import { type ColorValue, Text, View } from "nitro-ui-renderer";

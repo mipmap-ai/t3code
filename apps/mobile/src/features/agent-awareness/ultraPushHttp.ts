@@ -1,4 +1,4 @@
-import { UltraQuestionContext, type UltraQuestionLookup } from "@t3tools/contracts";
+import { UltraQuestionContext, type UltraQuestionLookup } from "@t3tools/contracts/ultraQuestions";
 import * as Schema from "effect/Schema";
 import { RemoteEnvironmentAuthorization } from "@t3tools/client-runtime/authorization";
 import {

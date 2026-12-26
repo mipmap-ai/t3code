@@ -8,16 +8,15 @@ import {
   resolveManagedBot,
 } from "@t3tools/client-runtime/bot-manage-groups";
 import type { BotMutationPlan } from "@t3tools/client-runtime/bot-mutations";
-import {
-  AuthOrchestrationOperateScope,
-  resolveEnvironmentMachineKind,
-  type BotFleetWindow,
-  type EnvironmentId,
-  type ScheduledTask,
-  type ScheduledTaskId,
-  type ScheduledTaskListResult,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { BotFleetWindow } from "@t3tools/contracts/botFleet";
+import type {
+  ScheduledTask,
+  ScheduledTaskListResult,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { BotIcon, PlusIcon } from "lucide-react";

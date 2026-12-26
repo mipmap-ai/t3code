@@ -3,7 +3,7 @@ import {
   botMutationView,
   type BotMutationDestination,
 } from "@t3tools/client-runtime/bot-mutations";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";

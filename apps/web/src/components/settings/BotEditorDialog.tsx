@@ -52,28 +52,27 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { BotTriggerDefinition } from "@t3tools/contracts/botFleet";
 import {
-  AuthOrchestrationOperateScope,
-  BOT_MCP_TOOL_NAME_MAX_CHARS,
-  botAutoSettle,
   clampManagedRuntimeMode,
   managedRuntimeModeDenial,
+} from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  BOT_MCP_TOOL_NAME_MAX_CHARS,
+  botAutoSettle,
   normalizeBotMcpToolName,
-  ProviderInstanceId,
-  resolveEnvironmentMachineKind,
-  type EnvironmentId,
-  type ModelSelection,
-  type ProjectId,
-  type ProviderInteractionMode,
-  type RuntimeMode,
   type ScheduledTask,
-  type ScheduledTaskId,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
   type ScheduledTaskUpsertSchedule,
   type UltraBot,
-  type BotTriggerDefinition,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react";

@@ -1,4 +1,5 @@
-import type { EnvironmentId, ProjectId, ProjectScript, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectScript } from "@t3tools/contracts/project";
 
 import { StatusMiniMap } from "./ThreadStatusMap";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";

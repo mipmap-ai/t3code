@@ -19,15 +19,12 @@ import {
 import { botNotificationLabels, schedulingLabels } from "@t3tools/client-runtime/bot-editor";
 import { installationKey } from "@t3tools/client-runtime/bot-identity";
 import { botGroupsOverlap } from "@t3tools/client-runtime/bot-manage-groups";
-import {
-  BOT_CONFIG_PATCH_VERSION,
-  type EnvironmentId,
-  type ProviderInteractionMode,
-  type ProviderOptionDescriptor,
-  type RuntimeMode,
-  type ScheduledTaskThreadMode,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BOT_CONFIG_PATCH_VERSION } from "@t3tools/contracts/botFleet";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ScheduledTaskThreadMode } from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { msg, type Msg } from "gt-react";
 
 import type { MessageResolver } from "../../../i18n/messages";

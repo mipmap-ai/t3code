@@ -2,8 +2,8 @@ import { msg } from "gt-i18n";
 import type {
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItem,
-  UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 import type { EnvironmentConnectionPhase } from "./connection/presentation.ts";
 import { type Headshot, measuredHeadshot } from "./botHeadshot.ts";
 

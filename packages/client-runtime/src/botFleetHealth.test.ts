@@ -1,15 +1,13 @@
 import {
-  BotFleetResult,
   EnvironmentId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
   ScheduledTaskId,
   ThreadId,
-  type ScheduledTask,
-  type UltraBot,
-  type UltraBotIdentity,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { BotFleetResult } from "@t3tools/contracts/botFleet";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTask, UltraBot, UltraBotIdentity } from "@t3tools/contracts/scheduledTask";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";

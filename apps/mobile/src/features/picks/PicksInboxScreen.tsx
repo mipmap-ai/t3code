@@ -1,5 +1,5 @@
 import { useNavigation } from "@react-navigation/native";
-import { PICK_TIE, type PickViewChoice } from "@t3tools/contracts";
+import { PICK_TIE, type PickViewChoice } from "@t3tools/contracts/picks";
 import * as DateTime from "effect/DateTime";
 import { useGT } from "gt-react-native";
 import { useMemo, useState } from "react";

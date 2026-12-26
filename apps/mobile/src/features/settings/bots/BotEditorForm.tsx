@@ -37,22 +37,25 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { BotMutationStep } from "@t3tools/contracts/botFleet";
 import {
-  AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
   managedRuntimeModeDenial,
+} from "@t3tools/contracts/managedPolicy";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
   normalizeBotMcpToolName,
-  resolveEnvironmentMachineKind,
-  resolveProjectProviderInstanceEnabled,
-  resolveReportedProviderEnabled,
-  type BotMutationStep,
-  type EnvironmentId,
-  type ProjectId,
-  type ProviderInstanceId,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
   type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
+import {
+  resolveProjectProviderInstanceEnabled,
+  resolveReportedProviderEnabled,
+} from "@t3tools/contracts/settings";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, TextInput as RNTextInput, View } from "react-native";

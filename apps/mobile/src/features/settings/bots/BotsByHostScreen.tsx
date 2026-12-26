@@ -10,13 +10,10 @@ import {
   isAtomCommandInterrupted,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  resolveEnvironmentMachineKind,
-  type ProjectId,
-  type ScheduledTask,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask, UltraBot } from "@t3tools/contracts/scheduledTask";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { getMessages, T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { AppState, Platform, View } from "react-native";

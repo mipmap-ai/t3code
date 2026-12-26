@@ -31,7 +31,7 @@ import {
   ULTRA_BOT_EVENT_TYPES,
   type ScheduledTask,
   type UltraBotEventType,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { useState, useSyncExternalStore, type ReactNode } from "react";

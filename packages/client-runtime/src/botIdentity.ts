@@ -1,4 +1,5 @@
-import type { EnvironmentId, UltraBot, UltraBotIdentity } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { UltraBot, UltraBotIdentity } from "@t3tools/contracts/scheduledTask";
 
 export interface BotInstallation {
   readonly environmentId: EnvironmentId;

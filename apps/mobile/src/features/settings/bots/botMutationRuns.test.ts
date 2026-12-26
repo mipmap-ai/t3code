@@ -11,15 +11,13 @@ import {
   createEmptyBotTriggerDraft,
   type BotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ScheduledTaskId,
-  type BotMutationInput,
-  type BotMutationResult,
-  type BotMutationStep,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type {
+  BotMutationInput,
+  BotMutationResult,
+  BotMutationStep,
+} from "@t3tools/contracts/botFleet";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../../state/atom-registry";

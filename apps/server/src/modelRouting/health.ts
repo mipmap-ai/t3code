@@ -1,5 +1,5 @@
+import { ForwardCompatibleArray } from "@t3tools/contracts/baseSchemas";
 import {
-  ForwardCompatibleArray,
   MODEL_ROUTING_DEGRADED_BELOW_PERCENT,
   MODEL_ROUTING_EXHAUSTED_BELOW_PERCENT,
   MODEL_ROUTING_HEALTH_TTL_MS,
@@ -9,7 +9,7 @@ import {
   type ModelRoutingEffectiveHealth,
   type ModelRoutingHealthReport,
   type ModelRoutingRouteId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 import type { ModelQuota } from "@t3tools/shared/usageLimits";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

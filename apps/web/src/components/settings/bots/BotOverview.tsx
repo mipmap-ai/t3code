@@ -16,13 +16,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  BotCommand,
-  BotFleetWindow,
-  EnvironmentId,
-  ScheduledTask,
-  UltraBot,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotFleetWindow } from "@t3tools/contracts/botFleet";
+import type { BotCommand, ScheduledTask, UltraBot } from "@t3tools/contracts/scheduledTask";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, PlayIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react";

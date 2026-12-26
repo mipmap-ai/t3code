@@ -2,7 +2,7 @@ import type {
   DesktopPatchUpdateActionResult,
   DesktopPatchUpdateState,
   DesktopUpdateState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

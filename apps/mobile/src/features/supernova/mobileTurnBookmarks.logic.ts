@@ -1,9 +1,8 @@
+import type { IsoDateTime, MessageId } from "@t3tools/contracts/baseSchemas";
 import {
   MAX_TURN_BOOKMARK_TEXT_LENGTH,
-  type IsoDateTime,
-  type MessageId,
   type TurnBookmarkRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/turnBookmarks";
 
 export function truncateBookmarkPreview(text: string | null | undefined): string | null {
   if (typeof text !== "string") return null;

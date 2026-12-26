@@ -1,5 +1,5 @@
 import { formatBotIntervalSummary } from "@t3tools/client-runtime/bot-trigger-draft";
-import type { ScheduledTask } from "@t3tools/contracts";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { msg } from "gt-i18n";
 
 import type { MessageResolver } from "../../../i18n/messages.ts";

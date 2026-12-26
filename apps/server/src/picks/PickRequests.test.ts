@@ -6,16 +6,14 @@ import {
   EventId,
   MessageId,
   NodeId,
-  PICKS_MAX_TEXT_BYTES,
-  PicksError,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { PICKS_MAX_TEXT_BYTES, PicksError } from "@t3tools/contracts/picks";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

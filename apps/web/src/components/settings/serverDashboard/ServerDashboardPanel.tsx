@@ -2,17 +2,17 @@ import { PressureDetails } from "./PressureDetails";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { useSearch } from "@tanstack/react-router";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import {
-  AuthSettingsWriteScope,
-  EnvironmentId,
   ULTRA_RESTART_NOW_CONFIRMATION,
-  resolveEnvironmentMachineKind,
-  type HostResourcesSnapshot,
   type UltraDashboardSnapshot,
   type UltraAutopilotMode,
   type UltraDiagnosticEvent,
   type UltraSupervisorStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ultraServerDashboard";
 import { DownloadIcon } from "lucide-react";
 import { T, useGT, plural, part } from "gt-react";
 import { useContext, useState } from "react";

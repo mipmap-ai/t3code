@@ -1,6 +1,6 @@
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { pendingThreadMessageJump, finishThreadMessageJump } from "../threads/threadMessageJump";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { NotificationResponse } from "expo-notifications";
 import * as Notifications from "expo-notifications";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

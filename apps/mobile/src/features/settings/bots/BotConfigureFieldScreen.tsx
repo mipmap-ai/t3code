@@ -9,7 +9,7 @@ import {
   type SharedBotValues,
 } from "@t3tools/client-runtime/bot-configuration";
 import { isSameNameBotGroup } from "@t3tools/client-runtime/bot-manage-groups";
-import type { ServerProvider } from "@t3tools/contracts";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";

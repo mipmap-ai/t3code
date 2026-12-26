@@ -1,4 +1,4 @@
-import type { Sha256Hex } from "@t3tools/contracts";
+import type { Sha256Hex } from "@t3tools/contracts/modelRouting";
 
 const UTF8_ENCODER = new TextEncoder();
 

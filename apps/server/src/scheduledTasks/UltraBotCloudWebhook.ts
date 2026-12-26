@@ -1,10 +1,9 @@
+import { MessageId, type ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import {
-  MessageId,
   type ScheduledTask,
   type ScheduledTaskError,
-  type ScheduledTaskId,
   ScheduledTaskWebhookDeliveryId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { withLocalTracing } from "@t3tools/shared/relayTracing";
 import * as Cause from "effect/Cause";

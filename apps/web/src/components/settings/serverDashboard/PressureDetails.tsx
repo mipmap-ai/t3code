@@ -1,4 +1,4 @@
-import { type HostPressure, type HostPressureLevel } from "@t3tools/contracts";
+import type { HostPressure, HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 import { useGT } from "gt-react";
 import { formatBytes } from "~/lib/formatBytes";
 import { activeCauses } from "@t3tools/client-runtime/state/ultra-server-dashboard";

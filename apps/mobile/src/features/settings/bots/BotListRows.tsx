@@ -10,14 +10,14 @@ import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   scheduledTaskThreadMode,
   type BotCommand,
   type BotRun,
-  type EnvironmentId,
   type ScheduledTask,
   type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";

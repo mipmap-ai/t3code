@@ -1,13 +1,12 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto has no generateKeyPairSync or sign.
 import * as NodeCrypto from "node:crypto";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthSessionId,
-  EnvironmentId,
   ULTRA_MANAGEMENT_ENROLLMENT_TTL_MS,
   ULTRA_MANAGEMENT_MAX_ENROLLMENTS,
   type UltraManagementPublicJwk,
   ultraEnrollmentProofUrl,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ultraServerDashboard";
 import { describe, expect, it } from "@effect/vitest";
 
 import {

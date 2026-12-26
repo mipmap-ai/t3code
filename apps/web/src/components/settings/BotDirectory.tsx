@@ -1,5 +1,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { BotRun, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BotRun } from "@t3tools/contracts/scheduledTask";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 

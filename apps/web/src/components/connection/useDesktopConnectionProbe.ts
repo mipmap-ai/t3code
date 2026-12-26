@@ -1,4 +1,4 @@
-import type { DesktopConnectionProbe } from "@t3tools/contracts";
+import type { DesktopConnectionProbe } from "@t3tools/contracts/ipc";
 import { useEffect, useState } from "react";
 
 /**

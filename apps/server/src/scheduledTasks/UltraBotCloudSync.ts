@@ -1,4 +1,5 @@
-import { managedRuntimeModeDenial, type UltraBot } from "@t3tools/contracts";
+import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

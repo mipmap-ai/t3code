@@ -1,5 +1,6 @@
 import { createWaitingOnYouAtoms } from "@t3tools/client-runtime/state/waiting-on-you";
-import type { EnvironmentId, PicksBatchSummary } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PicksBatchSummary } from "@t3tools/contracts/picks";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 

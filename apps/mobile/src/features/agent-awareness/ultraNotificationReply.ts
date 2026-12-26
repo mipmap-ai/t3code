@@ -1,6 +1,6 @@
 import { buildPendingUserInputAnswers } from "@t3tools/client-runtime/state/pending-user-input";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
-import { CommandId } from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import type { UltraNotificationAction } from "./notificationPayload";
 
 export function resolveUltraNotificationReply(

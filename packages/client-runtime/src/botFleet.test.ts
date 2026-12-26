@@ -1,13 +1,7 @@
-import {
-  AuthOrchestrationReadScope,
-  BotFleetResult,
-  EnvironmentAuthorizationError,
-  EnvironmentId,
-  RunId,
-  ScheduledTaskListResult,
-  ThreadId,
-  type BotFleetInput,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BotFleetResult, type BotFleetInput } from "@t3tools/contracts/botFleet";
+import { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

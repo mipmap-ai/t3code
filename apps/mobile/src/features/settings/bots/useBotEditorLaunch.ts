@@ -1,6 +1,7 @@
 import { botPreset } from "@t3tools/client-runtime/bot-editor";
 import type { BotTriggerDraft } from "@t3tools/client-runtime/bot-trigger-draft";
-import type { EnvironmentId, ScheduledTask, UltraBot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask, UltraBot } from "@t3tools/contracts/scheduledTask";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 

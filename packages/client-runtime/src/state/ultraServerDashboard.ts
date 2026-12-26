@@ -1,11 +1,13 @@
-import {
-  type HostPressureLevel,
-  type HostResourcesSnapshot,
-  type UltraDashboardSnapshot,
-  type UltraHostResourceHistory,
-  type UltraHostResourceSample,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import type {
+  HostPressureLevel,
+  HostResourcesSnapshot,
+} from "@t3tools/contracts/resourceTelemetry";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type {
+  UltraDashboardSnapshot,
+  UltraHostResourceHistory,
+  UltraHostResourceSample,
+} from "@t3tools/contracts/ultraServerDashboard";
 import * as Effect from "effect/Effect";
 import type * as Atom from "effect/reactivity/Atom";
 

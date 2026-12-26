@@ -2,14 +2,16 @@ import { assert, expect, it } from "@effect/vitest";
 import {
   type MessageId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
   type ScheduledTaskListResult,
   ScheduledTaskUpsertInput,
-  ThreadId,
   UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

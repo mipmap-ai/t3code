@@ -18,7 +18,7 @@ import {
   waitingOption,
   type WaitingThread,
 } from "@t3tools/client-runtime/state/waiting-on-you";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { textDirection } from "@t3tools/shared/textDirection";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, Var } from "gt-react-native";

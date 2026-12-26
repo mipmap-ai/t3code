@@ -40,10 +40,10 @@ import {
   type ModelRoutingUpdateConfigRequest,
   type ModelRoutingValidateInput,
   type ModelRoutingValidateResult,
-  type ModelSelection,
-  type ServerProvider,
-  type UsageLimitSourceSnapshots,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { usageProbeTime } from "@t3tools/provider-core/server/usageLimits";
 import { modelQuota, type ModelQuota } from "@t3tools/shared/usageLimits";

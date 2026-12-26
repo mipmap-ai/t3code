@@ -1,10 +1,8 @@
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import {
-  MAX_TURN_BOOKMARKS_PER_THREAD,
-  MessageId,
-  type OrchestrationV2TurnItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { MAX_TURN_BOOKMARKS_PER_THREAD } from "@t3tools/contracts/turnBookmarks";
 import {
   assistantCitationsToPlainText,
   splitsSurrogatePair,

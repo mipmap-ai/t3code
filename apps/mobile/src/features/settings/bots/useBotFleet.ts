@@ -1,7 +1,8 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
 import { botFleetKey } from "@t3tools/client-runtime/bot-fleet";
-import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useGT } from "gt-react-native";
 
 import {

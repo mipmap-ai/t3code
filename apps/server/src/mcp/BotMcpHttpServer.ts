@@ -1,7 +1,7 @@
 // /mcp/bots: the Bots a user exposed as MCP tools, for the agent sessions T3 runs.
 // A small stateless JSON-RPC handler: every request carries the session's own bearer, and the
 // tool names a credential has listed stay bound to the same Bots until the credential is replaced.
-import { botMcpToolCatalog, type UltraBot } from "@t3tools/contracts";
+import { botMcpToolCatalog, type UltraBot } from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

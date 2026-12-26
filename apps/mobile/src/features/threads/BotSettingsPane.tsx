@@ -12,12 +12,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  managedRuntimeModeDenial,
-  type EnvironmentId,
-  type RuntimeMode,
-  type UltraBot,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ScrollView, TextInput, View, type ScrollViewInstance } from "react-native";

@@ -1,4 +1,4 @@
-import type { OrchestrationV2Notification } from "@t3tools/contracts";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 
 import type { ThreadWaitWake } from "./ThreadWaitWakeStore.ts";

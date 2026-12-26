@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { needsBotHostUpdate, readBotFeatures } from "@t3tools/client-runtime/bot-editor";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { msg, useMessages } from "gt-react-native";

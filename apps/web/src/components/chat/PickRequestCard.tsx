@@ -1,5 +1,6 @@
 import type { PickRequestItem } from "@t3tools/client-runtime/picks";
-import { type EnvironmentId, PICK_TIE, type PicksBatchView } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PICK_TIE, type PicksBatchView } from "@t3tools/contracts/picks";
 import { Link } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { ScaleIcon } from "lucide-react";

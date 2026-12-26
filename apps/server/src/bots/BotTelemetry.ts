@@ -1,4 +1,4 @@
-import type { ScheduledTask, UltraBot } from "@t3tools/contracts";
+import type { ScheduledTask, UltraBot } from "@t3tools/contracts/scheduledTask";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import * as Option from "effect/Option";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";

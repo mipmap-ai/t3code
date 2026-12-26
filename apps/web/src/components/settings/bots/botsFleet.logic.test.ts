@@ -1,6 +1,8 @@
 import { buildBotFleet, type BotFleetSource } from "@t3tools/client-runtime/bot-fleet";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
-import { BotFleetResult, EnvironmentId, ScheduledTaskListResult } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BotFleetResult } from "@t3tools/contracts/botFleet";
+import { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";

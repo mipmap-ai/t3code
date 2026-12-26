@@ -1,12 +1,8 @@
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { expect, it } from "@effect/vitest";
-import {
-  type BotAvatarChange,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { BotAvatarChange, UltraBot } from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 

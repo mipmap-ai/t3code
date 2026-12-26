@@ -1,10 +1,9 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
-  ThreadId,
   TstackInnerStepId,
   TstackLoopRunSummary,
   TstackMiddleStageId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/tstackLoops";
 import { T, useGT, type GT } from "gt-react";
 import { readLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";

@@ -8,7 +8,8 @@ import {
   UltraSupervisorError,
   type UltraSupervisorTarget,
 } from "@t3tools/client-runtime/ultra-management";
-import type { EnvironmentId, UltraManagementEnrollInput } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { UltraManagementEnrollInput } from "@t3tools/contracts/ultraServerDashboard";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

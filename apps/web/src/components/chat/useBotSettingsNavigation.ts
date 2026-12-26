@@ -2,7 +2,7 @@ import {
   subscribeBotSettingsRequests,
   type BotSettingsNavigationTarget,
 } from "@t3tools/client-runtime/bot-settings-navigation";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 

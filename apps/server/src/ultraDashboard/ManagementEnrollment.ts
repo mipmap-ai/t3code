@@ -1,6 +1,5 @@
+import type { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type AuthSessionId,
-  type EnvironmentId,
   ULTRA_MANAGEMENT_ENROLLMENT_TTL_MS,
   ULTRA_MANAGEMENT_MAX_ENROLLMENTS,
   ULTRA_MANAGEMENT_PROOF_MAX_SKEW_SECONDS,
@@ -11,7 +10,7 @@ import {
   type UltraManagementEnrollment,
   type UltraSupervisorStatus,
   ultraEnrollmentProofUrl,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ultraServerDashboard";
 import { computeDpopJwkThumbprint, verifyDpopProof } from "@t3tools/shared/dpop";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

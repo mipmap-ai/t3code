@@ -14,7 +14,7 @@ import {
   type ModelRoutingSaveBenchmarkRequest,
   type ModelRoutingSetupStatus,
   type Sha256Hex,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";

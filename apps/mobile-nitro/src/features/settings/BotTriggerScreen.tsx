@@ -30,14 +30,14 @@ import {
   WEBHOOK_FILTER_OPS,
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
   DEFAULT_EVENT_COOLDOWN_SECONDS,
   MAX_WEBHOOK_FILTERS,
   ULTRA_BOT_EVENT_TYPES,
   type ScheduledTask,
   type UltraBotEventType,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";

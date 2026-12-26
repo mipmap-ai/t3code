@@ -11,7 +11,7 @@ import {
   UltraSupervisorStatus,
   type UltraRestartMode,
   ultraEnrollmentProofUrl,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ultraServerDashboard";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";

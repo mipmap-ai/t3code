@@ -1,4 +1,5 @@
-import { type BotMutationStep, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotMutationStep } from "@t3tools/contracts/botFleet";
 import { msg, type useGT } from "gt-react-native";
 
 import type { MessageResolver } from "../../../i18n/messages";

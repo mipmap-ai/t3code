@@ -1,5 +1,6 @@
 import { botColor } from "@t3tools/client-runtime/bot-editor";
-import type { BotFleetWindow, EnvironmentMachineKind } from "@t3tools/contracts";
+import type { BotFleetWindow } from "@t3tools/contracts/botFleet";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { useGT, useLocale, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";

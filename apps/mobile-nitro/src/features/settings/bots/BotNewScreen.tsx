@@ -5,7 +5,7 @@ import {
   type BotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import { minuteTick } from "@t3tools/client-runtime/clock";
-import { ScheduledTaskId, type EnvironmentId } from "@t3tools/contracts";
+import { ScheduledTaskId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";

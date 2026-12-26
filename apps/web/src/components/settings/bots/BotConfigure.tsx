@@ -27,7 +27,9 @@ import type { BotFleetHost } from "@t3tools/client-runtime/bot-fleet";
 import { installationKey } from "@t3tools/client-runtime/bot-identity";
 import { isSameNameBotGroup } from "@t3tools/client-runtime/bot-manage-groups";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { BotConfigPatchResult, EnvironmentId, ServerProvider } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotConfigPatchResult } from "@t3tools/contracts/botFleet";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { T, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
 

@@ -1,5 +1,5 @@
 import { groupManagedBots, hasUngroupedNameMatch } from "@t3tools/client-runtime/bot-manage-groups";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, part, plural } from "gt-i18n";
 import { useMemo, useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";

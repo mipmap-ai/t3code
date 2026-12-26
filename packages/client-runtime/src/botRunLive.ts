@@ -1,11 +1,7 @@
-import type {
-  BotRun,
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2RunStatus,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
+import type { BotRun } from "@t3tools/contracts/scheduledTask";
 import { msg } from "gt-i18n";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";

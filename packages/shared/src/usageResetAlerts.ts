@@ -1,4 +1,5 @@
-import type { ServerSettings, UsageLimitSourceSnapshot } from "@t3tools/contracts";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import * as Duration from "effect/Duration";
 
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";

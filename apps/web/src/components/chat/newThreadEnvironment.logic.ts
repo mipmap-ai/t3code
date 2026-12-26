@@ -1,10 +1,10 @@
 import { isNeverAuto } from "@t3tools/client-runtime/never-auto";
-import {
-  EnvironmentId,
-  type NewThreadEnvironmentDefault,
-  type NewThreadEnvironmentRule,
-  type ServerConfig,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type {
+  NewThreadEnvironmentDefault,
+  NewThreadEnvironmentRule,
+} from "@t3tools/contracts/settings";
 
 export interface NewThreadEnvironmentSettings {
   readonly loadBalancingEnabled: boolean;

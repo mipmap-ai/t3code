@@ -6,12 +6,10 @@ import {
   createBotThreadPrefetchAtom,
 } from "@t3tools/client-runtime/bot-run-live";
 import { createBotConfigurationScopeAtom } from "@t3tools/client-runtime/bot-configuration-scope";
-import type {
-  BotFleetWindow,
-  EnvironmentId,
-  ScheduledTaskListResult,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotFleetWindow } from "@t3tools/contracts/botFleet";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";

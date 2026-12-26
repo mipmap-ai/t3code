@@ -4,11 +4,9 @@ import {
   type BotMutationDestination,
   type BotMutationProgress,
 } from "@t3tools/client-runtime/bot-mutations";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ScheduledTaskListResult,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 
 import { browserBotMutationStore } from "../../../state/botMutationStore";
 import { environmentAtomList, environmentIdsKey } from "../../../state/environmentAtomList";

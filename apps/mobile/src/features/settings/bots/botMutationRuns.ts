@@ -18,12 +18,12 @@ import {
   botMutationOperationIds,
   withoutBotMutationEnvironments,
 } from "@t3tools/client-runtime/bot-mutation-environments";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   BotMutationInput,
   BotMutationResult,
   BotMutationStep,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
 import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../../../state/atom-registry";

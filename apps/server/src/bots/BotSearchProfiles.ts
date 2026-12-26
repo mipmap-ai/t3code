@@ -1,15 +1,15 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Job fingerprints need a synchronous deterministic SHA-256 digest so readCurrentBotSearchProfiles requires only SqlClient.
 import * as NodeCrypto from "node:crypto";
 
-import {
-  ProviderDriverKind,
-  type ScheduledTask,
-  type ScheduledTaskSchedule,
-  type ScheduledTaskWebhookFilter,
-  TextGenerationError,
-  type UltraBot,
-  textGeneratorForSelection,
-} from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type {
+  ScheduledTask,
+  ScheduledTaskSchedule,
+  ScheduledTaskWebhookFilter,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
+import { textGeneratorForSelection } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";

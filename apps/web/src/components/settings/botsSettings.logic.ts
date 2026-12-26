@@ -3,10 +3,12 @@ import {
   EnvironmentId,
   ScheduledTaskId,
   TrimmedNonEmptyString,
-  type ScheduledTask,
-  type ScheduledTaskListResult,
-  type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ScheduledTask,
+  ScheduledTaskListResult,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

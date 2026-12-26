@@ -4,9 +4,9 @@ import {
   AuthDiagnosticsReadScope,
   AuthEnvironmentMaintainScope,
   type AuthEnvironmentScope,
-  AuthSessionId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as RpcTest from "effect/rpc/RpcTest";

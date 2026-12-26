@@ -6,7 +6,7 @@ import {
   type ModelRoutingRoute,
   type ModelRoutingRouteAttestationEntry,
   type ModelRoutingRouteId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 import type { ModelQuota } from "@t3tools/shared/usageLimits";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

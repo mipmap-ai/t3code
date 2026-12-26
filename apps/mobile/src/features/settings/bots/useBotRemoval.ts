@@ -3,12 +3,9 @@ import {
   startBotMutationProgress,
   type BotMutationDestination,
 } from "@t3tools/client-runtime/bot-mutations";
-import {
-  BOT_MUTATION_VERSION,
-  ScheduledTaskId,
-  type EnvironmentId,
-  type ScheduledTaskListResult,
-} from "@t3tools/contracts";
+import { ScheduledTaskId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BOT_MUTATION_VERSION } from "@t3tools/contracts/botFleet";
+import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 

@@ -11,7 +11,8 @@ import {
   type WaitingEntry,
   type WaitingThread,
 } from "@t3tools/client-runtime/state/waiting-on-you";
-import type { ProviderApprovalDecision, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type { AnyRouter } from "@tanstack/react-router";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 

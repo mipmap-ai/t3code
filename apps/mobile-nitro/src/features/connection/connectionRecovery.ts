@@ -8,7 +8,7 @@ import {
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import type { WorkspaceState } from "@t3tools/client-runtime/state/workspace";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isPrivateNetworkHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import type { NetworkPath } from "app-t3platform";
 import { msg } from "gt-i18n";

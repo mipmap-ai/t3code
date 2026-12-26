@@ -1,4 +1,4 @@
-import type { UsageLimitSourceSnapshot } from "@t3tools/contracts";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

@@ -1,12 +1,12 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Digest is effectful; identities are hashed inside a pure comparison.
 import * as NodeCrypto from "node:crypto";
-import {
-  PROVIDER_DISPLAY_NAMES,
-  type ProviderDriverKind,
-  type UsageLimitEarlyReset,
-  type UsageLimitSourceAccount,
-  type UsageLimitSourceSnapshot,
-} from "@t3tools/contracts";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type {
+  UsageLimitEarlyReset,
+  UsageLimitSourceAccount,
+  UsageLimitSourceSnapshot,
+} from "@t3tools/contracts/providerUsageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 

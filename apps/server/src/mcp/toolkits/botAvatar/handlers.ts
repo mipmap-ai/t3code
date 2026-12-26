@@ -1,9 +1,9 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   BOT_AVATAR_CLIPS,
-  OrchestratorMcpFailure,
   ScheduledTaskError,
   type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

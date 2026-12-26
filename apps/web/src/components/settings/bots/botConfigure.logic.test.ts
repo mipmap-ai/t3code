@@ -12,14 +12,11 @@ import {
   type BotFieldLinks,
   type SharedBotField,
 } from "@t3tools/client-runtime/bot-configuration";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  type BotConfigPatchResult,
-  type ServerProvider,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { BotConfigPatchResult } from "@t3tools/contracts/botFleet";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

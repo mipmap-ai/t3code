@@ -1,11 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ScheduledTaskId,
-  type ScheduledTask,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as Cause from "effect/Cause";
 import * as Atom from "effect/reactivity/Atom";
 import { act, isValidElement, type ReactElement, type ReactNode } from "react";
@@ -31,7 +27,7 @@ const { Children, mocks } = vi.hoisted(() => ({
       readonly children?: ReactNode;
     }>,
     tasks: [] as ScheduledTask[],
-    bots: [] as import("@t3tools/contracts").UltraBot[],
+    bots: [] as import("@t3tools/contracts/scheduledTask").UltraBot[],
     botFeatures: undefined as { readonly skills: boolean; readonly cloud: boolean } | undefined,
     providers: [] as unknown[],
     uuidSeq: 0,
@@ -311,7 +307,11 @@ vi.mock("../../../state/queries", () => ({
 }));
 vi.mock("./botMutationSession", () => ({
   useBotMutationSend:
-    () => async (environmentId: unknown, input: import("@t3tools/contracts").BotMutationInput) => {
+    () =>
+    async (
+      environmentId: unknown,
+      input: import("@t3tools/contracts/botFleet").BotMutationInput,
+    ) => {
       const result = await mocks.mutateBot({ environmentId, input });
       if (result._tag !== "Success") throw new Error("send failed");
       return result.value;
@@ -1063,7 +1063,7 @@ describe("scheduled task batched edits", () => {
     mocks.bots = [existingBot];
     mocks.tasks = [base, release];
     mocks.mutateBot.mockImplementation(
-      async ({ input }: { input: import("@t3tools/contracts").BotMutationInput }) => {
+      async ({ input }: { input: import("@t3tools/contracts/botFleet").BotMutationInput }) => {
         const step = input.step;
         if (step.type !== "upsertTrigger" && step.type !== "deleteTrigger")
           throw new Error("unexpected step");
@@ -1143,7 +1143,8 @@ describe("scheduled task batched edits", () => {
     expect(mocks.upsert).not.toHaveBeenCalled();
     expect(mocks.deleteTask).not.toHaveBeenCalled();
     const steps = mocks.mutateBot.mock.calls.map(
-      ([call]) => (call as { input: import("@t3tools/contracts").BotMutationInput }).input.step,
+      ([call]) =>
+        (call as { input: import("@t3tools/contracts/botFleet").BotMutationInput }).input.step,
     );
     expect(steps).toEqual([
       expect.objectContaining({
@@ -1240,7 +1241,7 @@ describe("scheduled task batched edits", () => {
     mocks.bots = [bot];
     mocks.tasks = [release, signed, { ...unrevised, title: "Old" }];
     mocks.mutateBot.mockImplementation(
-      async ({ input }: { input: import("@t3tools/contracts").BotMutationInput }) => {
+      async ({ input }: { input: import("@t3tools/contracts/botFleet").BotMutationInput }) => {
         const step = input.step;
         if (step.type !== "upsertTrigger" && step.type !== "deleteTrigger")
           throw new Error("unexpected step");
@@ -1285,7 +1286,8 @@ describe("scheduled task batched edits", () => {
     await act(async () => select("Select Pause", 1).click());
     await act(async () => select("Select Delete", 0).click());
     const steps = mocks.mutateBot.mock.calls.map(
-      ([call]) => (call as { input: import("@t3tools/contracts").BotMutationInput }).input.step,
+      ([call]) =>
+        (call as { input: import("@t3tools/contracts/botFleet").BotMutationInput }).input.step,
     );
     expect(steps).toEqual([
       {

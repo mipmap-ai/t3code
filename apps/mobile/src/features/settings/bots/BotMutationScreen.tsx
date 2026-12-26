@@ -4,7 +4,7 @@ import {
   type BotMutationProgress,
   type BotMutationView,
 } from "@t3tools/client-runtime/bot-mutations";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   StackActions,
   useNavigation,

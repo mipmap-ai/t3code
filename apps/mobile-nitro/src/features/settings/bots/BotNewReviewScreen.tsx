@@ -2,7 +2,7 @@ import { botMutationView } from "@t3tools/client-runtime/bot-mutations";
 import { computeBotTriggerDraftPreview } from "@t3tools/client-runtime/bot-trigger-preview";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, part, plural } from "gt-i18n";
 import { useSyncExternalStore } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";

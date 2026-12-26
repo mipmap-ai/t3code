@@ -1,12 +1,12 @@
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  type ScopedThreadRef,
   THREAD_TAG_COLORS,
   THREAD_TAG_NAME_MAX_LENGTH,
   type ThreadTagColor,
   ThreadTagName,
   defaultThreadTagColor,
   threadTagKey,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadTags";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { CheckIcon, PlusIcon, TagIcon, XIcon } from "lucide-react";

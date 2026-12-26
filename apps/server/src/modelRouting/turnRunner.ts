@@ -1,22 +1,24 @@
 import {
-  MODEL_ROUTING_DEFAULT_TURN_TIMEOUT_MS,
   MessageId,
   NodeId,
   PositiveInt,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
   RunAttemptId,
   RunId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  MODEL_ROUTING_DEFAULT_TURN_TIMEOUT_MS,
   type ModelRoutingEvalDefinition,
   type ModelRoutingEvalTurnErrorCode,
   type ModelRoutingRequestEvidence,
   type ModelRoutingRoute,
   type ModelRoutingTurnTokenUsage,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

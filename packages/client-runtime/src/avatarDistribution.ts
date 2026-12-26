@@ -1,17 +1,19 @@
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
+import type {
+  AttachmentCreateUploadUrlInput,
+  AttachmentCreateUploadUrlResult,
+  AssetCreateUrlResult,
+} from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   BOT_AVATAR_CLIPS,
-  type AttachmentCreateUploadUrlInput,
-  type AttachmentCreateUploadUrlResult,
-  type AssetCreateUrlResult,
   type BotCommand,
   type BotResult,
-  type EnvironmentId,
   type UltraBot,
   type UltraBotAvatar,
   type UltraBotAvatarDraft,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { type BotChoice } from "./botEditor.ts";

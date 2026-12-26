@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
   DEFAULT_MAX_OFFLINE_POLICY_AGE_MS,
   MODEL_ROUTING_SCHEMA_VERSION,
@@ -7,8 +8,7 @@ import {
   MODEL_ROUTING_UNKNOWN,
   type ModelRoutingCatalogEntry,
   type ModelRoutingRecord,
-  type ProviderOptionDescriptor,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

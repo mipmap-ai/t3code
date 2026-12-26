@@ -8,7 +8,8 @@ import {
 } from "@t3tools/client-runtime/bot-fleet-rows";
 import { isBotPinned, pinnedFleetBots } from "@t3tools/client-runtime/bot-preferences";
 import { botWaitingRequest } from "@t3tools/client-runtime/bot-run-live";
-import type { BotFleetWindow, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotFleetWindow } from "@t3tools/contracts/botFleet";
 import { plural, T, useGT, useMessages } from "gt-react";
 import { BotIcon, ChevronRightIcon, InfoIcon, StarIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";

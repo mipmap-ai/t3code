@@ -1,6 +1,6 @@
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
-import { BOT_MUTATION_VERSION } from "@t3tools/contracts";
+import { BOT_MUTATION_VERSION } from "@t3tools/contracts/botFleet";
 import type { LogicalBotHealth } from "@t3tools/client-runtime/bot-fleet-health";
 import {
   botFleetRowAction,

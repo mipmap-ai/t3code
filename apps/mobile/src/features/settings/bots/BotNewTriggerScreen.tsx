@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createEmptyBotTriggerDraft } from "@t3tools/client-runtime/bot-trigger-draft";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useState } from "react";

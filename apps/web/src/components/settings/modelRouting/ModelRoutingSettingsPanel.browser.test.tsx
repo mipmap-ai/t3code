@@ -1,5 +1,5 @@
 import { RegistryProvider } from "@effect/atom-react";
-import type { ModelRoutingSettingsResponse } from "@t3tools/contracts";
+import type { ModelRoutingSettingsResponse } from "@t3tools/contracts/modelRouting";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

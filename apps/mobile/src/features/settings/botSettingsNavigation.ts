@@ -17,7 +17,8 @@ import {
   type ParsedBotSettingsTarget,
 } from "@t3tools/client-runtime/bot-settings-target";
 import { taskToBotTriggerDraft } from "@t3tools/client-runtime/bot-trigger-draft";
-import type { EnvironmentId, ScheduledTask, ThreadId, UltraBot } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask, UltraBot } from "@t3tools/contracts/scheduledTask";
 import type { NavigationState, PartialState } from "@react-navigation/native";
 import { msg } from "gt-react-native";
 import { useEffect, useEffectEvent } from "react";

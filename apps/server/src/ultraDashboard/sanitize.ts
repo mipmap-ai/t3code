@@ -1,4 +1,4 @@
-import type { UltraDiagnosticEvent } from "@t3tools/contracts";
+import type { UltraDiagnosticEvent } from "@t3tools/contracts/ultraServerDashboard";
 
 const MAX_SUMMARY = 300;
 export const MAX_EVENTS = 200;

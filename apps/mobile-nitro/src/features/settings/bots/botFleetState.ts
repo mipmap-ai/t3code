@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { botFleetKey, createBotFleetAtoms } from "@t3tools/client-runtime/bot-fleet";
 import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
-import type { BotFleetWindow } from "@t3tools/contracts";
+import type { BotFleetWindow } from "@t3tools/contracts/botFleet";
 import * as Atom from "effect/reactivity/Atom";
 import { useMemo } from "react";
 

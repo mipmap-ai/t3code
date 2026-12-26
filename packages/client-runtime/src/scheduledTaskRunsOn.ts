@@ -2,7 +2,7 @@ import {
   ScheduledTaskRunsOn,
   scheduledTaskStaysHere,
   type ScheduledTask,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { msg, type Msg } from "gt-i18n";
 
 export type ScheduledTaskStaysHereReason = NonNullable<ReturnType<typeof scheduledTaskStaysHere>>;

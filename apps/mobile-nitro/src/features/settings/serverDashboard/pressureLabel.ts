@@ -1,5 +1,5 @@
 import { activeCauses } from "@t3tools/client-runtime/state/ultra-server-dashboard";
-import type { HostPressure } from "@t3tools/contracts";
+import type { HostPressure } from "@t3tools/contracts/resourceTelemetry";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import { msg } from "gt-i18n";
 import type { MessageResolver } from "../../../i18n/messages.ts";

@@ -1,8 +1,6 @@
-import {
-  EnvironmentId,
-  ScheduledTaskListResult,
-  type BotConfigPatchResult,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotConfigPatchResult } from "@t3tools/contracts/botFleet";
+import { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it } from "vite-plus/test";

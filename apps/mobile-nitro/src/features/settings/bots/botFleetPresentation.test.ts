@@ -1,11 +1,8 @@
 import { buildBotFleet, type BotFleetSource } from "@t3tools/client-runtime/bot-fleet";
 import { groupManagedBots } from "@t3tools/client-runtime/bot-manage-groups";
-import {
-  BotFleetResult,
-  EnvironmentId,
-  ScheduledTaskListResult,
-  type BotFleetWindow,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BotFleetResult, type BotFleetWindow } from "@t3tools/contracts/botFleet";
+import { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";

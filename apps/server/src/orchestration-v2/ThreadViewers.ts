@@ -1,10 +1,10 @@
 import type {
   AuthSessionId,
   EnvironmentId,
-  HtmlPreviewTheme,
   MessageId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { HtmlPreviewTheme } from "@t3tools/contracts/preview";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

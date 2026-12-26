@@ -5,7 +5,7 @@ import {
   type UltraBot,
   type UltraBotAvatarClips,
   type UltraBotAvatarCopy,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { type AvatarUndoOutcome, BotAvatarService } from "./BotAvatarServiceTag.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Clock from "effect/Clock";

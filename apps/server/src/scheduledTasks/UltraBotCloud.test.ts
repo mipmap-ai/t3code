@@ -2,16 +2,15 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
-  type ManagedPolicyDocument,
-  type OrchestrationV2Run,
   EnvironmentId,
   MessageId,
   RunId,
   ScheduledTaskId,
-  ScheduledTaskUpsertInput,
   ThreadId,
-  UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { ScheduledTaskUpsertInput, UltraBot } from "@t3tools/contracts/scheduledTask";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Mac from "effect/crypto/Mac";

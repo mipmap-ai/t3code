@@ -9,7 +9,7 @@ import {
   type TstackMiddleStageId,
   type TstackOuterLoopStatus,
   type TstackStageSegmentStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/tstackLoops";
 
 const VALID_LOOKUP_RUN_ID = /^[A-Za-z0-9._-]{1,128}$/u;
 

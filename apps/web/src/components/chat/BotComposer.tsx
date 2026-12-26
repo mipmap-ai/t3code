@@ -26,7 +26,8 @@ import {
 } from "@t3tools/client-runtime/bot-preferences";
 import { avatarAsset, avatarCharacter } from "@t3tools/client-runtime/bot-portal";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, UltraBot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { useGT, useMessages } from "gt-react";

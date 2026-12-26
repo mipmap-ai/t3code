@@ -6,13 +6,9 @@ import type {
   LogicalBotHealth,
 } from "@t3tools/client-runtime/bot-fleet-health";
 import { groupManagedBots } from "@t3tools/client-runtime/bot-manage-groups";
-import type {
-  BotFleetRunOutcome,
-  BotFleetWindow,
-  EnvironmentId,
-  ScheduledTask,
-  ScheduledTaskListResult,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotFleetRunOutcome, BotFleetWindow } from "@t3tools/contracts/botFleet";
+import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, type Msg } from "gt-react-native";
 

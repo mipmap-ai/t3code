@@ -28,14 +28,16 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   CommandId,
   EnvironmentId,
-  isListedThreadLineage,
   MessageId,
-  OrchestrationV2ThreadShell,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  isListedThreadLineage,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { MenuAction } from "@react-native-menu/menu";
 import { mSource } from "gt-react-native";

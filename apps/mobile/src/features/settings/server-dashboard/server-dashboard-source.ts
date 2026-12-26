@@ -1,11 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  AuthDiagnosticsReadScope,
-  type EnvironmentId,
-  type HostResourcesSnapshot,
-  type UltraDashboardSnapshot,
-  type UltraHostResourceHistory,
-} from "@t3tools/contracts";
+import { AuthDiagnosticsReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
+import type {
+  UltraDashboardSnapshot,
+  UltraHostResourceHistory,
+} from "@t3tools/contracts/ultraServerDashboard";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 

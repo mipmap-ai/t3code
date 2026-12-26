@@ -3,15 +3,16 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  ProjectId,
+  type RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type OrchestrationV2ConversationMessage,
   OrchestrationV2ThreadProjectionJson,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type RunId,
-  type ServerProvider,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

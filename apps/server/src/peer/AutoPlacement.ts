@@ -1,20 +1,18 @@
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import type { GitCommandError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  type EnvironmentId,
-  type GitCommandError,
-  HOST_PRESSURE_KINDS,
-  type HostPressureLevel,
-  type ModelSelection,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpFailure,
-  type Project,
-  type ProjectId,
   type ProviderBilling,
-  type RepositoryIdentity,
-  type RuntimeMode,
-  type ServerProvider,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { HOST_PRESSURE_KINDS, type HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { isSameOrInsideProjectPath, normalizeProjectPathForComparison } from "@t3tools/shared/path";

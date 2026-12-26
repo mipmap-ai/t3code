@@ -3,7 +3,7 @@ import {
   startBotMutationProgress,
   type BotMutationDestination,
 } from "@t3tools/client-runtime/bot-mutations";
-import { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts";
+import { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 

@@ -12,14 +12,9 @@ import {
 } from "@t3tools/client-runtime/bot-mutations";
 import { botTriggerToggleDefinition } from "@t3tools/client-runtime/bot-trigger-draft";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  type BotCommand,
-  type BotRun,
-  type EnvironmentId,
-  type ScheduledTask,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotCommand, BotRun, ScheduledTask, UltraBot } from "@t3tools/contracts/scheduledTask";
 import * as Cause from "effect/Cause";
 import { msg, part, plural } from "gt-i18n";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";

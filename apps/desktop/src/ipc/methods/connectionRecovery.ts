@@ -1,4 +1,4 @@
-import { DesktopConnectionProbeSchema, type DesktopConnectionProbe } from "@t3tools/contracts";
+import { DesktopConnectionProbeSchema, type DesktopConnectionProbe } from "@t3tools/contracts/ipc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isTailscaleIpv4Address, readTailscaleStatus } from "@t3tools/tailscale";
 import * as NodeServices from "@effect/platform-node/NodeServices";

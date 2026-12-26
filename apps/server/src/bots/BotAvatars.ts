@@ -4,7 +4,7 @@ import {
   type UltraBot,
   type UltraBotAvatarClips,
   type UltraBotAvatarCopy,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 
 import { checkWebpContainer } from "./avatarWebp.ts";
 

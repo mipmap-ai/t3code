@@ -1,16 +1,17 @@
+import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
   EnvironmentId,
   GitRefName,
-  ModelSelection,
-  type OrchestrationV2LinkOrigin,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  OrchestratorMcpFailure,
   ProjectId,
-  ProviderInteractionMode,
-  RuntimeMode,
-  type ThreadToolOverrides,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2LinkOrigin,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";

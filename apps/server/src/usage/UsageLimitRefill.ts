@@ -1,8 +1,6 @@
-import type {
-  ProviderInstanceId,
-  ServerProvider,
-  UsageLimitSourceSnapshot,
-} from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { exhaustedUsageWindow, hubRoutes, instanceHubs } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

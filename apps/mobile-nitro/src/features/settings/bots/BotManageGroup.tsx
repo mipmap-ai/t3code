@@ -2,7 +2,7 @@ import { isSameNameBotGroup, owningLogicalBotId } from "@t3tools/client-runtime/
 import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
 import type { BotFleetView } from "@t3tools/client-runtime/bot-fleet";
 import type { BotInstallationHealth } from "@t3tools/client-runtime/bot-fleet-health";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";

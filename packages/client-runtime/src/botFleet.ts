@@ -1,13 +1,12 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   BOT_FLEET_VERSION,
   type BotFleetInput,
   type BotFleetResult,
   type BotFleetWindow,
-  type EnvironmentId,
-  type OrchestrationV2ThreadShell,
-  type ScheduledTaskListResult,
-  type UltraBotIdentity,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { ScheduledTaskListResult, UltraBotIdentity } from "@t3tools/contracts/scheduledTask";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";

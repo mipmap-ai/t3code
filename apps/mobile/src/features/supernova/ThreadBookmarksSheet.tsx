@@ -1,4 +1,5 @@
-import type { MessageId, TurnBookmarkRecord } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { TurnBookmarkRecord } from "@t3tools/contracts/turnBookmarks";
 import * as Haptics from "expo-haptics";
 import { useGT } from "gt-react-native";
 import { Modal, Pressable, ScrollView, View } from "react-native";

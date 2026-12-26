@@ -1,18 +1,19 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   BOT_CONFIG_PATCH_VERSION,
-  ULTRA_BOT_LINKABLE_FIELDS,
   type BotConfigPatchInput,
   type BotConfigPatchResult,
   type BotConfigPatchSet,
-  type EnvironmentId,
-  type ProviderOptionSelection,
-  type ServerProvider,
-  type ServerProviderModel,
-  type UltraBot,
   type UltraBotClearableField,
+} from "@t3tools/contracts/botFleet";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import {
+  ULTRA_BOT_LINKABLE_FIELDS,
+  type UltraBot,
   type UltraBotFieldLink,
   type UltraBotLinkableField,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 
 import type { BotFleetHost } from "./botFleet.ts";
 import type { LogicalBotHealth } from "./botFleetHealth.ts";

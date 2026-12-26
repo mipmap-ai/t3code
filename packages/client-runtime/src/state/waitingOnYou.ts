@@ -1,14 +1,16 @@
 // oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- Undo holds and snooze ends run in web and native clients, outside an Effect runtime.
+import type {
+  EnvironmentId,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  type EnvironmentId,
   isListedThreadLineage,
   type OrchestrationV2ThreadShell,
-  type PicksBatchSummary,
-  type ProjectId,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { PicksBatchSummary } from "@t3tools/contracts/picks";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";

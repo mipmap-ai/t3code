@@ -2,9 +2,9 @@ import {
   AuthSettingsWriteScope,
   sessionGrantsScope,
   type AuthSessionState,
-  type EnvironmentId,
-  type ServerConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";

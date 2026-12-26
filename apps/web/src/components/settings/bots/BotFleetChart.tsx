@@ -1,5 +1,5 @@
 import type { BotFleetTimeline } from "@t3tools/client-runtime/bot-fleet-health";
-import type { BotFleetWindow } from "@t3tools/contracts";
+import type { BotFleetWindow } from "@t3tools/contracts/botFleet";
 import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { useId, useState, type ReactNode } from "react";
 

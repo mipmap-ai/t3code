@@ -20,13 +20,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  resolveEnvironmentMachineKind,
-  type BotCommand,
-  type BotRun,
-  type EnvironmentId,
-  type ScheduledTask,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotCommand, BotRun, ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import {
   useFocusEffect,
   useIsFocused,

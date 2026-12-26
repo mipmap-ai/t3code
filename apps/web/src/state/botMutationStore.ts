@@ -10,7 +10,7 @@ import {
   type BotMutationRunOptions,
   type BotMutationStorage,
 } from "@t3tools/client-runtime/bot-mutations";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useSyncExternalStore } from "react";
 
 const PREFIX = "t3code:bot-mutation:v1:";

@@ -1,4 +1,4 @@
-import type { UltraHostResourceHistory } from "@t3tools/contracts";
+import type { UltraHostResourceHistory } from "@t3tools/contracts/ultraServerDashboard";
 import { T, useGT } from "gt-react";
 import { useState, type ReactNode } from "react";
 

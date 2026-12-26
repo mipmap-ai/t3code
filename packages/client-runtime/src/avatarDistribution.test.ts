@@ -1,11 +1,6 @@
-import {
-  type BotCommand,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  type UltraBot,
-  type UltraBotAvatarDraft,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { BotCommand, UltraBot, UltraBotAvatarDraft } from "@t3tools/contracts/scheduledTask";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it } from "vite-plus/test";

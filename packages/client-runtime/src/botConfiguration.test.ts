@@ -1,13 +1,8 @@
-import {
-  BotConfigPatchInput,
-  type BotConfigPatchResult,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ScheduledTaskListResult,
-  ServerProvider,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { BotConfigPatchInput, type BotConfigPatchResult } from "@t3tools/contracts/botFleet";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ScheduledTaskListResult, type UltraBot } from "@t3tools/contracts/scheduledTask";
+import { ServerProvider } from "@t3tools/contracts/server";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";

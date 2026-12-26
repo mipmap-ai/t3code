@@ -2,7 +2,7 @@ import type {
   DesktopPatchUpdateState,
   DesktopPatchUpdateStep,
   DesktopUpdateState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";

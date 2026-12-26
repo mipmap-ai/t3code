@@ -1,3 +1,4 @@
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
   MODEL_ROUTING_UNKNOWN,
   type ModelRoutingDiscovery,
@@ -14,9 +15,8 @@ import {
   type ModelRoutingSnapshotItem,
   type ModelRoutingTurnFailure,
   type ModelRoutingUnevaluatedTarget,
-  type ProviderOptionDescriptor,
   type Sha256Hex,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 
 import type { CanonicalCatalog } from "./canonicalCatalog.ts";
 import { compareCodeUnits } from "./canonicalJson.ts";

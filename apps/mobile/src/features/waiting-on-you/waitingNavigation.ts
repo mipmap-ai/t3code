@@ -1,6 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { WaitingEntry } from "@t3tools/client-runtime/state/waiting-on-you";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { StackActions, type NavigationState } from "@react-navigation/native";
 
 import { rootNavigationRef } from "../../lib/rootNavigation";

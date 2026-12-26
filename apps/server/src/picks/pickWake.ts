@@ -1,10 +1,6 @@
-import {
-  type OrchestrationV2Notification,
-  PICK_TIE,
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  type PickAnswers,
-  type PickStoredQuestion,
-} from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
+import { PICK_TIE, type PickAnswers, type PickStoredQuestion } from "@t3tools/contracts/picks";
 
 /**
  * The one message that tells the agent every answer, unblinded: a line per

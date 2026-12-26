@@ -3,7 +3,7 @@ import type {
   DesktopPatchUpdateState,
   DesktopUpdateChannel,
   DesktopUpdateState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Read before app "ready"; see readMacOsBundleVersion.
 import * as NodeFS from "node:fs";
 

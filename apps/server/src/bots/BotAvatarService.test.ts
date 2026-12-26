@@ -1,12 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  ThreadId,
-  ProjectId,
-  ProviderInstanceId,
-  ScheduledTaskError,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { ThreadId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ScheduledTaskError, type UltraBot } from "@t3tools/contracts/scheduledTask";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

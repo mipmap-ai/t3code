@@ -3,7 +3,7 @@ import {
   PICK_PLINTH_COLOR,
   PICK_STAGE_COLOR,
 } from "@t3tools/client-runtime/picks";
-import type { PickDisplay } from "@t3tools/contracts";
+import type { PickDisplay } from "@t3tools/contracts/picks";
 
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 

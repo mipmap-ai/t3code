@@ -1,4 +1,5 @@
-import { IsoDateTime, MAX_TURN_BOOKMARK_TEXT_LENGTH, MessageId } from "@t3tools/contracts";
+import { IsoDateTime, MessageId } from "@t3tools/contracts/baseSchemas";
+import { MAX_TURN_BOOKMARK_TEXT_LENGTH } from "@t3tools/contracts/turnBookmarks";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -3,11 +3,9 @@ import {
   pendingNeverAuto,
   type SentNeverAuto,
 } from "@t3tools/client-runtime/never-auto";
-import {
-  AuthSettingsWriteScope,
-  resolveEnvironmentMachineKind,
-  type NewThreadEnvironmentRule,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
+import type { NewThreadEnvironmentRule } from "@t3tools/contracts/settings";
 import { msg, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 

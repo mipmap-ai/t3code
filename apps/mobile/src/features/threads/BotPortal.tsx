@@ -34,7 +34,8 @@ import {
   type PortalStatus,
 } from "@t3tools/client-runtime/bot-portal";
 import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
-import type { EnvironmentId, UltraBot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 import { useAssetUrlState } from "../../state/assets";
 import { portalArt } from "./botPortalArt";
 import { BotSettingsPaneContext } from "./botSettingsPaneContext";

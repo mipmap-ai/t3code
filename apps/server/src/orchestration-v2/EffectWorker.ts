@@ -1,10 +1,8 @@
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   isDelegatedAppThread,
   type OrchestrationV2AppThread,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import { predictWork } from "../resourceTelemetry/Autopilot.ts";

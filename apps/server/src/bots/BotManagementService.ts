@@ -1,18 +1,24 @@
 import { isDirectUserInitiatedMessage } from "./BotConversation.ts";
 import {
-  type BotCommand,
-  type BotResult,
   CommandId,
   type EnvironmentId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  OrchestratorMcpFailure,
   type ProjectId,
-  type ProviderInteractionMode,
   type RunId,
-  type RuntimeMode,
+  type ThreadId,
+  type TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  type BotCommand,
+  type BotResult,
   type ScheduledTask,
   type ScheduledTaskDeleteInput,
   type ScheduledTaskDeleteResult,
@@ -21,12 +27,9 @@ import {
   type ScheduledTaskMutationResult,
   type ScheduledTaskSchedule,
   type ScheduledTaskUpsertInput,
-  type ThreadId,
-  type TurnItemId,
   type UltraBot,
   botAutoSettle,
-  managedRuntimeModeDenial,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { DEFAULT_BOT_LIMIT_MINUTES, evaluateBotReadiness } from "@t3tools/shared/botReadiness";
 import * as HostProcess from "@t3tools/shared/HostProcess";

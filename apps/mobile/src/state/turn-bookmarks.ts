@@ -3,14 +3,10 @@ import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  IsoDateTime,
-  WS_METHODS,
-  type MessageId,
-  type ScopedThreadRef,
-  type TurnBookmarkRecord,
-  type TurnBookmarksSnapshot,
-} from "@t3tools/contracts";
+import { IsoDateTime, type MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { TurnBookmarkRecord, TurnBookmarksSnapshot } from "@t3tools/contracts/turnBookmarks";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useCallback, useMemo } from "react";

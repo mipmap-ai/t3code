@@ -21,16 +21,15 @@ import {
   isProviderSkillUserInvocable,
   resolveProviderSkillsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
+import type { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   botAutoSettle,
-  type ModelSelection,
   type ScheduledTask,
-  type ScheduledTaskId,
   type ScheduledTaskUpsertSchedule,
-  type ServerConfig,
-  type ServerProviderSkill,
   type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import type { ServerConfig, ServerProviderSkill } from "@t3tools/contracts/server";
 import { mSource, msg, part, plural } from "gt-i18n";
 
 import type { MessageResolver } from "../../i18n/messages.ts";

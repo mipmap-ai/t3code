@@ -1,5 +1,6 @@
 import { portalCueSelector } from "@t3tools/client-runtime/bot-portal";
-import type { RunId, ScopedThreadRef } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import { useQuietThreadVisibleTurnItemsValue } from "../../state/entities";
 

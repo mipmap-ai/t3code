@@ -1,15 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createPicksEnvironmentAtoms } from "@t3tools/client-runtime/state/picks";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   type PicksBatchSummary,
   type PicksBatchView,
   type PickViewChoice,
   PicksError,
-  type ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/picks";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";

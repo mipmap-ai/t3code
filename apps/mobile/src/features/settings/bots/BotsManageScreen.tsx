@@ -1,5 +1,5 @@
 import { hasUngroupedNameMatch } from "@t3tools/client-runtime/bot-manage-groups";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { plural, part, useGT, useLocale, useMessages } from "gt-react-native";

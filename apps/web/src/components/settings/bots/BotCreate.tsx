@@ -21,16 +21,16 @@ import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import {
-  DEFAULT_SERVER_SETTINGS,
-  managedRuntimeModeDenial,
   ScheduledTaskId,
   type EnvironmentId,
-  type ModelSelection,
   type ProjectId,
-  type ProviderInstanceId,
-  type RuntimeMode,
-  type ScheduledTaskListResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import { PlusIcon } from "lucide-react";

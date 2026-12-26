@@ -6,7 +6,7 @@ import {
   type ModelRoutingRunLogEntry,
   type ModelRoutingSettingsResponse,
   type ModelRoutingSettingsRoute,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react";

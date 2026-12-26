@@ -1,5 +1,5 @@
 import type { BotMutationDestination } from "@t3tools/client-runtime/bot-mutations";
-import { BOT_MUTATION_VERSION } from "@t3tools/contracts";
+import { BOT_MUTATION_VERSION } from "@t3tools/contracts/botFleet";
 import type { BotFleetHost, BotFleetView } from "@t3tools/client-runtime/bot-fleet";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import type {
@@ -11,14 +11,14 @@ import type {
   BotRunStats,
   LogicalBotHealth,
 } from "@t3tools/client-runtime/bot-fleet-health";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   BotFleetCounts,
   BotFleetRunOutcome,
   BotFleetWindow,
-  EnvironmentId,
-  EnvironmentMachineKind,
-  ScheduledTask,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { mSource, msg, type Msg } from "gt-react";
 
 import type { MessageResolver } from "../../../i18n/messages";

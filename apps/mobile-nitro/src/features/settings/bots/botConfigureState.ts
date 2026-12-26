@@ -12,7 +12,8 @@ import {
   createBotConfigurationScopeAtom,
 } from "@t3tools/client-runtime/bot-configuration-scope";
 import { resolveManagedBot } from "@t3tools/client-runtime/bot-manage-groups";
-import type { EnvironmentId, ServerProvider, ServerProviderModel } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import * as Atom from "effect/reactivity/Atom";
 import { useMemo } from "react";
 

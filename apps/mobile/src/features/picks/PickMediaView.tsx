@@ -1,4 +1,5 @@
-import type { EnvironmentId, PickDisplay, PicksBatchView } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PickDisplay, PicksBatchView } from "@t3tools/contracts/picks";
 import { Image } from "expo-image";
 import { useVideoPlayer, VideoView, type VideoPlayer } from "expo-video";
 import { useGT } from "gt-react-native";

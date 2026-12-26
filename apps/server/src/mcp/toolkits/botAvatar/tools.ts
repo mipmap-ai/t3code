@@ -1,11 +1,10 @@
+import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   BOT_AVATAR_CLIPS,
   BOT_AVATAR_OPTION_COUNT,
-  OrchestratorMcpFailure,
-  ThreadId,
-  TrimmedNonEmptyString,
   UltraBotAvatarClips,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";

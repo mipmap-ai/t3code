@@ -1,10 +1,6 @@
-import {
-  OrchestrationV2UserInputQuestion,
-  RuntimeRequestId,
-  ThreadId,
-  type UltraQuestionContext,
-  type UltraQuestionLookup,
-} from "@t3tools/contracts";
+import { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
+import type { UltraQuestionContext, UltraQuestionLookup } from "@t3tools/contracts/ultraQuestions";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

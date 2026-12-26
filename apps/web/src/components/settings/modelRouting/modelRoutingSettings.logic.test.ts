@@ -5,7 +5,7 @@ import type {
   ModelRoutingRunLogEntry,
   ModelRoutingSettingsResponse,
   ModelRoutingSettingsRoute,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

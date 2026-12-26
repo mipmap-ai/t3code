@@ -1,13 +1,12 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
+import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
 import {
-  isProviderAvailable,
-  ModelSelection,
-  type ProjectId,
-  type ProviderInstanceId,
   resolveProjectProviderInstanceEnabled,
-  type ServerProvider,
   type ServerSettings as ServerSettingsData,
-  type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";

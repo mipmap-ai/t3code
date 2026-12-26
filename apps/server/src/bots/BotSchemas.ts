@@ -2,24 +2,27 @@ import {
   EnvironmentId,
   IsoDateTime,
   MessageId,
-  ModelSelection,
   NonNegativeInt,
-  OrchestrationV2RunStatus,
+  ProjectId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
+import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpModelSelection,
-  ProjectId,
-  ProviderInteractionMode,
-  RunId,
-  RuntimeMode,
-  ScheduledTaskId,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertSchedule,
-  ThreadId,
-  TrimmedNonEmptyString,
   UltraBotMcpTool,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as Schema from "effect/Schema";
 
 export const BOT_FIND_TOOL_NAME = "t3_bots_find" as const;

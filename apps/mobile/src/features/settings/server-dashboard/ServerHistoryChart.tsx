@@ -2,7 +2,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import Svg, { Line, Polyline, Circle, Polygon } from "react-native-svg";
 import { useGT } from "gt-react-native";
-import type { HostPressure } from "@t3tools/contracts";
+import type { HostPressure } from "@t3tools/contracts/resourceTelemetry";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import {
   activeCauses,

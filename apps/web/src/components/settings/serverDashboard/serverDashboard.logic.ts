@@ -3,7 +3,7 @@ import {
   type HostPressure,
   type HostPressureLevel,
   type HostResourcesSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
 import { notReadyReason, type NotReadyReason } from "@t3tools/client-runtime/load-balancing";
 import { ultraFreshness } from "@t3tools/client-runtime/state/ultra-server-dashboard";
 

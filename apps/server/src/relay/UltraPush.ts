@@ -6,27 +6,29 @@ import * as NodeOS from "node:os";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Digest from "effect/crypto/Digest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
-  type BotCommand,
   CommandId,
   MessageId,
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   AuthSessionId,
   type EnvironmentId,
-  UltraBotNotificationPolicy,
-  type UltraQuestionLookup,
-  type UltraQuestionContext,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadShell,
   ThreadId,
   TrimmedNonEmptyString,
   type ProjectId,
-  type OrchestrationV2TurnItem,
   RunId,
   RuntimeRequestId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  type BotCommand,
+  UltraBotNotificationPolicy,
   type ScheduledTaskError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
+import type { UltraQuestionLookup, UltraQuestionContext } from "@t3tools/contracts/ultraQuestions";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";

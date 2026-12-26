@@ -1,9 +1,5 @@
-import {
-  type MessageId,
-  type ScheduledTask,
-  type ScheduledTaskId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";

@@ -1,6 +1,5 @@
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   ModelRoutingBanRequest,
   ModelRoutingClearTripRequest,
   ModelRoutingEvalTurnRequest,
@@ -11,7 +10,7 @@ import {
   ModelRoutingSkipRequest,
   ModelRoutingUnbanRequest,
   ModelRoutingUpdateConfigRequest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

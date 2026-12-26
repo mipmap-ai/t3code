@@ -7,7 +7,7 @@ import {
   type ModelRoutingOptions,
   type ModelRoutingPolicySnapshot,
   type ModelRoutingRoute,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 
 import type { EvalGrant } from "./evalRunner.ts";
 import { harnessProfileVersionFor } from "./harnessProfiles.ts";

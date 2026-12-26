@@ -18,7 +18,7 @@ import {
   type WaitingThread,
 } from "@t3tools/client-runtime/state/waiting-on-you";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 

@@ -1,9 +1,5 @@
-import type {
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2ThreadStreamItem,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts/orchestrationV2";
 
 export interface BotSettingsNavigationTarget {
   readonly environmentId: EnvironmentId;

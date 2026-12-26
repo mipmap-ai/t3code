@@ -1,9 +1,5 @@
-import {
-  ProjectId,
-  ScheduledTaskId,
-  type ScheduledTask,
-  type ScheduledTaskUpsertInput,
-} from "@t3tools/contracts";
+import { ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -5,7 +5,8 @@ import {
   type BotMutationDestination,
 } from "@t3tools/client-runtime/bot-mutations";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { BOT_MUTATION_VERSION, ScheduledTaskId, type EnvironmentId } from "@t3tools/contracts";
+import { ScheduledTaskId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BOT_MUTATION_VERSION } from "@t3tools/contracts/botFleet";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
 

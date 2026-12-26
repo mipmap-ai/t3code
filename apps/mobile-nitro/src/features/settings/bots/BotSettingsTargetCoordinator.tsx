@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
-import { AuthOrchestrationOperateScope, type ScheduledTaskListResult } from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";

@@ -1,14 +1,12 @@
+import { type ProjectId, ScheduledTaskId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
 import {
-  type ProjectId,
   ScheduledTask,
   type ScheduledTaskDeleteInput,
   type ScheduledTaskError,
-  ScheduledTaskId,
   type ScheduledTaskUpsertInput,
-  type ThreadId,
   type UltraBot,
-  managedRuntimeModeDenial,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { isUnsignedWebhookTrigger } from "@t3tools/shared/botReadiness";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

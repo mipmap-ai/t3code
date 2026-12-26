@@ -1,5 +1,5 @@
+import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import {
-  type AuthSessionId,
   type UltraDashboardSnapshot,
   type UltraDiagnosticEvent,
   type UltraDiagnosticsExport,
@@ -13,7 +13,7 @@ import {
   type UltraRestartState,
   UltraSupervisorStatus,
   type UltraUpdatesStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ultraServerDashboard";
 import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeProcess from "node:process";
 import * as NodeOS from "node:os";

@@ -1,4 +1,4 @@
-import type { ThreadTagColor } from "@t3tools/contracts";
+import type { ThreadTagColor } from "@t3tools/contracts/threadTags";
 import { msg, useMessages } from "gt-react";
 
 /** The palette behind each color token; tag headers expose the value as `--sidebar-tag-color`. */

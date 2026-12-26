@@ -1,4 +1,5 @@
-import { threadTagKey, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { threadTagKey } from "@t3tools/contracts/threadTags";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { isSnoozed, type AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 

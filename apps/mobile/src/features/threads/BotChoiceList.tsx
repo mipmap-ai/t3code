@@ -5,7 +5,8 @@ import {
 } from "@t3tools/client-runtime/bot-editor";
 import type { PreferredBotChoiceGroup } from "@t3tools/client-runtime/bot-preferences";
 import { avatarCharacter } from "@t3tools/client-runtime/bot-portal";
-import type { EnvironmentId, UltraBot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 import { Image } from "expo-image";
 import { useGT, useMessages } from "gt-react-native";
 import { Pressable, View } from "react-native";

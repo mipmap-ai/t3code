@@ -1,8 +1,8 @@
+import type { HostResourcesSnapshot } from "@t3tools/contracts/resourceTelemetry";
 import type {
-  HostResourcesSnapshot,
   UltraDashboardSnapshot,
   UltraHostResourceHistory,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ultraServerDashboard";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -1,5 +1,5 @@
 import { groupBotTasks } from "@t3tools/client-runtime/bot-editor";
-import type { ScheduledTask, UltraBot } from "@t3tools/contracts";
+import type { ScheduledTask, UltraBot } from "@t3tools/contracts/scheduledTask";
 import { msg, type Msg } from "gt-i18n";
 
 import type { ServerSettingsPage } from "../../routes.ts";

@@ -9,7 +9,8 @@ import {
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import type { BotTriggerPreview } from "@t3tools/client-runtime/bot-trigger-preview";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
-import type { BotMutationRejected, ScheduledTaskUpsertSchedule } from "@t3tools/contracts";
+import type { BotMutationRejected } from "@t3tools/contracts/botFleet";
+import type { ScheduledTaskUpsertSchedule } from "@t3tools/contracts/scheduledTask";
 import { useGT, useLocale, useMessages } from "gt-react-native";
 
 type GT = ReturnType<typeof useGT>;

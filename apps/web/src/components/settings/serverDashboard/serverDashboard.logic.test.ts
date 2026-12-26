@@ -9,8 +9,8 @@ import {
   CALM_HOST_PRESSURE,
   diskWarningBytes,
   type HostResourcesSnapshot,
-  type UltraHostResourceSample,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
+import type { UltraHostResourceSample } from "@t3tools/contracts/ultraServerDashboard";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

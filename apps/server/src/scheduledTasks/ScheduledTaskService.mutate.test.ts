@@ -1,18 +1,15 @@
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import {
-  type BotMutationInput,
-  type BotMutationResult,
-  type BotMutationStep,
-  type BotTriggerDefinition,
-  ProjectId,
-  ProviderInstanceId,
-  ScheduledTaskError,
-  ScheduledTaskId,
-  SecretRef,
-  SecretRequestError,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { ProjectId, ScheduledTaskId, SecretRef } from "@t3tools/contracts/baseSchemas";
+import type {
+  BotMutationInput,
+  BotMutationResult,
+  BotMutationStep,
+  BotTriggerDefinition,
+} from "@t3tools/contracts/botFleet";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ScheduledTaskError, type UltraBot } from "@t3tools/contracts/scheduledTask";
+import { SecretRequestError } from "@t3tools/contracts/secretRequest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

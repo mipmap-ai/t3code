@@ -1,5 +1,5 @@
 import { isSameNameBotGroup } from "@t3tools/client-runtime/bot-manage-groups";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react";
 import { Settings2Icon } from "lucide-react";
 import type { ReactNode } from "react";

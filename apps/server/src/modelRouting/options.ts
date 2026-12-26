@@ -1,10 +1,9 @@
+import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import type {
   ModelRoutingOptionValue,
   ModelRoutingOptions,
-  ProviderOptionDescriptor,
-  ProviderOptionSelection,
   Sha256Hex,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 import { canonicalJson, compareCodeUnits, sha256Hex } from "./canonicalJson.ts";
 
 export interface NormalizedOptionsResult {

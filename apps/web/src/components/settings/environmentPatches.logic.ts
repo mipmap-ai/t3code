@@ -1,4 +1,4 @@
-import type { ExecutionEnvironmentPatch } from "@t3tools/contracts";
+import type { ExecutionEnvironmentPatch } from "@t3tools/contracts/environment";
 
 export interface SplitPatchDescription {
   readonly headline: string;

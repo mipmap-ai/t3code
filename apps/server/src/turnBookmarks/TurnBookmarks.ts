@@ -1,8 +1,7 @@
+import { MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   MAX_TURN_BOOKMARKS_PER_THREAD,
   MAX_TURN_BOOKMARK_TEXT_LENGTH,
-  MessageId,
-  type ThreadId,
   type TurnBookmarkRecord,
   type TurnBookmarksClearThreadInput,
   TurnBookmarksError,
@@ -10,7 +9,7 @@ import {
   type TurnBookmarksSnapshot,
   type TurnBookmarksSubscribeInput,
   type TurnBookmarksUpsertInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/turnBookmarks";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";

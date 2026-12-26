@@ -4,16 +4,17 @@ import type {
   BotTriggerChange,
 } from "@t3tools/client-runtime/bot-mutations";
 import { botTriggerToggleDefinition } from "@t3tools/client-runtime/bot-trigger-draft";
+import type { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import {
   BOT_MUTATION_VERSION,
-  type EnvironmentId,
   type BotMutationResult,
   type BotMutationStep,
-  type ScheduledTask,
-  type ScheduledTaskId,
-  type ScheduledTaskListResult,
-  type ScheduledTaskUpsertInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/botFleet";
+import type {
+  ScheduledTask,
+  ScheduledTaskListResult,
+  ScheduledTaskUpsertInput,
+} from "@t3tools/contracts/scheduledTask";
 import { mSource, msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../../i18n/messages";

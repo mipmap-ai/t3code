@@ -1,4 +1,7 @@
-import type { UltraRestartRequest, UltraRestartState } from "@t3tools/contracts";
+import type {
+  UltraRestartRequest,
+  UltraRestartState,
+} from "@t3tools/contracts/ultraServerDashboard";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";

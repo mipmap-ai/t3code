@@ -2,13 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { pickSaveQueue } from "@t3tools/client-runtime/picks";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  type AssetResource,
-  type EnvironmentId,
-  PicksError,
-  type ThreadId,
-  type TurnItemId,
-} from "@t3tools/contracts";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { PicksError } from "@t3tools/contracts/picks";
 import { Link, useSearch } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";

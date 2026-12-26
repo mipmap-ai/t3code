@@ -19,14 +19,14 @@ import {
   nextLocalHour,
   scheduleTimeZoneLabel,
 } from "@t3tools/client-runtime/scheduled-task-time-zone";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_EVENT_COOLDOWN_SECONDS,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   ULTRA_BOT_EVENT_TYPES,
-  type EnvironmentId,
   type ScheduledTask,
   type UltraBotEventType,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import {
   CalendarClockIcon,

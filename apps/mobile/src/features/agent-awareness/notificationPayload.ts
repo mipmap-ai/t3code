@@ -1,6 +1,11 @@
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
-import { EnvironmentId, MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ThreadRequestFocus } from "../../state/thread-request-focus";
 
 export interface OutcomeRecheck {

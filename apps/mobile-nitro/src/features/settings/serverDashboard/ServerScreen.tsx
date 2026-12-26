@@ -19,17 +19,18 @@ import {
   createUltraEnrollmentProof,
   ultraSupervisorUrl,
 } from "@t3tools/client-runtime/ultra-management";
+import { AuthAccessReadScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthAccessReadScope,
-  AuthSettingsWriteScope,
   hostPressureRanking,
-  type EnvironmentId,
   type HostPressureAgent,
   type HostResourcesSnapshot,
-  type UltraAutopilotMode,
-  type UltraDashboardSnapshot,
-  type UltraDiagnosticEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/resourceTelemetry";
+import type {
+  UltraAutopilotMode,
+  UltraDashboardSnapshot,
+  UltraDiagnosticEvent,
+} from "@t3tools/contracts/ultraServerDashboard";
 import { formatBytes } from "@t3tools/shared/formatBytes";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

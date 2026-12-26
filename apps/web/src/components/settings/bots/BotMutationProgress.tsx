@@ -4,7 +4,8 @@ import {
   type BotMutationHold,
   type BotMutationPlannedStep,
 } from "@t3tools/client-runtime/bot-mutations";
-import type { BotMutationRejection, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BotMutationRejection } from "@t3tools/contracts/botFleet";
 import { T, useGT } from "gt-react";
 import { useId, useState } from "react";
 

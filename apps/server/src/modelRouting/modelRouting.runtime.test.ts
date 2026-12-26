@@ -1,9 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it, vi } from "@effect/vitest";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
   MODEL_ROUTING_SCHEMA_VERSION,
-  ProviderDriverKind,
-  ProviderInstanceId,
   type ModelRoutingCandidateRef,
   type ModelRoutingCatalogEntry,
   type ModelRoutingEffectiveHealth,
@@ -18,9 +17,9 @@ import {
   type ModelRoutingRoute,
   type ModelRoutingRunRecord,
   type ModelRoutingSlot,
-  type ProviderOptionDescriptor,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";

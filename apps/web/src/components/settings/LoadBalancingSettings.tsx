@@ -1,4 +1,4 @@
-import type { NewThreadEnvironmentDefault } from "@t3tools/contracts";
+import type { NewThreadEnvironmentDefault } from "@t3tools/contracts/settings";
 import { msg, T, useGT, useMessages } from "gt-react";
 
 import {

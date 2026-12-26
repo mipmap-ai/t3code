@@ -4,7 +4,7 @@ import {
   type ModelRoutingActiveRunCompleted,
   type ModelRoutingActiveRunTarget,
   type ModelRoutingRunStep,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelRouting";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";

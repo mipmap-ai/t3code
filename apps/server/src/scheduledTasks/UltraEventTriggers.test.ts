@@ -1,9 +1,5 @@
-import {
-  CALM_HOST_PRESSURE,
-  type HostPressure,
-  ProjectId,
-  ScheduledTaskId,
-} from "@t3tools/contracts";
+import { ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import { CALM_HOST_PRESSURE, type HostPressure } from "@t3tools/contracts/resourceTelemetry";
 import { describe, expect, it } from "@effect/vitest";
 
 import {

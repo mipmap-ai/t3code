@@ -1,14 +1,16 @@
 import {
-  type BotMutationInput,
-  type BotMutationResult,
-  type BotTriggerDefinition,
   EnvironmentId,
   ProjectId,
-  ProviderInstanceId,
   ScheduledTaskId,
   SecretRef,
-  type UltraBot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  BotMutationInput,
+  BotMutationResult,
+  BotTriggerDefinition,
+} from "@t3tools/contracts/botFleet";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

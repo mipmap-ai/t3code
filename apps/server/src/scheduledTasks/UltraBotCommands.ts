@@ -1,15 +1,17 @@
-import {
-  type BotCommand,
-  type BotMutationApplied,
-  type BotMutationResult,
-  type BotMutationStep,
-  type ScheduledTaskDeleteInput,
-  type ScheduledTaskDeleteResult,
-  type ScheduledTaskError,
-  type ScheduledTaskMutationResult,
-  type ScheduledTaskUpsertInput,
-  type UltraBot,
-} from "@t3tools/contracts";
+import type {
+  BotMutationApplied,
+  BotMutationResult,
+  BotMutationStep,
+} from "@t3tools/contracts/botFleet";
+import type {
+  BotCommand,
+  ScheduledTaskDeleteInput,
+  ScheduledTaskDeleteResult,
+  ScheduledTaskError,
+  ScheduledTaskMutationResult,
+  ScheduledTaskUpsertInput,
+  UltraBot,
+} from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import type * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

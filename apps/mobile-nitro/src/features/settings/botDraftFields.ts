@@ -1,6 +1,6 @@
 import type { BotEditorFields } from "@t3tools/client-runtime/bot-editor";
 import type { BotTriggerDraft } from "@t3tools/client-runtime/bot-trigger-draft";
-import type { UltraBot } from "@t3tools/contracts";
+import type { UltraBot } from "@t3tools/contracts/scheduledTask";
 
 import {
   botTriggerDraftSignature,

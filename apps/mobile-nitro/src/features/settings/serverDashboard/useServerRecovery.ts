@@ -8,7 +8,8 @@ import {
   type UltraSupervisorErrorReason,
   type UltraSupervisorTarget,
 } from "@t3tools/client-runtime/ultra-management";
-import type { EnvironmentId, UltraSupervisorStatus } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { UltraSupervisorStatus } from "@t3tools/contracts/ultraServerDashboard";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";

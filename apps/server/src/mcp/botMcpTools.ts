@@ -1,5 +1,6 @@
 // Ultra: Bots a user exposes as MCP tools, served at /mcp/bots to the agents T3 runs.
-import { type ProviderDriverKind, type ResolvedMcpServer } from "@t3tools/contracts";
+import type { ResolvedMcpServer } from "@t3tools/contracts/agentTools";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 export const BOT_MCP_PATH = "/mcp/bots";
 /** The server name sessions see; reserved so a user's own server can't take it. */

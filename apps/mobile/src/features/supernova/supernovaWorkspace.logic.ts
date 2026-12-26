@@ -1,5 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { threadTagKey } from "@t3tools/contracts";
+import { threadTagKey } from "@t3tools/contracts/threadTags";
 
 export type SupernovaThreadFilter = "all" | "running" | "favorites";
 

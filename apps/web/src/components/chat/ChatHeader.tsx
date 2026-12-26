@@ -1,10 +1,7 @@
-import {
-  AuthOrchestrationOperateScope,
-  parseBotThreadTitle,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { parseBotThreadTitle } from "@t3tools/contracts/botThreadTitle";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { botColor, threadBot } from "@t3tools/client-runtime/bot-editor";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";

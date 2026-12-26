@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 
 import type { SettingsRoutes } from "../../../routes.ts";

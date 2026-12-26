@@ -8,14 +8,8 @@ import {
   pickSaveQueue,
   type PickerAnswer,
 } from "@t3tools/client-runtime/picks";
-import {
-  EnvironmentId,
-  PICK_TIE,
-  ThreadId,
-  TurnItemId,
-  type PicksBatchView,
-  type PickViewChoice,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { PICK_TIE, type PicksBatchView, type PickViewChoice } from "@t3tools/contracts/picks";
 import type { VideoPlayer } from "expo-video";
 import { useGT } from "gt-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";

@@ -17,14 +17,16 @@ import {
 import type { BotConfigurationScopeIssue } from "@t3tools/client-runtime/bot-configuration-scope";
 import { botNotificationLabels, schedulingLabels } from "@t3tools/client-runtime/bot-editor";
 import { installationKey } from "@t3tools/client-runtime/bot-identity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   BOT_CONFIG_PATCH_VERSION,
-  ULTRA_BOT_LINKABLE_FIELDS,
   type BotConfigPatchRejection,
-  type EnvironmentId,
-  type RuntimeMode,
+} from "@t3tools/contracts/botFleet";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import {
+  ULTRA_BOT_LINKABLE_FIELDS,
   type ScheduledTaskThreadMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import { msg } from "gt-i18n";
 
 import type { MessageResolver } from "../../../i18n/messages.ts";

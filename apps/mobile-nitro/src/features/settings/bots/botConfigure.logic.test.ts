@@ -14,14 +14,10 @@ import {
   createBotConfigurationScopeAtom,
 } from "@t3tools/client-runtime/bot-configuration-scope";
 import { buildBotFleet } from "@t3tools/client-runtime/bot-fleet";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  type BotConfigPatchResult,
-  type ScheduledTaskListResult,
-  type UltraBot,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { BotConfigPatchResult } from "@t3tools/contracts/botFleet";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ScheduledTaskListResult, UltraBot } from "@t3tools/contracts/scheduledTask";
 import { describe, expect, it } from "@effect/vitest";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
