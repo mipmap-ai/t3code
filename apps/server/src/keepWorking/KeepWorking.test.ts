@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   NodeId,
   RuntimeRequestId,
@@ -40,6 +41,7 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderTurnStartFixtures from "../../testkit/ProviderTurnStartFixtures.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -181,22 +183,21 @@ it.effect("services another thread while a slow review holds one of four slots",
   );
 });
 
-it.effect("disabling during final ownership validation prevents dispatch", () =>
+it.effect("disable takes effect while the automatic message is waiting to commit", () =>
   Effect.gen(function* () {
     yield* seed;
-    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const manager = yield* ThreadManagement.ThreadManagementService;
     const ready = yield* Deferred.make<void>();
-    let checks = 0;
+    let attempts = 0;
     const control = Context.get(
       yield* Layer.build(worker).pipe(
-        Effect.provideService(ProjectionStore.ProjectionStoreV2, {
-          ...store,
-          getThreadBot: (id) =>
+        Effect.provideService(ThreadManagement.ThreadManagementService, {
+          ...manager,
+          dispatch: (command) =>
             Effect.gen(function* () {
-              const owner = yield* store.getThreadBot(id);
-              // Initial identity, two review checks, then the dispatch check.
-              if (++checks === 4) yield* Deferred.await(ready);
-              return owner;
+              attempts++;
+              yield* Deferred.await(ready);
+              return yield* manager.dispatch(command);
             }),
         }),
       ),
@@ -204,7 +205,7 @@ it.effect("disabling during final ownership validation prevents dispatch", () =>
     );
     yield* control.set({ threadId, enabled: true });
     yield* TestClock.adjust("5 seconds");
-    assert.equal(checks, 4);
+    assert.equal(attempts, 1);
     yield* control
       .set({ threadId, enabled: false })
       .pipe(Effect.forkScoped({ startImmediately: true }));
@@ -1318,4 +1319,40 @@ it.effect.each(["side", "main", "side retry", "main retry"] as const)(
       ),
     );
   },
+);
+
+it.effect.each(["pending", "departing"] as const)(
+  "disarms a %s move even when it is cancelled before the next tick",
+  (state) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      const host = yield* OrchestratorV2;
+      yield* host.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("command:move"),
+        threadId,
+        expected: null,
+        handoff: {
+          state,
+          handoffId: "move",
+          environmentId: EnvironmentId.make("other"),
+          label: "Other host",
+        },
+      });
+      assert.equal((yield* control.get({ threadId })).status, "off");
+      assert.isTrue(yield* Effect.isFailure(control.set({ threadId, enabled: true })));
+      yield* host.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("command:cancel-move"),
+        threadId,
+        expected: state,
+        handoff: null,
+      });
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+      yield* control.set({ threadId, enabled: true });
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Check the parser.")))),
 );

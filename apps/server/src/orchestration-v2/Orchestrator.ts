@@ -510,6 +510,7 @@ type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run
 // precondition is internal and must not be accepted from wire commands.
 export type ServerDispatchCommand = OrchestrationV2ServerCommand & {
   readonly keepWorkingReviewSequence?: number;
+  readonly keepWorkingGeneration?: string;
 };
 type DispatchCommand =
   | Exclude<ServerDispatchCommand, { readonly type: "run.interrupt" }>
@@ -8655,6 +8656,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.idleCompaction !== undefined ||
         command.delegatedCompletion !== undefined ||
         shell.interactionMode === "plan" ||
+        shell.handoff?.state === "pending" ||
         shell.latestRunId !== command.keepWorkingAfterRunId ||
         (shell.status !== "completed" && shell.status !== "failed") ||
         shell.activeRunId !== null ||
@@ -20012,7 +20014,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         acceptedAt,
         // Without a review point, no runtime decision can be assumed reviewed.
         ...(command.type === "message.dispatch" && command.keepWorkingAfterRunId !== undefined
-          ? { keepWorkingReviewSequence: command.keepWorkingReviewSequence ?? 0 }
+          ? {
+              keepWorkingReviewSequence: command.keepWorkingReviewSequence ?? 0,
+              ...(command.keepWorkingGeneration === undefined
+                ? {}
+                : { keepWorkingGeneration: command.keepWorkingGeneration }),
+            }
           : {}),
         events:
           cancelledTask === undefined

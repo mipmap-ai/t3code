@@ -19,7 +19,6 @@ import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { makeBotModelChooser } from "../bots/BotModelSelection.ts";
@@ -94,7 +93,6 @@ const make = Effect.gen(function* () {
   const botModels = yield* makeBotModelChooser;
   const scheduler = yield* Scheduler;
   const running = new Map<ThreadId, (() => void) | null>();
-  const lock = (yield* Semaphore.make(1)).withPermits(1);
 
   const read = (id: ThreadId) =>
     sql<Row>`SELECT * FROM ultra_keep_working WHERE thread_id = ${id}`.pipe(
@@ -113,6 +111,7 @@ const make = Effect.gen(function* () {
           !shell ||
           shell.archivedAt ||
           shell.deletedAt ||
+          (shell.handoff && shell.handoff.state !== "failed") ||
           shell.delegatedFrom ||
           shell.workflowRun ||
           shell.goal?.status === "active"
@@ -127,7 +126,7 @@ const make = Effect.gen(function* () {
       }
       return yield* get({ threadId });
     },
-    lock,
+    sql.withTransaction,
     Effect.mapError((error) =>
       isKeepWorkingError(error)
         ? error
@@ -173,8 +172,7 @@ const make = Effect.gen(function* () {
       shell.settledOverride === "settled" ||
       shell.delegatedFrom ||
       shell.workflowRun ||
-      shell.handoff?.state === "departed" ||
-      shell.handoff?.state === "departing"
+      (shell.handoff && shell.handoff.state !== "failed")
     ) {
       yield* remove(row);
       return;
@@ -452,29 +450,27 @@ const make = Effect.gen(function* () {
       )
         return;
       if (!(yield* sameOwner)) return;
-      yield* lock(
-        Effect.gen(function* () {
-          const fresh = yield* read(id);
-          if (fresh?.generation !== row.generation) return;
-          // Once dispatch starts, only Stop should interrupt the actual turn.
-          running.set(id, null);
-          const key = `keep-working:${row.generation}:${runId}`;
-          yield* threads.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(key),
-            messageId: MessageId.make(key),
-            threadId: id,
-            keepWorkingAfterRunId: runId,
-            keepWorkingReviewSequence: reviewSequence,
-            createdBy: "agent",
-            creationSource: "server",
-            text: "Ultra · Keep working\n" + text,
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-          });
-          yield* save(row, "working", "", (yield* Clock.currentTimeMillis) + 5000);
-        }),
-      );
+      const fresh = yield* read(id);
+      if (fresh?.generation !== row.generation) return;
+      // The command transaction checks this generation again. A slow dispatch
+      // must not prevent another thread from starting or being disabled.
+      running.set(id, null);
+      const key = `keep-working:${row.generation}:${runId}`;
+      yield* threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(key),
+        messageId: MessageId.make(key),
+        threadId: id,
+        keepWorkingAfterRunId: runId,
+        keepWorkingReviewSequence: reviewSequence,
+        keepWorkingGeneration: row.generation,
+        createdBy: "agent",
+        creationSource: "server",
+        text: "Ultra · Keep working\n" + text,
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* save(row, "working", "", (yield* Clock.currentTimeMillis) + 5000);
     });
     if (state === "retry") {
       if (isAutomatic(current) && row.last_action === "retry") {
@@ -596,6 +592,15 @@ const make = Effect.gen(function* () {
 
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
+      if (
+        event.type === "thread.metadata-updated" &&
+        event.payload.handoff &&
+        event.payload.handoff.state !== "failed"
+      ) {
+        // The handoff transaction has already removed the timer.
+        running.get(event.threadId)?.();
+        return Effect.void;
+      }
       if (
         event.type === "thread.archived" ||
         event.type === "thread.deleted" ||

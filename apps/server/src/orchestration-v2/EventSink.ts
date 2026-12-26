@@ -243,6 +243,7 @@ export interface EventSinkV2Shape {
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly cancelUnsettledEffects?: EffectCancellation;
     readonly keepWorkingReviewSequence?: number;
+    readonly keepWorkingGeneration?: string;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
   }) => Effect.Effect<
@@ -1177,16 +1178,45 @@ const layerBase: Layer.Layer<
             };
           });
 
-          // A completed prompt can acquire a new question or refusal even after
-          // dispatch planning. Check inside the transaction that enqueues the turn.
+          // The receipt reservation serializes this check with disable, re-enable
+          // and handoff. A worker that lost its authorization cannot start a turn.
+          const generation = input.keepWorkingGeneration;
+          if (generation !== undefined) {
+            const [enabled] = yield* sql`
+              SELECT 1 FROM ultra_keep_working WHERE thread_id=${input.threadId} AND generation=${generation}
+            `;
+            if (!enabled) return yield* reject("Keep working was disabled or restarted.");
+          }
+
+          // A new decision or settings change can invalidate the review even if
+          // its timestamp matches the last read or a move has already failed.
           if (input.keepWorkingReviewSequence !== undefined) {
             const [changed] = yield* sql`
               SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
               WHERE application_event_version = 2 AND aggregate_kind = 'thread'
                 AND stream_id = ${input.threadId} AND sequence > ${input.keepWorkingReviewSequence}
-                AND event_type = 'runtime-request.updated' LIMIT 1
+                AND event_type IN (
+                  'runtime-request.updated', 'thread.metadata-updated',
+                  'thread.runtime-mode-updated', 'thread.interaction-mode-updated',
+                  'thread.model-selection-updated', 'thread.provider-switched',
+                  'thread.tool-overrides-updated'
+                ) LIMIT 1
             `;
-            if (changed) return yield* reject("A request changed during Keep working review.");
+            if (changed) {
+              // The old command stays rejected. Re-read the decision on the next
+              // tick under a new command id, fencing off the old worker's save.
+              if (generation !== undefined) {
+                yield* sql`
+                  UPDATE ultra_keep_working
+                  SET generation=lower(hex(randomblob(16))), status='queued', detail='',
+                      due_ms=${DateTime.toEpochMillis(input.acceptedAt)}
+                  WHERE thread_id=${input.threadId} AND generation=${generation}
+                `;
+              }
+              return yield* reject(
+                "A request or thread setting changed during Keep working review.",
+              );
+            }
           }
 
           // Planning does not lock the source. Once deletion commits, maintenance
@@ -1228,6 +1258,19 @@ const layerBase: Layer.Layer<
             );
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
+          // Disarm in the move's transaction, even if it fails before the scheduler
+          // next sees the thread. An unanswered move proposal leaves the timer alone.
+          if (
+            input.commandType === "thread.handoff.update" &&
+            storedEvents.some(
+              ({ event }) =>
+                event.type === "thread.metadata-updated" &&
+                (event.payload.handoff?.state === "pending" ||
+                  event.payload.handoff?.state === "departing"),
+            )
+          ) {
+            yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${input.threadId}`;
+          }
           const cancelledEffectIds = yield* cancelUnsettledEffects(
             input.threadId,
             input.cancelUnsettledEffects,

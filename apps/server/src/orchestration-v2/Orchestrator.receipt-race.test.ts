@@ -29,6 +29,7 @@ import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -182,77 +183,132 @@ it.effect("a command id reused concurrently for two threads succeeds for only on
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each(["decline", "cancel"] as const)(
-  "rejects Keep working when a late %s commits after dispatch planning",
-  (decision) =>
-    Effect.gen(function* () {
-      const sink = yield* EventSink.EventSinkV2;
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("thread:late-decision");
-      const now = yield* DateTime.now;
-      const run = makeRun(threadId, RunId.make("run:finished"), now);
+it.effect.each([
+  "decline",
+  "cancel",
+  "accept",
+  "disable",
+  "reenable",
+  "thread.metadata-updated",
+  "thread.runtime-mode-updated",
+  "thread.model-selection-updated",
+  "unchanged",
+] as const)("checks Keep working authorization at commit with %s", (decision) =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:late-decision");
+    const now = yield* DateTime.now;
+    const run = makeRun(threadId, RunId.make("run:finished"), now);
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("thread", makeThread(threadId, now)),
+        runEvent("run", "run.created", run),
+        messageUpdatedEvent(
+          "message",
+          makeMessage(threadId, run.userMessageId, now, {
+            role: "user",
+            runId: run.id,
+            text: "Check the export.",
+          }),
+        ),
+      ],
+    });
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, 'old', ${run.id}, 'working', '', NULL, 0, '', 0, NULL)`;
+    const dispatch = orchestrator.dispatch({
+      type: "message.dispatch",
+      keepWorkingGeneration: "old",
+      commandId: CommandId.make("keep-working:test:finished"),
+      messageId: MessageId.make("keep-working:test:finished"),
+      threadId,
+      keepWorkingAfterRunId: run.id,
+      keepWorkingReviewSequence: yield* sink.latestSequence({ threadId }),
+      createdBy: "agent",
+      creationSource: "server",
+      dispatchMode: { type: "start_immediately" },
+      text: "Verify the export.",
+      attachments: [],
+    });
+    if (decision === "unchanged") {
+      assert.isUndefined((yield* dispatch).replayed);
+      assert.isTrue((yield* dispatch).replayed);
+      assert.equal((yield* orchestrator.getThreadProjection(threadId)).runs.length, 2);
+      return;
+    }
+    const commit = sink.commitCommand;
+    const update = Effect.gen(function* () {
+      if (decision === "disable") {
+        yield* sql`DELETE FROM ultra_keep_working WHERE thread_id=${threadId}`;
+        return;
+      }
+      if (decision === "reenable") {
+        yield* sql`UPDATE ultra_keep_working SET generation='new' WHERE thread_id=${threadId}`;
+        return;
+      }
+      const event = { id: EventId.make("decision"), threadId, occurredAt: now };
+      if (decision === "accept" || decision === "decline" || decision === "cancel") {
+        yield* sink.write({
+          events: [
+            {
+              ...event,
+              runId: run.id,
+              type: "runtime-request.updated",
+              payload: {
+                id: RuntimeRequestId.make("request:late"),
+                nodeId: NodeId.make("node:late"),
+                providerTurnId: null,
+                nativeRequestRef: null,
+                kind: decision === "cancel" ? "user_input" : "command",
+                status: "resolved",
+                createdAt: now,
+                resolvedAt: now,
+                responseCapability: { type: "message" },
+                decision,
+              },
+            },
+          ],
+        });
+        return;
+      }
+      // Persisted in the same millisecond as the review. Timestamps cannot
+      // distinguish the old and new settings.
       yield* sink.write({
         events: [
-          threadCreatedEvent("thread", makeThread(threadId, now)),
-          runEvent("run", "run.created", run),
-          messageUpdatedEvent(
-            "message",
-            makeMessage(threadId, run.userMessageId, now, {
-              role: "user",
-              runId: run.id,
-              text: "Check the export.",
+          {
+            ...event,
+            type: decision,
+            payload: makeThread(threadId, now, {
+              title: "Changed",
+              runtimeMode: "approval-required",
+              modelSelection,
             }),
-          ),
+          },
         ],
       });
-      const dispatch = orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("keep-working:test:finished"),
-        messageId: MessageId.make("keep-working:test:finished"),
-        threadId,
-        keepWorkingAfterRunId: run.id,
-        keepWorkingReviewSequence: yield* sink.latestSequence({ threadId }),
-        createdBy: "agent",
-        creationSource: "server",
-        dispatchMode: { type: "start_immediately" },
-        text: "Verify the export.",
-        attachments: [],
-      });
-      const commit = sink.commitCommand;
-      using spy = vi.spyOn(sink, "commitCommand").mockImplementationOnce((input) =>
-        sink
-          .write({
-            events: [
-              {
-                id: EventId.make("decision"),
-                threadId,
-                runId: run.id,
-                type: "runtime-request.updated",
-                occurredAt: now,
-                payload: {
-                  id: RuntimeRequestId.make("request:late"),
-                  nodeId: NodeId.make("node:late"),
-                  providerTurnId: null,
-                  nativeRequestRef: null,
-                  kind: decision === "cancel" ? "user_input" : "command",
-                  status: "resolved",
-                  createdAt: now,
-                  resolvedAt: now,
-                  responseCapability: { type: "message" },
-                  decision,
-                },
-              },
-            ],
-          })
-          .pipe(Effect.andThen(commit(input))),
-      );
-      for (const attempt of [dispatch, dispatch]) {
-        const error = yield* Effect.flip(attempt);
-        assert.equal(error._tag, "OrchestratorCommandPreviouslyRejectedError");
-      }
-      assert.equal(spy.mock.calls.length, 1);
-      const thread = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(thread.runs.length, 1);
-      assert.equal(thread.messages.length, 1);
-    }).pipe(Effect.provide(layerTest)),
+    }).pipe(Effect.orDie);
+    using spy = vi
+      .spyOn(sink, "commitCommand")
+      .mockImplementationOnce((input) => Effect.andThen(update, commit(input)));
+    for (const attempt of [dispatch, dispatch]) {
+      const error = yield* Effect.flip(attempt);
+      assert.equal(error._tag, "OrchestratorCommandPreviouslyRejectedError");
+    }
+    assert.equal(spy.mock.calls.length, 1);
+    const [row] = yield* sql<{ generation: string; status: string; due_ms: number | null }>`
+        SELECT generation, status, due_ms FROM ultra_keep_working WHERE thread_id=${threadId}`;
+    if (decision === "disable") assert.isUndefined(row);
+    else if (decision === "reenable") {
+      assert.equal(row?.generation, "new");
+      assert.equal(row?.status, "working");
+      assert.isNull(row?.due_ms);
+    } else {
+      assert.notEqual(row?.generation, "old");
+      assert.equal(row?.status, "queued");
+      assert.isNumber(row?.due_ms);
+    }
+    const thread = yield* orchestrator.getThreadProjection(threadId);
+    assert.equal(thread.runs.length, 1);
+    assert.equal(thread.messages.length, 1);
+  }).pipe(Effect.provide(layerTest)),
 );
