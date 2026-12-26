@@ -73,6 +73,7 @@ import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -3667,11 +3668,13 @@ it.effect("a timed-out wait on the caller's own task there leaves the wake to th
               Effect.map((seen) => ({
                 request: Option.getOrThrow(seen)[taken++]!,
                 release: () => {},
+                settle: () => {},
               })),
             ),
           }),
         ),
         Layer.provide(Layer.succeed(ThreadManagement.ThreadManagementService, a.threads)),
+        Layer.provide(EffectOutbox.layer.pipe(Layer.provide(Layer.succeedContext(database)))),
         Layer.provide(IdAllocator.layer),
         Layer.provide(NodeCrypto.layer),
         Layer.build,

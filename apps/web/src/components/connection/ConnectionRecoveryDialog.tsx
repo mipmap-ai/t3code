@@ -243,6 +243,7 @@ function ConnectionRecoveryDialogContent({
               hostLabel={environment.label}
               diagnosis={diagnosis}
               onRetry={() => void handleRetry()}
+              reloadsToRetry={environment.connection.signInMissing === true}
               onAddRoute={null}
             />
           ) : null}
