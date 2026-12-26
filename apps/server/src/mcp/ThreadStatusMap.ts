@@ -1,4 +1,4 @@
-import { ThreadStatusMap } from "@t3tools/contracts";
+import { ThreadStatusMap, type StatusAppInput, StatusAppResult } from "@t3tools/contracts";
 import { Clock, Effect, Schema } from "effect";
 
 const response = Schema.Struct({
@@ -12,29 +12,19 @@ export function makeStatusReader(request: typeof fetch = fetch) {
   let last: { url: string; id: string; at: number; snapshot: ThreadStatusMap } | undefined;
   let pending: { url: string; read: Promise<ThreadStatusMap> } | undefined;
   async function load(url: string, id: string | undefined, now: number) {
-    const result = await request(url, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(25000),
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: id
-          ? { name: "refresh_status", arguments: { map: id } }
-          : { name: "live_status", arguments: {} },
-      }),
-    });
-    if (!result.ok) throw new Error("Status unavailable");
+    const result = await requestBot(
+      request,
+      url,
+      "tools/call",
+      id
+        ? { name: "refresh_status", arguments: { map: id } }
+        : { name: "live_status", arguments: {} },
+    );
     const {
       result: {
         structuredContent: { id: cursor, ...snapshot },
       },
-    } = Schema.decodeUnknownSync(response)(await result.json());
+    } = Schema.decodeUnknownSync(response)(result);
     last = { url, id: cursor, at: now, snapshot };
     return snapshot;
   }
@@ -60,4 +50,74 @@ export function makeStatusReader(request: typeof fetch = fetch) {
       catch: () => "StatusUnavailable" as const,
     }).pipe(Effect.orElseSucceed(() => null));
   });
+}
+
+async function requestBot(
+  request: typeof fetch,
+  url: string,
+  method: string,
+  params: unknown,
+  signal?: AbortSignal,
+) {
+  const timeout = AbortSignal.timeout(25000);
+  const result = await request(url, {
+    method: "POST",
+    redirect: "error",
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  if (!result.ok) throw new Error("Status unavailable");
+  return result.json();
+}
+
+const pageUri = "ui://status-bot/map.html";
+const pageResponse = Schema.Struct({
+  result: Schema.Struct({
+    contents: Schema.Array(
+      Schema.Struct({
+        uri: Schema.Literal(pageUri),
+        mimeType: Schema.Literal("text/html;profile=mcp-app"),
+        text: Schema.String,
+      }),
+    ),
+  }),
+});
+const appResponse = Schema.Struct({
+  result: Schema.Struct({ structuredContent: StatusAppResult.fields.structuredContent }),
+});
+
+// Expanded maps have their own cursor and action buttons. Never share the preview's cached cursor.
+export const readStatusApp = Effect.fn("AgentMcpServers.readStatusApp")(function* (
+  url: string | undefined,
+  input: StatusAppInput,
+  request: typeof fetch = fetch,
+) {
+  if (!url) return null;
+  return yield* Effect.tryPromise({
+    try: async (signal) => {
+      const tool =
+        input.action === "open"
+          ? { name: "live_status", arguments: {} }
+          : input.action === "refresh"
+            ? { name: "refresh_status", arguments: { map: input.map, since: input.since } }
+            : { name: "tap", arguments: { map: input.map, fix: input.fix } };
+      const [data, page] = await Promise.all([
+        requestBot(request, url, "tools/call", tool, signal),
+        input.action === "open"
+          ? requestBot(request, url, "resources/read", { uri: pageUri }, signal)
+          : undefined,
+      ]);
+      return decodeStatusApp(input, data, page);
+    },
+    catch: () => "StatusUnavailable" as const,
+  }).pipe(Effect.orElseSucceed(() => null));
+});
+
+function decodeStatusApp(input: StatusAppInput, data: unknown, page: unknown) {
+  const { structuredContent } = Schema.decodeUnknownSync(appResponse)(data).result;
+  if (input.action !== "tap") Schema.decodeUnknownSync(response)(data);
+  if (input.action !== "open") return { structuredContent };
+  const html = Schema.decodeUnknownSync(pageResponse)(page).result.contents[0]?.text;
+  return html ? { html, structuredContent } : null;
 }

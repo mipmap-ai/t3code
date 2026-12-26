@@ -48,3 +48,19 @@ export function statusMapConnection(
   )
     return config.transport.url;
 }
+
+export const StatusAppInput = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("open") }),
+  Schema.Struct({
+    action: Schema.Literal("refresh"),
+    map: Schema.String,
+    since: Schema.optional(Schema.Number),
+  }),
+  Schema.Struct({ action: Schema.Literal("tap"), map: Schema.String, fix: Schema.String }),
+]);
+export type StatusAppInput = typeof StatusAppInput.Type;
+export const StatusAppResult = Schema.Struct({
+  html: Schema.optional(Schema.String),
+  structuredContent: Schema.Record(Schema.String, Schema.Json),
+});
+export type StatusAppResult = typeof StatusAppResult.Type;
