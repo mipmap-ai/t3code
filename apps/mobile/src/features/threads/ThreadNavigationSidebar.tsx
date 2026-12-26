@@ -46,7 +46,6 @@ import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferenc
 import { useSupernovaThreadFilter } from "../supernova/useSupernovaThreadFilter";
 import { SupernovaFilterBar } from "../supernova/SupernovaFilterBar";
 import { SupernovaRibbon } from "../supernova/SupernovaRibbon";
-import type { SupernovaThreadFilter } from "../supernova/supernovaWorkspace.logic";
 import { useSupernovaFlat } from "../supernova/useSupernovaFlat";
 import { useMobileThreadTagCatalog } from "../../state/thread-tags";
 import { useThreadListNow } from "./use-thread-list-now";
@@ -244,8 +243,13 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const availableEnvironmentIds = new Set(
     environments.map((environment) => environment.environmentId),
   );
-  const { options, setSelectedEnvironmentId, setSelectedProjectKey } =
-    useHomeListOptions(availableEnvironmentIds);
+  const {
+    options,
+    setSelectedEnvironmentId,
+    setSelectedProjectKey,
+    setSupernovaFilter,
+    setSelectedTagKey,
+  } = useHomeListOptions(availableEnvironmentIds);
   const searchEnvironmentIds =
     options.selectedEnvironmentId === null
       ? workspaceEnvironments
@@ -395,8 +399,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     useThreadListSnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
-  const [supernovaFilter, setSupernovaFilter] = useState<SupernovaThreadFilter>("all");
-  const [selectedTagKey, setSelectedTagKey] = useState<string | null>(null);
+  const { supernovaFilter, selectedTagKey } = options;
   const mobileThreadTags = useMobileThreadTagCatalog();
   const { counts: supernovaFilterCounts, list: filteredList } = useSupernovaThreadFilter(
     launchingThreads,

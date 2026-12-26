@@ -170,11 +170,15 @@ interface HomeScreenProps {
   readonly searchQuery: string;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
+  readonly supernovaFilter: SupernovaThreadFilter;
+  readonly selectedTagKey: string | null;
   readonly projectSortOrder: HomeProjectSortOrder;
   readonly projectGroupingMode: SidebarProjectGroupingMode;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
+  readonly onSupernovaFilterChange: (filter: SupernovaThreadFilter) => void;
+  readonly onSelectedTagKeyChange: (tagKey: string | null) => void;
   readonly onAddConnection: () => void;
   readonly onOpenSettings: () => void;
   readonly onStartNewTask: () => void;
@@ -545,8 +549,7 @@ export function HomeScreen(props: HomeScreenProps) {
     useThreadListSnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
-  const [supernovaFilter, setSupernovaFilter] = useState<SupernovaThreadFilter>("all");
-  const [selectedTagKey, setSelectedTagKey] = useState<string | null>(null);
+  const { supernovaFilter, selectedTagKey } = props;
   const mobileThreadTags = useMobileThreadTagCatalog();
   const { counts: supernovaFilterCounts, list: filteredList } = useSupernovaThreadFilter(
     props.threads,
@@ -1065,10 +1068,10 @@ export function HomeScreen(props: HomeScreenProps) {
       <SupernovaFilterBar
         filter={supernovaFilter}
         counts={supernovaFilterCounts}
-        onFilterChange={setSupernovaFilter}
+        onFilterChange={props.onSupernovaFilterChange}
         tags={mobileThreadTags}
         selectedTagKey={selectedTagKey}
-        onTagChange={setSelectedTagKey}
+        onTagChange={props.onSelectedTagKeyChange}
         sidebarSurface={sidebarSurface}
         gutter={androidListGutter}
       />
