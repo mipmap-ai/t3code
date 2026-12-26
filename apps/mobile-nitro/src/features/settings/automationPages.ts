@@ -161,6 +161,8 @@ export function selectedSettingsRowId(
     case "ScheduledTasks":
       return "scheduled-tasks";
     case "Tools":
+    case "McpServer":
+    case "McpServerVariable":
       return "tools";
     case "ScheduledTask":
       return typeof detail.params.botAction === "string" || typeof detail.params.botId === "string"

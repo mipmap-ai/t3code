@@ -297,6 +297,7 @@ export interface ProviderSessionManagerV2Shape {
   }) => Effect.Effect<void, ProviderSessionOpenError>;
   readonly get: (
     providerSessionId: ProviderSessionId,
+    options?: { readonly touchActivity?: boolean },
   ) => Effect.Effect<
     Option.Option<ProviderAdapter.ProviderAdapterSessionRuntime>,
     ProviderSessionManagerV2Error
@@ -397,6 +398,7 @@ export const sessionHasBackgroundWork = Effect.fn(
   manager: ProviderSessionManagerV2Shape,
   detaching: OrchestrationV2ProviderSession,
   providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>,
+  options?: { readonly includeDetachedCommands?: boolean },
 ) {
   const session = yield* manager.get(detaching.id).pipe(Effect.orElseSucceed(() => Option.none()));
   if (Option.isNone(session)) return false;
@@ -411,6 +413,9 @@ export const sessionHasBackgroundWork = Effect.fn(
             ? [runtime.hasPendingBackgroundWorkForThread(providerThread)]
             : [],
         );
+  if (options?.includeDetachedCommands && runtime.hasRunningDetachedCommand !== undefined) {
+    probes.push(runtime.hasRunningDetachedCommand);
+  }
   for (const probe of probes) {
     // A failed probe cannot confirm that the work ended.
     if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
@@ -4263,12 +4268,12 @@ export const layerWithOptions = (
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
         get: Effect.fn("ProviderSessionManager.get")(
-          function* (providerSessionId) {
+          function* (providerSessionId, options) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
             if (entry === undefined) {
               return Option.none<ProviderAdapter.ProviderAdapterSessionRuntime>();
             }
-            yield* touchActivity(providerSessionId);
+            if (options?.touchActivity !== false) yield* touchActivity(providerSessionId);
             return Option.some(entry.exposedRuntime);
           },
           (effect, providerSessionId) =>

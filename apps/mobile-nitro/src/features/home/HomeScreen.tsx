@@ -1569,6 +1569,9 @@ function ChatsContent() {
             sidebarPane: inSidebar,
           },
         });
+      } else if (entry.type === "list-favorites") {
+        // This app never asks the shared list for favorites.
+        continue;
       } else {
         const kind: ShelfKind =
           entry.type === "list-active-bots-shelf"

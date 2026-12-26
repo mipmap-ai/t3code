@@ -121,6 +121,8 @@ export type SettingsLinkScreen =
         | "ScheduledTaskBranch"
         | "ScheduledTaskThread"
         | "ScheduledTaskTrigger"
+        | "McpServer"
+        | "McpServerVariable"
         | "Project"
         | "LicenseDetail"
         | "OverflowChats"

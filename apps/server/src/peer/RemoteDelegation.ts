@@ -223,7 +223,11 @@ const make = Effect.gen(function* () {
     });
 
   const readParent = (scope: ThreadScope) =>
-    threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(Effect.mapError(parentNotFound));
+    threads
+      .getThreadRecords(scope.thread.threadId, ["runs"], {
+        runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
+      })
+      .pipe(Effect.mapError(parentNotFound));
 
   /** The peer's project with this thread's repository, or the one the caller named. */
   const resolveRemoteProject = Effect.fn("RemoteDelegation.resolveRemoteProject")(function* (
@@ -588,7 +592,10 @@ const make = Effect.gen(function* () {
         return sent;
       const parentThreadId = scope.thread.threadId;
       const parent = yield* threads
-        .getThreadRecords(parentThreadId, ["runs", "subagents"])
+        .getThreadRecords(parentThreadId, ["runs", "subagents"], {
+          runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
+          includeLatestExecutedRun: true,
+        })
         .pipe(Effect.orElseSucceed(() => undefined));
       const isThere = (task: OrchestrationV2Subagent) =>
         task.remoteChild?.environmentId === environmentId &&

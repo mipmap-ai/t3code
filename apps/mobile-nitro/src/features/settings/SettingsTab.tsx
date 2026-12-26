@@ -32,6 +32,7 @@ import { EnvironmentsScreen } from "./EnvironmentsScreen.tsx";
 import { FleetScreen } from "./serverDashboard/FleetScreen.tsx";
 import { ServerScreen } from "./serverDashboard/ServerScreen.tsx";
 import { LabsScreen } from "./LabsScreen.tsx";
+import { McpServerScreen, McpServerVariableScreen } from "./McpServerScreen.tsx";
 import { NavigationTabsScreen } from "./NavigationTabsScreen.tsx";
 import { NotificationsScreen } from "./NotificationsScreen.tsx";
 import { ChatScreen, GeneralScreen, KeyboardScreen, LanguageScreen } from "./PreferencePages.tsx";
@@ -334,6 +335,16 @@ export function SettingsTab() {
         component={ToolsScreen}
         getId={() => "Tools"}
         options={{ title: m(TOOLS_TITLE) }}
+      />
+      <SettingsStack.Screen
+        name="McpServer"
+        component={McpServerScreen}
+        options={{ title: m(msg("MCP servers")) }}
+      />
+      <SettingsStack.Screen
+        name="McpServerVariable"
+        component={McpServerVariableScreen}
+        options={{ title: m(msg("Environment variable")) }}
       />
       <SettingsStack.Screen
         name="HomeWidgets"

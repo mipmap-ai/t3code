@@ -383,6 +383,9 @@ export type SettingsRoutes = {
   BotChange: { readonly planId: string };
   ScheduledTasks: undefined;
   Tools: undefined;
+  /** The MCP server form, on the draft `startMcpServerEditor` made. */
+  McpServer: undefined;
+  McpServerVariable: { readonly variableId: number };
   HomeWidgets: undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;
