@@ -240,7 +240,14 @@ parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params
         DOCUMENT_PROOF,
       ),
     );
-    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    // The opener points a blank tab at the address by clicking a link inside it.
+    const tabDocument = document.implementation.createHTMLDocument();
+    const tabUrls: Array<string> = [];
+    tabDocument.addEventListener("click", (event) => {
+      event.preventDefault();
+      tabUrls.push((event.target as HTMLAnchorElement).href);
+    });
+    const open = vi.spyOn(window, "open").mockReturnValue({ document: tabDocument } as Window);
     await using screen = await render(
       <McpAppFrame
         environmentId={EnvironmentId.make("environment")}
@@ -276,7 +283,8 @@ parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params
       await answered;
       // A thread that opens in T3 must not stay behind the full-screen app.
       await vi.waitFor(() => expect(box.hasAttribute("data-mcp-app-fullscreen")).toBe(tab));
-      expect(open.mock.calls.some(([url]) => url === target)).toBe(tab);
+      expect(open).toHaveBeenCalledTimes(tab ? 1 : 0);
+      expect(tabUrls).toEqual(tab ? [target] : []);
       expect(screen.router!.state.location.pathname).toBe(
         targetEnvironment === "environment" ? "/environment/other-thread" : "/",
       );
