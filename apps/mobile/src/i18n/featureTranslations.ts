@@ -10,6 +10,21 @@ interface MobileFeatureCatalogEntry {
 // loaders here so upstream translations/*.json stay unmodified.
 const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
   {
+    feature: "thread-status-map",
+    load: {
+      de: () => require("./features/thread-status-map/de.json"),
+      es: () => require("./features/thread-status-map/es.json"),
+      fr: () => require("./features/thread-status-map/fr.json"),
+      ja: () => require("./features/thread-status-map/ja.json"),
+      ko: () => require("./features/thread-status-map/ko.json"),
+      pl: () => require("./features/thread-status-map/pl.json"),
+      "pt-BR": () => require("./features/thread-status-map/pt-BR.json"),
+      ru: () => require("./features/thread-status-map/ru.json"),
+      sv: () => require("./features/thread-status-map/sv.json"),
+      zh: () => require("./features/thread-status-map/zh.json"),
+    },
+  },
+  {
     feature: "mipmap-branding",
     load: {
       de: () => require("./features/mipmap-branding/de.json"),
