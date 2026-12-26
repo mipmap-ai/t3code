@@ -288,10 +288,15 @@ describe("SidebarChromeFooter at the narrowest sidebar", () => {
     const last = screen.getByRole("button", { name: "Update everything" });
     await expect.element(last).toBeVisible();
     const footer = last.element().closest('[data-sidebar="footer"]')!;
-    // Ultra folds the shortcuts that do not fit into More, between Bots and Settings.
+    // Ultra folds the shortcuts that do not fit into More, between Bots and Wrapped.
     expect(
       Array.from(footer.querySelectorAll("button"), (button) => button.getAttribute("aria-label")),
-    ).toEqual(["Bots", "More", "Settings", ...updateButtons]);
+    ).toEqual(["Bots", "More", "Wrapped 2026", "Settings", ...updateButtons]);
+    const more = screen.getByRole("button", { name: "More", exact: true });
+    const wrapped = screen.getByRole("button", { name: "Wrapped 2026" });
+    expect(more.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+      wrapped.element().getBoundingClientRect().left,
+    );
     expect(last.element().getBoundingClientRect().right).toBeLessThanOrEqual(
       footer.getBoundingClientRect().right,
     );

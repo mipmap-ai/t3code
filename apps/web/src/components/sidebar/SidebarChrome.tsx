@@ -1,5 +1,6 @@
 import { SidebarShortcuts } from "./SidebarShortcuts";
-import { ArrowLeftIcon, ArrowRightIcon, BotIcon, SettingsIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, BotIcon, GiftIcon, SettingsIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
@@ -16,6 +17,7 @@ import {
 } from "../../navigationHistory";
 import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { useWrappedUnopened } from "../../state/wrappedNotice";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { useOpenPicks } from "../../state/picks";
@@ -234,6 +236,36 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
+function SidebarUtilityItem({
+  icon,
+  label,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  onClick: () => void;
+}) {
+  const { isMobile } = useSidebarMobile();
+  return (
+    // Shrinks only when the footer row runs out of room.
+    <SidebarMenuItem className="min-w-0 *:max-w-full">
+      <SharedTooltipTrigger
+        render={
+          <SidebarMenuButton
+            aria-label={label}
+            onClick={onClick}
+            size="icon"
+            className={isMobile ? "size-11" : "size-9"}
+          >
+            {icon}
+          </SidebarMenuButton>
+        }
+        label={label}
+      />
+    </SidebarMenuItem>
+  );
+}
+
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const gt = useGT();
   const navigate = useNavigate();
@@ -243,6 +275,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
+  const isWrappedUnopened = useWrappedUnopened();
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const openPicks = useOpenPicks().length;
@@ -284,6 +317,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 
   const modelEvalsSidebarPillEnabled = useFeatureEnabled("modelEvalsSidebarPill");
 
+  const handleWrappedClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/wrapped" });
+  };
+
   const handleBackClick = () => {
     closeMobileSidebar();
     void navigateToMainApp();
@@ -293,21 +331,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     // Keep room for undo and updates at the minimum sidebar width.
     <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
       {!isOnUtilityPage ? (
-        <SidebarMenuItem className="min-w-0 *:max-w-full">
-          <SharedTooltipTrigger
-            render={
-              <SidebarMenuButton
-                aria-label={gt`Bots`}
-                onClick={handleBotsClick}
-                size="icon"
-                className={isMobile ? "size-11" : "size-9"}
-              >
-                <BotIcon />
-              </SidebarMenuButton>
-            }
-            label={gt`Bots`}
-          />
-        </SidebarMenuItem>
+        <SidebarUtilityItem icon={<BotIcon />} label={gt`Bots`} onClick={handleBotsClick} />
       ) : null}
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
@@ -337,15 +361,25 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         />
       )}
       {!isOnUtilityPage ? (
-        <SidebarMenuItem className="min-w-0 *:max-w-full">
-          <SharedTooltipTrigger
-            render={
-              <SidebarMenuButton
-                aria-label={gt`Settings`}
-                onClick={handleSettingsClick}
-                size="icon"
-                className={isMobile ? "size-11" : "size-9"}
-              >
+        <>
+          <SidebarUtilityItem
+            icon={
+              <>
+                <GiftIcon />
+                {isWrappedUnopened ? (
+                  <span
+                    aria-hidden
+                    className="absolute right-1 top-1 size-2 rounded-full bg-primary ring-2 ring-sidebar"
+                  />
+                ) : null}
+              </>
+            }
+            label={gt`Wrapped 2026`}
+            onClick={handleWrappedClick}
+          />
+          <SidebarUtilityItem
+            icon={
+              <>
                 <SettingsIcon />
                 {hasMcpFailures ? (
                   <span
@@ -353,11 +387,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
                     className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-sidebar"
                   />
                 ) : null}
-              </SidebarMenuButton>
+              </>
             }
             label={gt`Settings`}
+            onClick={handleSettingsClick}
           />
-        </SidebarMenuItem>
+        </>
       ) : null}
       {isOnUtilityPage ? <SidebarTstackLoopsPill /> : null}
       <SidebarThreadUndoNotice />

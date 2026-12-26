@@ -309,6 +309,7 @@ const Preferences = Schema.Struct({
   botPreferences: BotPreferences,
   /** The store release whose update notice was closed. */
   dismissedStoreUpdate: Schema.NullOr(Schema.String),
+  openedWrapped2026: Schema.Boolean,
   reviewPrompt: Schema.NullOr(ReviewPromptHistory),
   /** Per-environment watermark of T3 Connect devices already noticed on this phone. */
   connectDevicesSeenThrough: Schema.Record(Schema.String, Schema.Number),
@@ -383,6 +384,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   hostPressureDismissals: [],
   botPreferences: EMPTY_BOT_PREFERENCES,
   dismissedStoreUpdate: null,
+  openedWrapped2026: false,
   reviewPrompt: null,
   connectDevicesSeenThrough: {},
   microphones: [],
@@ -639,6 +641,7 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.dismissedStoreUpdate,
       DEFAULT_PREFERENCES.dismissedStoreUpdate,
     ),
+    openedWrapped2026: boolOr(record.openedWrapped2026, DEFAULT_PREFERENCES.openedWrapped2026),
     reviewPrompt: nullableFieldOr(
       ReviewPromptHistory,
       record.reviewPrompt,

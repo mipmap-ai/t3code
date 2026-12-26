@@ -253,10 +253,11 @@ export function SidebarShortcuts({
   }
   const reservedTrailingWidth = trailing && trailingWidth > 0 ? trailingWidth + 4 : 0;
   const availableWidth = Math.max(0, width - reservedTrailingWidth);
+  const buttonWidth = mobile ? 44 : 36;
   const { visible, overflow } = layoutShortcuts(
     order.filter((id) => actions[id]),
     disabled,
-    Math.floor((availableWidth + 4) / (mobile ? 48 : 40)),
+    Math.floor((availableWidth + 4) / (buttonWidth + 4)),
   );
   const items = overflow.map((id) => ({
     id,
@@ -272,7 +273,7 @@ export function SidebarShortcuts({
   };
   const more = gt`More`;
   return (
-    <SidebarMenuItem className="min-w-0 flex-1">
+    <SidebarMenuItem className="flex-1" style={{ minWidth: buttonWidth + reservedTrailingWidth }}>
       <div className="flex min-w-0 items-center gap-1" ref={containerRef}>
         <SortableShortcuts ids={visible} order={order} setOrder={setOrder}>
           <ul className="flex min-w-0 items-center gap-1">
