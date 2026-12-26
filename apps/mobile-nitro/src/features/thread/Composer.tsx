@@ -2075,6 +2075,7 @@ export const Composer = memo(function Composer(props: {
   const trailingControls = selected ? (
     <RoundButton
       icon="arrow.up"
+      title={m(msg({ context: "verb, sends the message" })`Send`)}
       onPress={() => void sendBotMessage()}
       filled
       large={usesLargeControls}

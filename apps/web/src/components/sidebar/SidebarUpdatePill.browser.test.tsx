@@ -261,9 +261,13 @@ describe("SidebarUpdatePill install", () => {
 
 describe("SidebarChromeFooter at the narrowest sidebar", () => {
   it.each([
-    ["one update button", "up-to-date", 5],
-    ["the manual update notice and Update everything", "manual", 6],
-  ] as const)("keeps every button inside with %s", async (_, status, count) => {
+    ["one update button", "up-to-date", ["Update everything"]],
+    [
+      "the manual update notice and Update everything",
+      "manual",
+      ["Manual update required", "Update everything"],
+    ],
+  ] as const)("keeps every button inside with %s", async (_, status, updateButtons) => {
     await page.viewport(1280, 800);
     setup({ ...nightlyUpdate([]), status }, { hasUpdates: true });
     await using screen = await render(
@@ -276,7 +280,10 @@ describe("SidebarChromeFooter at the narrowest sidebar", () => {
     const last = screen.getByRole("button", { name: "Update everything" });
     await expect.element(last).toBeVisible();
     const footer = last.element().closest('[data-sidebar="footer"]')!;
-    expect(footer.querySelectorAll("button")).toHaveLength(count);
+    // Ultra folds the shortcuts that do not fit into More, between Bots and Settings.
+    expect(
+      Array.from(footer.querySelectorAll("button"), (button) => button.getAttribute("aria-label")),
+    ).toEqual(["Bots", "More", "Settings", ...updateButtons]);
     expect(last.element().getBoundingClientRect().right).toBeLessThanOrEqual(
       footer.getBoundingClientRect().right,
     );
