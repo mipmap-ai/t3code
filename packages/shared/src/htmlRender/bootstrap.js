@@ -78,9 +78,11 @@ function listenForLinks() {
   );
 }
 
-function reportHeight() {
+function reportSize() {
+  let lastWidth;
   let lastHeight;
   function measure() {
+    const width = window.innerWidth;
     const root = document.documentElement;
     const boxHeight = root.getBoundingClientRect().height;
     // scrollHeight is rounded, so alone it can leave the frame a fraction short. Chromium then
@@ -88,10 +90,11 @@ function reportHeight() {
     const height = Math.ceil(
       root.scrollHeight > root.clientHeight ? Math.max(root.scrollHeight, boxHeight) : boxHeight,
     );
-    if (height === lastHeight) return;
+    if (width === lastWidth && height === lastHeight) return;
+    lastWidth = width;
     lastHeight = height;
     window.parent.postMessage(
-      { jsonrpc: "2.0", method: SIZE_CHANGED_METHOD, params: { height } },
+      { jsonrpc: "2.0", method: SIZE_CHANGED_METHOD, params: { height, width } },
       "*",
     );
   }
@@ -132,7 +135,7 @@ if (sheet) {
   );
   if (window.parent !== window) {
     if (containScroll) Element.prototype.scrollIntoView = containedScrollIntoView;
-    reportHeight();
+    reportSize();
     listenForImages((message) => window.parent.postMessage(message, "*"));
     listenForShortcuts();
   }

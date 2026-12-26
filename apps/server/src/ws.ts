@@ -1562,6 +1562,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     input: {
       readonly threadId: ThreadId;
       readonly afterSequence?: number;
+      readonly eventLogId?: string;
       readonly requestCompletionMarker?: boolean;
       readonly acceptBoundedSnapshot?: boolean;
       readonly acceptDeferredWork?: boolean;
@@ -1663,6 +1664,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
         );
 
+    const { eventLogId } = applicationEvents;
     // The marker shares the initial chunk, so RPC sends it without waiting for an Ack.
     const initialThenLive = (
       items: ReadonlyArray<OrchestrationV2ThreadStreamItem>,
@@ -1670,7 +1672,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     ) => {
       const initial = rpcInitialItems(
         input.requestCompletionMarker === true
-          ? [...items, { kind: "synchronized" as const }]
+          ? [
+              ...items,
+              {
+                kind: "synchronized" as const,
+                ...(input.eventLogId === eventLogId ? {} : { eventLogId }),
+              },
+            ]
           : items,
       );
       if (botSettingsViewers === undefined || botSettingsSessionId === undefined) {
@@ -1753,6 +1761,14 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
 
     // Subscribe before reading persisted events to retain concurrent publishes; clients dedupe overlap by sequence.
     if (input.afterSequence !== undefined) {
+      if (
+        !applicationEvents.holdsCursor({
+          sequence: input.afterSequence,
+          eventLogId: input.eventLogId,
+        })
+      ) {
+        return yield* snapshotThenLive();
+      }
       const highWater = yield* applicationEvents.latestAgentSequence(input.threadId).pipe(
         Effect.mapError(
           (cause) =>
@@ -1878,6 +1894,7 @@ const shellReads = new WeakMap<
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: {
     readonly afterSequence?: number;
+    readonly eventLogId?: string;
     readonly httpSnapshotFallback?: true;
     readonly knownProjectIdentities?: string;
     readonly requestCompletionMarker?: boolean;
@@ -1934,6 +1951,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       return {
         snapshot: {
           ...forSubscriber.snapshot,
+          eventLogId: applicationEvents.eventLogId,
           projects: enriched.projects,
         } as OrchestrationV2ShellSnapshot,
         resolvedRepositoryIdentityRoots: enriched.resolvedRepositoryIdentityRoots,
@@ -2074,6 +2092,9 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         ? Stream.make({
             kind: "synchronized" as const,
             ...(throughSequence === undefined ? {} : { throughSequence }),
+            ...(input.eventLogId === applicationEvents.eventLogId
+              ? {}
+              : { eventLogId: applicationEvents.eventLogId }),
           })
         : Stream.empty;
     const initialSnapshotItems = (loaded: {
@@ -2144,6 +2165,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         applicationEvents,
         input.afterSequence,
         yield* applicationEvents.latestApplicationSequence,
+        input.eventLogId,
       );
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.shell_resume": resume.kind,

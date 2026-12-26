@@ -526,6 +526,7 @@ const migrationEntries = [
     () => import("./Migrations/190_ProviderAutoUpdateReleases.ts"),
   ],
   [191, "ScheduledTaskCreatedFrom", () => import("./Migrations/191_ScheduledTaskCreatedFrom.ts")],
+  [192, "ContextHandoffWindowIndex", () => import("./Migrations/192_ContextHandoffWindowIndex.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

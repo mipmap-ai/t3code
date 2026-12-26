@@ -43,6 +43,7 @@ import {
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
   toolGroupSummaryKind,
+  latestRunningWork,
   workEntriesViewedImages,
   type ToolGroupSummaryKind,
   type ViewedImage,
@@ -2424,6 +2425,7 @@ export function deriveThreadFeedPresentation(
       if (entry < start) firstEntryByRun.set(runId, entry);
     }
   }
+  const pendingSecrets: ThreadFeedEntry[] = [];
   const tailStart = result.length;
   const lastEntryByRun = new Map<RunId, number>();
 
@@ -2643,7 +2645,7 @@ export function deriveThreadFeedPresentation(
         liveFoldPlaced = true;
       }
     }
-    if (isUserMessageEntry(entry)) {
+    if (isUserMessageEntry(entry) && pendingSecrets.length === 0) {
       restarts.push({ entry: feedIndex, rowsLength: result.length });
     }
     const isActiveTailGroup =
@@ -2749,6 +2751,18 @@ export function deriveThreadFeedPresentation(
               : { ...visibleEntry, activities };
       }
       if (visibleEntry === null) continue;
+      const card =
+        visibleEntry.type === "activity-group"
+          ? visibleEntry.activities[0]?.projectedItem
+          : undefined;
+      if (
+        card?.visibility === "local" &&
+        card.item.type === "secret_request" &&
+        card.item.secretStatus === "pending"
+      ) {
+        pendingSecrets.push(visibleEntry);
+        continue;
+      }
       appendPresentedFeedEntry(
         result,
         visibleEntry,
@@ -2829,7 +2843,7 @@ export function deriveThreadFeedPresentation(
       expanded: false,
     });
   }
-  result.push(...pendingSteers);
+  result.push(...pendingSecrets, ...pendingSteers);
   // Reused rows are final: the user message after them never continues a work log.
   for (let index = tailStart; index < result.length; index += 1) {
     const row = result[index]!;
@@ -3159,9 +3173,10 @@ function appendToolGroupRows(
   locale: string | undefined,
 ): void {
   const expanded = expandedWorkGroupIds.has(groupId);
-  const latestActiveActivity = activities.findLast(
-    (activity) =>
-      isWorking && activity.lifecycleStatus === "inProgress" && activity.runId === activeRunId,
+  const latestActiveActivity = latestRunningWork(activities, (activity) =>
+    isWorking && activity.lifecycleStatus === "inProgress" && activity.runId === activeRunId
+      ? activity.workEntry
+      : null,
   );
   const active = latestActiveActivity !== undefined;
   const live = activeTail || active;

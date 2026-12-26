@@ -107,8 +107,8 @@ const MENTION_SECTION_LABELS: Record<MentionSectionKind, string> = {
 function SectionLabel(props: { readonly label: string }) {
   return (
     <View className="px-3.5 pt-2.5 pb-1">
-      <Text className="text-3xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
-        {props.label}
+      <Text className="text-3xs font-t3-bold tracking-[0.8px] text-foreground-muted">
+        {props.label.toUpperCase()}
       </Text>
     </View>
   );

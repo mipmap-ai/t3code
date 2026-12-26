@@ -29,6 +29,7 @@ import {
   runDesktopRecoveryAction,
 } from "../connection/ConnectionRecoveryDialog";
 import { useDesktopConnectionProbe } from "../connection/useDesktopConnectionProbe";
+import { retryClerkLoad } from "../clerk/clerkLoadFailure";
 import { ConnectionDiagnosisHeadline } from "../settings/ConnectionDiagnosisDetails";
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import {
@@ -191,6 +192,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     (unavailableConnection.phase === "connecting" ||
       unavailableConnection.phase === "reconnecting");
   const awaitingApproval = unavailableConnection?.awaitingApproval === true;
+  const signInMissing = unavailableConnection?.signInMissing === true;
   const updateRunning = serverUpdateState.status === "running";
   const suppressUnavailableBanner =
     environmentReconnecting &&
@@ -229,7 +231,8 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   );
   const connectionProbe = useDesktopConnectionProbe(showUnavailableBanner);
   const recovery =
-    showUnavailableBanner && activeEnvironment !== null
+    // Only a reload brings back a sign-in that did not load, so no other recovery applies.
+    showUnavailableBanner && !signInMissing && activeEnvironment !== null
       ? deriveDesktopConnectionRecovery({
           environment: activeEnvironment,
           state: activeEnvironmentSupervisorState,
@@ -295,14 +298,18 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
             ? recovery.title
             : awaitingApproval
               ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is waiting to approve this device`
-              : environmentReconnecting
-                ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is reconnecting`
-                : gt`${{ environment: activeEnvironmentUnavailableState.label }} is offline`,
+              : signInMissing
+                ? gt`T3 Connect sign-in did not load`
+                : environmentReconnecting
+                  ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is reconnecting`
+                  : gt`${{ environment: activeEnvironmentUnavailableState.label }} is offline`,
         description:
           recovery !== null ? (
             recovery.description
           ) : awaitingApproval ? (
             (unavailableConnection.error ?? undefined)
+          ) : signInMissing ? (
+            gt`Reload to reconnect ${{ environment: activeEnvironmentUnavailableState.label }}.`
           ) : activeEnvironment ? (
             <ConnectionDiagnosisHeadline environment={activeEnvironment} />
           ) : undefined,
@@ -326,14 +333,16 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
             <Button
               size="xs"
               variant="ghost"
-              disabled={unavailableConnection.phase === "connecting"}
+              disabled={!signInMissing && unavailableConnection.phase === "connecting"}
               onClick={() =>
-                void handleReconnectActiveEnvironmentStable(
-                  activeEnvironmentUnavailableState.environmentId,
-                )
+                signInMissing
+                  ? retryClerkLoad()
+                  : void handleReconnectActiveEnvironmentStable(
+                      activeEnvironmentUnavailableState.environmentId,
+                    )
               }
             >
-              {environmentReconnecting ? gt`Retry now` : gt`Reconnect`}
+              {signInMissing ? gt`Reload` : environmentReconnecting ? gt`Retry now` : gt`Reconnect`}
             </Button>
           </>
         ),
