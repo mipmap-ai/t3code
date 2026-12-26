@@ -106,7 +106,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService;
   const botModels = yield* makeBotModelChooser;
   const scheduler = yield* Scheduler;
-  const running = new Map<ThreadId, (() => void) | null>();
+  const running = new Map<ThreadId, { generation: string; cancel: () => void } | null>();
 
   const { presentedShellRunId, isSilentShellRun } = makeCompactionSql(sql);
   const compacting = (id: ThreadId) => sql`EXISTS (
@@ -138,7 +138,7 @@ const make = Effect.gen(function* () {
     sql`DELETE FROM ultra_keep_working WHERE thread_id = ${row.thread_id} AND generation = ${row.generation}`;
   const disable = Effect.fnUntraced(function* (threadId: ThreadId) {
     yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`;
-    running.get(threadId)?.();
+    running.get(threadId)?.cancel();
     return snapshot(threadId);
   });
   const set: KeepWorking["Service"]["set"] = Effect.fn("KeepWorking.set")(
@@ -215,7 +215,7 @@ const make = Effect.gen(function* () {
   const processRow = Effect.fn("KeepWorking.process")(function* (row: Row) {
     const id = row.thread_id;
     const fiber = yield* Effect.fiber;
-    running.set(id, () => fiber.interruptUnsafe());
+    running.set(id, { generation: row.generation, cancel: () => fiber.interruptUnsafe() });
     const reviewSequence = yield* keepWorkingReviewSequence(sql, id);
     const shell = yield* store.getThreadShell(id);
     if (
@@ -542,13 +542,18 @@ const make = Effect.gen(function* () {
         keepWorkingAfterRunId: runId,
         keepWorkingReviewSequence: reviewSequence,
         keepWorkingGeneration: row.generation,
+        keepWorkingProgress: {
+          source: runId,
+          action: row.last_action,
+          repeats: row.repeats,
+          waitStarted: row.wait_started_ms,
+        },
         createdBy: "agent",
         creationSource: "server",
         text: "Ultra · Keep working\n" + text,
         attachments: [],
         dispatchMode: { type: "start_immediately" },
       });
-      yield* save(row, "working", "", (yield* Clock.currentTimeMillis) + 5000);
     });
     if (state === "retry") {
       if (isAutomatic(current) && row.last_action === "retry") {
@@ -677,15 +682,28 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // A delayed event must not cancel a later opt-in. A null entry is already
+  // dispatching and checks its generation in the receipt transaction.
+  const cancelStale = Effect.fnUntraced(function* (ids: ThreadId[]) {
+    const reviewing = ids.filter((id) => running.get(id));
+    if (!reviewing.length) return;
+    const enabled = yield* sql<Pick<Row, "thread_id" | "generation">>`
+      SELECT thread_id, generation FROM ultra_keep_working WHERE thread_id IN ${sql.in(reviewing)}`;
+    for (const id of reviewing) {
+      const active = running.get(id);
+      if (
+        active &&
+        !enabled.some((row) => row.thread_id === id && row.generation === active.generation)
+      )
+        active.cancel();
+    }
+  });
+
   // Hidden compactions and held queued runs cannot replace the assignment or
   // advance a dependency timer. Use the same run as the thread shell.
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
-      if (disarmsKeepWorking(event)) {
-        // The event transaction removed the timer. A later enable owns a new generation.
-        running.get(event.threadId)?.();
-        return Effect.void;
-      }
+      if (disarmsKeepWorking(event)) return cancelStale([event.threadId]).pipe(Effect.ignore);
       if (
         event.type !== "run.updated" &&
         event.type !== "run.created" &&
@@ -717,6 +735,9 @@ const make = Effect.gen(function* () {
           ))`;
         reconcileAt = now + minute;
       }
+      // Force stop can remove consent without publishing an event. Release
+      // stalled reviews on the next tick, even after an immediate re-enable.
+      if (running.size) yield* cancelStale([...running.keys()]);
       const available = capacity - running.size;
       if (!available) return;
       const rows = yield* sql<Row>`SELECT * FROM ultra_keep_working w WHERE due_ms<=${now}

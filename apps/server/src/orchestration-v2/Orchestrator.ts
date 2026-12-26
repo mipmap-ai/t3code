@@ -208,7 +208,7 @@ import {
   isBufferedProviderNotification,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
-import { EventSinkV2 } from "./EventSink.ts";
+import { EventSinkV2, type KeepWorkingProgress } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -511,6 +511,7 @@ type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run
 export type ServerDispatchCommand = OrchestrationV2ServerCommand & {
   readonly keepWorkingReviewSequence?: number;
   readonly keepWorkingGeneration?: string;
+  readonly keepWorkingProgress?: KeepWorkingProgress;
 };
 type DispatchCommand =
   | Exclude<ServerDispatchCommand, { readonly type: "run.interrupt" }>
@@ -20036,6 +20037,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         acceptedAt,
         ...review,
+        ...(command.type === "message.dispatch" && command.keepWorkingProgress
+          ? { keepWorkingProgress: command.keepWorkingProgress }
+          : {}),
         events:
           cancelledTask === undefined
             ? plan.events

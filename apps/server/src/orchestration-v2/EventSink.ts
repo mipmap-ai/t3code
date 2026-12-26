@@ -89,6 +89,13 @@ export const keepWorkingReviewSequence = (sql: SqlClient.SqlClient, threadId: Th
     WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ${threadId}
   `.pipe(Effect.map((rows) => rows[0]!.sequence));
 
+export interface KeepWorkingProgress {
+  readonly source: RunId;
+  readonly action: string;
+  readonly repeats: number;
+  readonly waitStarted: number | null;
+}
+
 export const disarmsKeepWorking = (event: OrchestrationV2DomainEvent) =>
   event.type === "thread.archived" ||
   event.type === "thread.deleted" ||
@@ -257,6 +264,7 @@ export interface EventSinkV2Shape {
     readonly cancelUnsettledEffects?: EffectCancellation;
     readonly keepWorkingReviewSequence?: number;
     readonly keepWorkingGeneration?: string;
+    readonly keepWorkingProgress?: KeepWorkingProgress;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
   }) => Effect.Effect<
@@ -1251,6 +1259,27 @@ const layerBase: Layer.Layer<
               }
               return yield* reject("The thread changed during Keep working review.");
             }
+          }
+
+          if (generation !== undefined && input.keepWorkingProgress) {
+            // Hidden maintenance can finish during review with capture still in flight.
+            // Preserve the original decision until the workspace is ready.
+            const [capture] = yield* sql`
+              SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id=${input.threadId}
+                AND effect_type='checkpoint.capture' AND status IN ('pending','running') LIMIT 1`;
+            if (capture) {
+              yield* sql`UPDATE ultra_keep_working SET generation=lower(hex(randomblob(16))),
+                due_ms=${DateTime.toEpochMillis(input.acceptedAt) + 5000}
+                WHERE thread_id=${input.threadId} AND generation=${generation}`;
+              return yield* reject("A checkpoint is still being captured.");
+            }
+            // Commit the retry and repeat limits with the accepted command. The
+            // scheduler may shut down before dispatch returns.
+            const { source, action, repeats, waitStarted } = input.keepWorkingProgress;
+            yield* sql`UPDATE ultra_keep_working SET run_id=${source}, status='working', detail='',
+              due_ms=${DateTime.toEpochMillis(input.acceptedAt) + 5000}, attempts=0,
+              last_action=${action}, repeats=${repeats}, wait_started_ms=${waitStarted}
+              WHERE thread_id=${input.threadId} AND generation=${generation}`;
           }
 
           // Planning does not lock the source. Once deletion commits, maintenance

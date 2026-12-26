@@ -16,6 +16,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -2019,3 +2021,205 @@ it.effect("never resumes work from a provider sign-out command", () => {
     ),
   );
 });
+
+it.effect("a cancelled queued follow-up cannot supersede a force stop", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const now = yield* DateTime.now;
+    const queued = makeRun(threadId, RunId.make("run:queued"), now, {
+      ordinal: 2,
+      status: "cancelled",
+      startedAt: null,
+      completedAt: now,
+    });
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [runEvent("event:cancelled", "run.created", queued, now)],
+    });
+    const control = yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    assert.equal((yield* control.get({ threadId })).status, "waiting");
+    yield* (yield* ThreadManagement.ThreadManagementService).forceStopThread({
+      threadId,
+      runId: RunId.make("run:initial"),
+    });
+    assert.equal((yield* control.get({ threadId })).status, "off");
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check the build.")))),
+);
+
+it.effect("force stop releases a stalled reviewer even after immediate re-enable", () => {
+  let reviews = 0;
+  let released = false;
+  return Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    assert.equal(reviews, 1);
+    yield* (yield* ThreadManagement.ThreadManagementService).forceStopThread({ threadId });
+    yield* control.set({ threadId, enabled: true });
+    yield* TestClock.adjust("10 seconds");
+    assert.isTrue(released);
+    assert.equal(reviews, 2);
+    assert.equal((yield* control.get({ threadId })).status, "waiting");
+  }).pipe(
+    Effect.provide(
+      runtime(() => {
+        reviews++;
+        return reviews === 1
+          ? Effect.never.pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  released = true;
+                }),
+              ),
+            )
+          : Effect.succeed("WAIT Check the build.");
+      }),
+    ),
+  );
+});
+
+it.effect("force stop still tears down the agent if disarming fails", () => {
+  let killed = false;
+  return Effect.gen(function* () {
+    yield* seed;
+    yield* enable;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TRIGGER fail_disarm BEFORE DELETE ON ultra_keep_working
+      BEGIN SELECT RAISE(ABORT, 'disarm failed'); END`;
+    yield* Effect.flip(
+      (yield* ThreadManagement.ThreadManagementService).forceStopThread({ threadId }),
+    );
+    assert.isTrue(killed);
+  }).pipe(
+    Effect.provide(
+      runtime(() => Effect.never).pipe(
+        Layer.provide(
+          Layer.succeed(AgentScope, {
+            ...AgentScope.defaultValue(),
+            kill: () => Effect.sync(() => (killed = true)),
+          }),
+        ),
+      ),
+    ),
+  );
+});
+
+it.effect("waits for an interrupted compaction checkpoint that began during dispatch", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const manager = yield* ThreadManagement.ThreadManagementService;
+    const ready = yield* Deferred.make<void>();
+    const control = Context.get(
+      yield* Layer.build(worker).pipe(
+        Effect.provideService(ThreadManagement.ThreadManagementService, {
+          ...manager,
+          dispatch: (command) =>
+            Deferred.await(ready).pipe(Effect.andThen(() => manager.dispatch(command))),
+        }),
+      ),
+      KeepWorking.KeepWorking,
+    );
+    yield* control.set({ threadId, enabled: true });
+    yield* TestClock.adjust("125 seconds");
+    yield* Effect.asVoid(startIdleCompaction);
+    const run = (yield* readThread).runs[1]!;
+    const effectId = `effect:checkpoint.capture:${run.id}`;
+    yield* (yield* EventSink.EventSinkV2).writeWithEffects({
+      events: [
+        runEvent("event:capture", "run.updated", {
+          ...run,
+          status: "interrupted",
+          completedAt: yield* DateTime.now,
+        }),
+      ],
+      effects: [
+        {
+          id: effectId,
+          commandId: CommandId.make("command:capture"),
+          threadId,
+          request: {
+            type: "checkpoint.capture",
+            runId: run.id,
+            scopeId: CheckpointScopeId.make("scope:maintenance"),
+          },
+        },
+      ],
+    });
+    yield* Deferred.succeed(ready, undefined);
+    yield* TestClock.adjust("10 seconds");
+    assert.equal((yield* readThread).runs.length, 2);
+    const outbox = yield* EffectOutboxV2;
+    const workerId = "checkpoint-worker";
+    yield* outbox.claimNext({ workerId });
+    yield* TestClock.adjust("10 seconds");
+    assert.equal((yield* readThread).runs.length, 2);
+    assert.isTrue(yield* outbox.succeed({ effectId, workerId }));
+    yield* TestClock.adjust("15 seconds");
+    assert.equal((yield* readThread).runs.length, 3);
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check build 42.")))),
+);
+
+it.effect("persists the retry limit before an accepted dispatch returns", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const fail = Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const run = (yield* readThread).runs.at(-1)!;
+      const nodeId = run.rootNodeId ?? NodeId.make("node:error");
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          runEvent("event:failed:" + run.id, "run.updated", {
+            ...run,
+            status: "failed",
+            rootNodeId: nodeId,
+            completedAt: now,
+          }),
+          turnItemUpdatedEvent("event:error:" + run.id, {
+            id: TurnItemId.make("error:" + run.id),
+            threadId,
+            runId: run.id,
+            nodeId,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: run.ordinal * 100,
+            status: "failed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "error",
+            failure: {
+              class: "transport_error",
+              message: "Transient disconnect.",
+              retryable: true,
+              code: null,
+            },
+          }),
+        ],
+      });
+    });
+    yield* fail;
+    const manager = yield* ThreadManagement.ThreadManagementService;
+    yield* Effect.gen(function* () {
+      const control = Context.get(
+        yield* Layer.build(worker).pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ...manager,
+            dispatch: (command) => manager.dispatch(command).pipe(Effect.tap(() => Effect.never)),
+          }),
+        ),
+        KeepWorking.KeepWorking,
+      );
+      yield* control.set({ threadId, enabled: true });
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(Effect.scoped);
+    yield* fail;
+    const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+    yield* TestClock.adjust("65 seconds");
+    assert.equal((yield* readThread).runs.length, 2);
+    assert.equal((yield* control.get({ threadId })).detail, "Retry failed.");
+  }).pipe(Effect.provide(runtime(() => Effect.die("Unexpected review")))),
+);
