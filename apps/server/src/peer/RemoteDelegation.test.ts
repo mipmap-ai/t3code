@@ -3645,7 +3645,7 @@ it.effect("a timed-out wait on the caller's own task there leaves the wake to th
         result: "All 412 tests pass on the box.",
       });
       expect(yield* wokenBy).toBe(
-        `Delegated task ${task.taskId} [completed]:\nAll 412 tests pass on the box.`,
+        `Delegated task [completed] (…${task.taskId.slice(-4)}):\nAll 412 tests pass on the box.`,
       );
       expect(yield* sql`SELECT id FROM thread_wait_wakes`).toEqual([]);
     }),
