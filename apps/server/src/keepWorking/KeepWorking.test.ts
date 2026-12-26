@@ -264,13 +264,21 @@ const startIdleCompaction = Effect.gen(function* () {
   });
 });
 
-it.effect.each(["disable", "accept", "decline", "stale run", "idle compaction"] as const)(
+it.effect.each([
+  "disable",
+  "accept",
+  "decline",
+  "stale run",
+  "idle compaction",
+  "settled compaction",
+] as const)(
   "handles a late %s while the automatic message is waiting for dispatch planning",
   (action) =>
     Effect.gen(function* () {
       yield* seed;
       const manager = yield* ThreadManagement.ThreadManagementService;
       const ready = yield* Deferred.make<void>();
+      const settled = yield* Deferred.make<void>();
       let attempts = 0;
       const control = Context.get(
         yield* Layer.build(worker).pipe(
@@ -286,6 +294,11 @@ it.effect.each(["disable", "accept", "decline", "stale run", "idle compaction"] 
                     keepWorkingAfterRunId: RunId.make("run:stale"),
                   });
                 }
+                if (action === "settled compaction") {
+                  return yield* manager
+                    .dispatch(command)
+                    .pipe(Effect.tapError(() => Deferred.await(settled)));
+                }
                 return yield* manager.dispatch(command);
               }),
           }),
@@ -295,13 +308,14 @@ it.effect.each(["disable", "accept", "decline", "stale run", "idle compaction"] 
       yield* control.set({ threadId, enabled: true });
       yield* TestClock.adjust("5 seconds");
       assert.equal(attempts, 1);
-      if (action === "idle compaction") {
+      if (action === "idle compaction" || action === "settled compaction") {
         const finish = yield* startIdleCompaction;
         yield* Deferred.succeed(ready, undefined);
         yield* TestClock.adjust("10 seconds");
         assert.equal(attempts, 1);
         assert.equal((yield* readThread).runs.length, 2);
         yield* finish;
+        yield* Deferred.succeed(settled, undefined);
         yield* TestClock.adjust("15 seconds");
         assert.equal(attempts, 2);
         assert.equal((yield* readThread).runs.length, 3);
