@@ -102,6 +102,12 @@ const make = Effect.gen(function* () {
   const scheduler = yield* Scheduler;
   const running = new Map<ThreadId, (() => void) | null>();
 
+  const { presentedShellRunId, isSilentShellRun } = makeCompactionSql(sql);
+  const compacting = (id: ThreadId) => sql`EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_runs r
+    WHERE r.thread_id=${id} AND r.status IN ('preparing','queued','starting','running','waiting')
+      AND ${isSilentShellRun("r")}
+  )`;
   const read = (id: ThreadId) =>
     sql<Row>`SELECT * FROM ultra_keep_working WHERE thread_id = ${id}`.pipe(
       Effect.map((rows) => rows[0]),
@@ -339,6 +345,20 @@ const make = Effect.gen(function* () {
       yield* save(row, row.status, row.detail);
       return;
     }
+    // The shell hides idle compactions from activeRunId, but dispatch still
+    // needs the turn slot. Retain the original WAIT text and deadline.
+    if (shell.handoffBlocked && (yield* sql`SELECT 1 WHERE ${compacting(id)}`).length) {
+      if (
+        row.last_action === "WAIT" &&
+        row.wait_started_ms !== null &&
+        now >= row.wait_started_ms + dependencyLimit
+      ) {
+        yield* save(row, "blocked", row.detail);
+      } else {
+        yield* save(row, row.status, row.detail, now + 5000);
+      }
+      return;
+    }
     const { messages: candidates, thread } = yield* store.getThreadRecords(id, ["messages"], {
       assignmentMessagesOnly: true,
       recentMessageLimit: maxDirectMessages + 1,
@@ -518,21 +538,24 @@ const make = Effect.gen(function* () {
         attachments: [],
         dispatchMode: { type: "start_immediately" },
       });
-      // A new pending request can reject planning before the commit guard.
-      // Only retire a durably rejected key when that request arrived during
-      // this review. The next tick checks pending input and refusals first.
+      // A pending request or idle compaction can win the slot during review.
+      // Only retire a durably rejected key. Preserve the saved dependency
+      // check if the conflict was maintenance rather than new input.
       const recheckPending = () => sql`
         UPDATE ultra_keep_working
-        SET generation=lower(hex(randomblob(16))), status='queued', detail='', due_ms=${now}
+        SET generation=lower(hex(randomblob(16))),
+          status=CASE WHEN maintenance THEN status ELSE 'queued' END,
+          detail=CASE WHEN maintenance THEN detail ELSE '' END, due_ms=${now}
+        FROM (SELECT ${compacting(id)} AS maintenance)
         WHERE thread_id=${id} AND generation=${row.generation} AND EXISTS (
           SELECT 1 FROM orchestration_command_receipts c
           WHERE c.command_id=${key} AND c.aggregate_id=${id} AND c.status='rejected'
-            AND EXISTS (
+            AND (maintenance OR EXISTS (
               SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
               WHERE application_event_version=2 AND aggregate_kind='thread' AND stream_id=${id}
                 AND sequence>${reviewSequence} AND sequence<=c.result_sequence
                 AND event_type='runtime-request.updated' AND json_extract(payload_json,'$.status')='pending'
-            )
+            ))
         )
       `;
       yield* dispatch.pipe(Effect.tapError(recheckPending));
@@ -667,7 +690,6 @@ const make = Effect.gen(function* () {
 
   // Hidden compactions and held queued runs cannot replace the assignment or
   // advance a dependency timer. Use the same run as the thread shell.
-  const { presentedShellRunId } = makeCompactionSql(sql);
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
       if (disarmsKeepWorking(event)) {

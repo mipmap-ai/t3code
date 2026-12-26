@@ -225,7 +225,46 @@ const permissionUpdates = Effect.gen(function* () {
   });
 });
 
-it.effect.each(["disable", "accept", "decline", "stale run"] as const)(
+const startIdleCompaction = Effect.gen(function* () {
+  const now = yield* DateTime.now;
+  const run = makeRun(threadId, RunId.make("run:maintenance"), now, {
+    ordinal: 2,
+    status: "running",
+    completedAt: null,
+  });
+  const sink = yield* EventSink.EventSinkV2;
+  yield* sink.write({
+    events: [
+      runEvent("event:maintenance", "run.created", run, now),
+      messageUpdatedEvent(
+        "event:maintenance-message",
+        makeMessage(threadId, run.userMessageId, now, {
+          role: "user",
+          runId: run.id,
+          createdBy: "agent",
+          creationSource: "server",
+          text: "/compact",
+          idleCompaction: "beforeCacheExpires",
+        }),
+      ),
+    ],
+  });
+  return Effect.gen(function* () {
+    const later = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        runEvent(
+          "event:compacted",
+          "run.updated",
+          { ...run, status: "completed", completedAt: later },
+          later,
+        ),
+      ],
+    });
+  });
+});
+
+it.effect.each(["disable", "accept", "decline", "stale run", "idle compaction"] as const)(
   "handles a late %s while the automatic message is waiting for dispatch planning",
   (action) =>
     Effect.gen(function* () {
@@ -256,6 +295,18 @@ it.effect.each(["disable", "accept", "decline", "stale run"] as const)(
       yield* control.set({ threadId, enabled: true });
       yield* TestClock.adjust("5 seconds");
       assert.equal(attempts, 1);
+      if (action === "idle compaction") {
+        const finish = yield* startIdleCompaction;
+        yield* Deferred.succeed(ready, undefined);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(attempts, 1);
+        assert.equal((yield* readThread).runs.length, 2);
+        yield* finish;
+        yield* TestClock.adjust("15 seconds");
+        assert.equal(attempts, 2);
+        assert.equal((yield* readThread).runs.length, 3);
+        return;
+      }
       if (action === "stale run") {
         yield* Deferred.succeed(ready, undefined);
         yield* TestClock.adjust("2 minutes");
@@ -1689,4 +1740,42 @@ it.effect.each(["onReturn", "beforeCacheExpires"] as const)(
       yield* TestClock.adjust("2 minutes");
       assert.equal((yield* readThread).runs.length, 3);
     }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check the build.")))),
+);
+
+it.effect.each(["review", "timer", "disable", "expired"] as const)(
+  "defers work during a running hidden compaction (%s)",
+  (kind) => {
+    let reviews = 0;
+    return Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      if (kind !== "review") yield* TestClock.adjust("10 seconds");
+      const finish = yield* startIdleCompaction;
+      yield* TestClock.adjust("2 minutes");
+      assert.equal((yield* readThread).runs.length, 2);
+      assert.isNotNull((yield* control.get({ threadId })).nextCheckAt);
+      assert.equal(reviews, kind === "review" ? 0 : 1);
+      if (kind === "disable") yield* control.set({ threadId, enabled: false });
+      if (kind === "expired") yield* TestClock.adjust("19 minutes");
+      yield* finish;
+      yield* TestClock.adjust("15 seconds");
+      const state = yield* control.get({ threadId });
+      if (kind === "disable" || kind === "expired") {
+        assert.equal(state.status, kind === "disable" ? "off" : "blocked");
+        assert.equal((yield* readThread).runs.length, 2);
+      } else {
+        assert.equal((yield* readThread).runs.length, 3);
+        assert.equal(reviews, 1);
+      }
+    }).pipe(
+      Effect.provide(
+        runtime(() =>
+          Effect.sync(() => {
+            reviews++;
+            return kind === "review" ? "CONTINUE Check the parser." : "WAIT Check the build.";
+          }),
+        ),
+      ),
+    );
+  },
 );
