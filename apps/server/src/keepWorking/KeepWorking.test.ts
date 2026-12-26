@@ -132,6 +132,7 @@ const readThread = Effect.gen(function* () {
 it.effect("services another thread while a slow review holds one of four slots", () => {
   const other = ThreadId.make("thread:other");
   let slowReviews = 0;
+  let released = false;
   return Effect.gen(function* () {
     yield* seed;
     const control = yield* enable;
@@ -158,18 +159,62 @@ it.effect("services another thread while a slow review holds one of four slots",
     yield* TestClock.adjust("10 seconds");
     assert.equal((yield* control.get({ threadId: other })).status, "needsInput");
     assert.equal(slowReviews, 1);
+    yield* control.set({ threadId, enabled: false });
+    yield* TestClock.adjust("5 seconds");
+    assert.isTrue(released, "disabling frees the slot before the provider timeout");
   }).pipe(
     Effect.provide(
       runtime((prompt) =>
         Effect.suspend(() => {
           if (prompt.includes("Independent request")) return Effect.succeed("INPUT Which fixture?");
           slowReviews++;
-          return Effect.never;
+          return Effect.never.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                released = true;
+              }),
+            ),
+          );
         }),
       ),
     ),
   );
 });
+
+it.effect("disabling during final ownership validation prevents dispatch", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const ready = yield* Deferred.make<void>();
+    let checks = 0;
+    const control = Context.get(
+      yield* Layer.build(worker).pipe(
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+          ...store,
+          getThreadBot: (id) =>
+            Effect.gen(function* () {
+              const owner = yield* store.getThreadBot(id);
+              // Initial identity, two review checks, then the dispatch check.
+              if (++checks === 4) yield* Deferred.await(ready);
+              return owner;
+            }),
+        }),
+      ),
+      KeepWorking.KeepWorking,
+    );
+    yield* control.set({ threadId, enabled: true });
+    yield* TestClock.adjust("5 seconds");
+    assert.equal(checks, 4);
+    yield* control
+      .set({ threadId, enabled: false })
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* TestClock.adjust("5 seconds");
+    assert.equal((yield* control.get({ threadId })).status, "off");
+    yield* Deferred.succeed(ready, undefined);
+    yield* TestClock.adjust("5 seconds");
+    assert.equal((yield* readThread).runs.length, 1);
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Run tests")))),
+);
 
 it.effect.each(["during", "after"] as const)(
   "rechecks the same run when a permission clears %s verification",
@@ -1166,6 +1211,108 @@ it.effect.each([true, false])(
           Effect.sync(() => {
             prompts.push(prompt);
             return "INPUT Which artifact?";
+          }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect.each(["side", "main", "side retry", "main retry"] as const)(
+  "respects the provider session of an untagged background wake (%s)",
+  (kind) => {
+    let reviews = 0;
+    return Effect.gen(function* () {
+      yield* seed;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const side = kind.startsWith("side");
+      const retry = kind.endsWith("retry");
+      const mainId = ProviderThreadId.make("provider:main");
+      const sideId = ProviderThreadId.make("provider:scheduled");
+      const scheduled = makeRun(threadId, RunId.make("run:scheduled"), now, {
+        ordinal: 2,
+        freshContext: true,
+        providerThreadId: sideId,
+      });
+      const nodeId = NodeId.make("node:wake");
+      const run = makeRun(threadId, RunId.make("run:wake"), now, {
+        ordinal: 3,
+        providerThreadId: side ? sideId : mainId,
+        rootNodeId: nodeId,
+        status: retry ? "failed" : "completed",
+      });
+      yield* sink.write({
+        events: [
+          providerThreadUpdatedEvent(
+            "event:main",
+            makeProviderThread(threadId, mainId, now, { lastRunOrdinal: side ? 1 : 3 }),
+          ),
+          providerThreadUpdatedEvent(
+            "event:side",
+            makeProviderThread(threadId, sideId, now, {
+              firstRunOrdinal: 2,
+              lastRunOrdinal: side ? 3 : 2,
+            }),
+          ),
+          runEvent("event:schedule", "run.created", scheduled),
+          ...inputEvents(scheduled, now, "Send a digest.", true),
+          runEvent("event:wake", "run.created", run),
+          messageUpdatedEvent(
+            "event:notification",
+            makeMessage(threadId, run.userMessageId, now, {
+              runId: run.id,
+              role: "user",
+              createdBy: "agent",
+              creationSource: "provider",
+              notification: {
+                source: { kind: "background_task" },
+                outcome: "updated",
+                summary: "Background activity updated",
+              },
+            }),
+          ),
+        ],
+      });
+      if (retry)
+        yield* sink.write({
+          events: [
+            turnItemUpdatedEvent("event:error", {
+              id: TurnItemId.make("error:wake"),
+              threadId,
+              runId: run.id,
+              nodeId,
+              providerThreadId: run.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 300,
+              status: "failed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "error",
+              failure: {
+                class: "transport_error",
+                message: "Transient disconnect.",
+                retryable: true,
+                code: null,
+              },
+            }),
+          ],
+        });
+      const control = yield* enable;
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(reviews, side || retry ? 0 : 1);
+      assert.equal((yield* readThread).runs.length, side ? 3 : 4);
+      if (side) assert.equal((yield* control.get({ threadId })).status, "needsInput");
+    }).pipe(
+      Effect.provide(
+        runtime(() =>
+          Effect.sync(() => {
+            reviews++;
+            return "VERIFY Check the remaining tests.";
           }),
         ),
       ),

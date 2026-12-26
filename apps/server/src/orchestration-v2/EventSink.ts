@@ -79,6 +79,15 @@ export class EventSinkStreamError extends Schema.TaggedError<EventSinkStreamErro
 export const EventSinkV2Error = Schema.Union([EventSinkWriteError, EventSinkStreamError]);
 export type EventSinkV2Error = typeof EventSinkV2Error.Type;
 
+// Read the thread's high-water mark, so the commit check only needs to
+// inspect events appended during this review, including same-timestamp replies.
+export const keepWorkingReviewSequence = (sql: SqlClient.SqlClient, threadId: ThreadId) =>
+  sql<{ sequence: number }>`
+    SELECT COALESCE(MAX(sequence), 0) AS sequence
+    FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+    WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ${threadId}
+  `.pipe(Effect.map((rows) => rows[0]!.sequence));
+
 interface ProviderBatchPublication {
   readonly publish: Array<Effect.Effect<void>>;
   readonly projection: ProjectionStore.ProviderBatchProjection;
@@ -233,6 +242,7 @@ export interface EventSinkV2Shape {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly cancelUnsettledEffects?: EffectCancellation;
+    readonly keepWorkingReviewSequence?: number;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
   }) => Effect.Effect<
@@ -1148,6 +1158,37 @@ const layerBase: Layer.Layer<
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
 
+          const reject = Effect.fn("EventSinkV2.rejectCommand")(function* (error: string) {
+            const receipt: CommandReceiptStore.CommandReceiptV2 = {
+              commandId: input.commandId,
+              threadId: input.threadId,
+              commandType: input.commandType,
+              acceptedAt: input.acceptedAt,
+              resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+              status: "rejected",
+              error,
+            };
+            yield* commandReceipts.upsert(receipt);
+            return {
+              receipt,
+              storedEvents: [],
+              committed: false as const,
+              cancelledEffectIds: [],
+            };
+          });
+
+          // A completed prompt can acquire a new question or refusal even after
+          // dispatch planning. Check inside the transaction that enqueues the turn.
+          if (input.keepWorkingReviewSequence !== undefined) {
+            const [changed] = yield* sql`
+              SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+              WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+                AND stream_id = ${input.threadId} AND sequence > ${input.keepWorkingReviewSequence}
+                AND event_type = 'runtime-request.updated' LIMIT 1
+            `;
+            if (changed) return yield* reject("A request changed during Keep working review.");
+          }
+
           // Planning does not lock the source. Once deletion commits, maintenance
           // can remove its checkpoints, so a new fork must not revive that history.
           if (input.commandType === "thread.fork") {
@@ -1160,22 +1201,7 @@ const layerBase: Layer.Layer<
                 WHERE thread_id = ${sourceId} AND deleted_at IS NULL
               `;
               if (source.length === 0) {
-                const receipt: CommandReceiptStore.CommandReceiptV2 = {
-                  commandId: input.commandId,
-                  threadId: input.threadId,
-                  commandType: input.commandType,
-                  acceptedAt: input.acceptedAt,
-                  resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
-                  status: "rejected",
-                  error: "Cannot fork a missing or deleted thread.",
-                };
-                yield* commandReceipts.upsert(receipt);
-                return {
-                  receipt,
-                  storedEvents: [],
-                  committed: false as const,
-                  cancelledEffectIds: [],
-                };
+                return yield* reject("Cannot fork a missing or deleted thread.");
               }
             }
           }

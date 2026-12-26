@@ -23,6 +23,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { makeBotModelChooser } from "../bots/BotModelSelection.ts";
+import { keepWorkingReviewSequence } from "../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
@@ -92,6 +93,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService;
   const botModels = yield* makeBotModelChooser;
   const scheduler = yield* Scheduler;
+  const running = new Map<ThreadId, (() => void) | null>();
   const lock = (yield* Semaphore.make(1)).withPermits(1);
 
   const read = (id: ThreadId) =>
@@ -121,6 +123,7 @@ const make = Effect.gen(function* () {
         yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, lower(hex(randomblob(16))), NULL, 'queued', '', ${now}, 0, '', 0, NULL) ON CONFLICT(thread_id) DO NOTHING`;
       } else {
         yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`;
+        running.get(threadId)?.();
       }
       return yield* get({ threadId });
     },
@@ -159,6 +162,9 @@ const make = Effect.gen(function* () {
 
   const processRow = Effect.fn("KeepWorking.process")(function* (row: Row) {
     const id = row.thread_id;
+    const fiber = yield* Effect.fiber;
+    running.set(id, () => fiber.interruptUnsafe());
+    const reviewSequence = yield* keepWorkingReviewSequence(sql, id);
     const shell = yield* store.getThreadShell(id);
     if (
       !shell ||
@@ -434,21 +440,24 @@ const make = Effect.gen(function* () {
       yield* save(row, "needsInput", overflow);
       return;
     }
-    const send = (text: string) =>
-      lock(
+    // Slow owner checks must not block a disable on this or another thread.
+    const send = Effect.fnUntraced(function* (text: string) {
+      const latest = yield* store.getThreadShell(id);
+      if (
+        !latest ||
+        latest.latestRunId !== runId ||
+        DateTime.toEpochMillis(latest.updatedAt) !== DateTime.toEpochMillis(shell.updatedAt) ||
+        latest.modelSelection.instanceId !== shell.modelSelection.instanceId ||
+        latest.runtimeMode !== shell.runtimeMode
+      )
+        return;
+      if (!(yield* sameOwner)) return;
+      yield* lock(
         Effect.gen(function* () {
           const fresh = yield* read(id);
           if (fresh?.generation !== row.generation) return;
-          const latest = yield* store.getThreadShell(id);
-          if (
-            !latest ||
-            latest.latestRunId !== runId ||
-            DateTime.toEpochMillis(latest.updatedAt) !== DateTime.toEpochMillis(shell.updatedAt) ||
-            latest.modelSelection.instanceId !== shell.modelSelection.instanceId ||
-            latest.runtimeMode !== shell.runtimeMode
-          )
-            return;
-          if (!(yield* sameOwner)) return;
+          // Once dispatch starts, only Stop should interrupt the actual turn.
+          running.set(id, null);
           const key = `keep-working:${row.generation}:${runId}`;
           yield* threads.dispatch({
             type: "message.dispatch",
@@ -456,6 +465,7 @@ const make = Effect.gen(function* () {
             messageId: MessageId.make(key),
             threadId: id,
             keepWorkingAfterRunId: runId,
+            keepWorkingReviewSequence: reviewSequence,
             createdBy: "agent",
             creationSource: "server",
             text: "Ultra · Keep working\n" + text,
@@ -465,6 +475,7 @@ const make = Effect.gen(function* () {
           yield* save(row, "working", "", (yield* Clock.currentTimeMillis) + 5000);
         }),
       );
+    });
     if (state === "retry") {
       if (isAutomatic(current) && row.last_action === "retry") {
         yield* save(row, "blocked", "Retry failed.");
@@ -593,6 +604,7 @@ const make = Effect.gen(function* () {
           event.payload.type === "run_interrupt_request" &&
           event.payload.status !== "cancelled")
       ) {
+        running.get(event.threadId)?.();
         return sql`DELETE FROM ultra_keep_working WHERE thread_id=${event.threadId}`.pipe(
           Effect.ignore,
         );
@@ -613,7 +625,6 @@ const make = Effect.gen(function* () {
   );
   // A hung model should occupy only its own slot across scheduler ticks.
   const scope = yield* Effect.scope;
-  const running = new Set<ThreadId>();
   const capacity = 4;
   let reconcileAt = 0;
   yield* scheduler.register(
@@ -635,10 +646,10 @@ const make = Effect.gen(function* () {
       const available = capacity - running.size;
       if (!available) return;
       const rows = yield* sql<Row>`SELECT * FROM ultra_keep_working WHERE due_ms<=${now}
-        ${running.size ? sql`AND thread_id NOT IN ${sql.in([...running])}` : sql``}
+        ${running.size ? sql`AND thread_id NOT IN ${sql.in([...running.keys()])}` : sql``}
         ORDER BY due_ms, thread_id LIMIT ${available}`;
       for (const row of rows) {
-        running.add(row.thread_id);
+        running.set(row.thread_id, null);
         yield* processRow(row).pipe(
           Effect.catch(() => save(row, "blocked", "Could not resume this thread.")),
           Effect.ensuring(Effect.sync(() => running.delete(row.thread_id))),

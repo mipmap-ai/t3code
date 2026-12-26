@@ -506,8 +506,13 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
 };
+// The server attaches the point at which it began reviewing the thread. This
+// precondition is internal and must not be accepted from wire commands.
+export type ServerDispatchCommand = OrchestrationV2ServerCommand & {
+  readonly keepWorkingReviewSequence?: number;
+};
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
+  | Exclude<ServerDispatchCommand, { readonly type: "run.interrupt" }>
   | RunInterruptCommand;
 
 export interface OrchestratorV2DispatchResult {
@@ -20005,6 +20010,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: commandThreadId(command),
         commandType: command.type,
         acceptedAt,
+        // Without a review point, no runtime decision can be assumed reviewed.
+        ...(command.type === "message.dispatch" && command.keepWorkingAfterRunId !== undefined
+          ? { keepWorkingReviewSequence: command.keepWorkingReviewSequence ?? 0 }
+          : {}),
         events:
           cancelledTask === undefined
             ? plan.events

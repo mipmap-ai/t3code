@@ -2,11 +2,26 @@ import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EventId,
+  MessageId,
+  NodeId,
+  RunId,
+  RuntimeRequestId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as EventSink from "./EventSink.ts";
+import {
+  makeRun,
+  makeThread,
+  makeMessage,
+  runEvent,
+  messageUpdatedEvent,
+  threadCreatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -165,4 +180,79 @@ it.effect("a command id reused concurrently for two threads succeeds for only on
       );
     }
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each(["decline", "cancel"] as const)(
+  "rejects Keep working when a late %s commits after dispatch planning",
+  (decision) =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:late-decision");
+      const now = yield* DateTime.now;
+      const run = makeRun(threadId, RunId.make("run:finished"), now);
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("thread", makeThread(threadId, now)),
+          runEvent("run", "run.created", run),
+          messageUpdatedEvent(
+            "message",
+            makeMessage(threadId, run.userMessageId, now, {
+              role: "user",
+              runId: run.id,
+              text: "Check the export.",
+            }),
+          ),
+        ],
+      });
+      const dispatch = orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("keep-working:test:finished"),
+        messageId: MessageId.make("keep-working:test:finished"),
+        threadId,
+        keepWorkingAfterRunId: run.id,
+        keepWorkingReviewSequence: yield* sink.latestSequence({ threadId }),
+        createdBy: "agent",
+        creationSource: "server",
+        dispatchMode: { type: "start_immediately" },
+        text: "Verify the export.",
+        attachments: [],
+      });
+      const commit = sink.commitCommand;
+      using spy = vi.spyOn(sink, "commitCommand").mockImplementationOnce((input) =>
+        sink
+          .write({
+            events: [
+              {
+                id: EventId.make("decision"),
+                threadId,
+                runId: run.id,
+                type: "runtime-request.updated",
+                occurredAt: now,
+                payload: {
+                  id: RuntimeRequestId.make("request:late"),
+                  nodeId: NodeId.make("node:late"),
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: decision === "cancel" ? "user_input" : "command",
+                  status: "resolved",
+                  createdAt: now,
+                  resolvedAt: now,
+                  responseCapability: { type: "message" },
+                  decision,
+                },
+              },
+            ],
+          })
+          .pipe(Effect.andThen(commit(input))),
+      );
+      for (const attempt of [dispatch, dispatch]) {
+        const error = yield* Effect.flip(attempt);
+        assert.equal(error._tag, "OrchestratorCommandPreviouslyRejectedError");
+      }
+      assert.equal(spy.mock.calls.length, 1);
+      const thread = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(thread.runs.length, 1);
+      assert.equal(thread.messages.length, 1);
+    }).pipe(Effect.provide(layerTest)),
 );

@@ -4281,6 +4281,43 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each(["scheduled fresh", "scheduled in place", "direct fresh"] as const)(
+  "assignment messages isolate steers on provider wakes by session opener (%s)",
+  (opener) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:provider-wake");
+      const { add, read } = yield* assignmentHistory(threadId, "bot");
+      const now = yield* DateTime.now;
+      const providerThreadId = ProviderThreadId.make("provider:wake");
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:provider",
+          makeProviderThread(threadId, providerThreadId, now, {
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 2,
+          }),
+        ),
+      );
+      yield* add(
+        "opener",
+        { providerThreadId, freshContext: opener !== "scheduled in place" },
+        opener === "direct fresh" ? {} : { scheduledTaskId: ScheduledTaskId.make("schedule") },
+      );
+      yield* add("wake", { providerThreadId }, { createdBy: "agent", creationSource: "provider" });
+      yield* store.apply(
+        messageUpdatedEvent(
+          "event:steer",
+          makeMessage(threadId, MessageId.make("steer"), DateTime.add(now, { seconds: 3 }), {
+            role: "user",
+            runId: RunId.make("wake"),
+          }),
+        ),
+      );
+      assert.deepEqual(yield* read(1), opener === "scheduled fresh" ? [] : ["steer"]);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "full and windowed snapshots identify the latest Bot trigger without parsing titles",
   () =>
