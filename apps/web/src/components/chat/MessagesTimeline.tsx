@@ -568,9 +568,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     ...timelineListStateFor(listIdentityKey),
     findOpenAtOpening: findOpen,
   }));
-  const [runFolds, setRunFolds] = useState(
-    () => listState.disclosures?.runs ?? INITIAL_RUN_FOLDS,
-  );
+  const [runFolds, setRunFolds] = useState(() => listState.disclosures?.runs ?? INITIAL_RUN_FOLDS);
   const [expandedWorkGroupIds, setExpandedWorkGroupIds] = useState<ReadonlySet<string>>(
     () => listState.disclosures?.workGroups ?? new Set(),
   );

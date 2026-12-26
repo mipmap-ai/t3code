@@ -12,7 +12,6 @@ import {
   portalRunIsJob,
   portalStatus,
   showTyping,
-  portalCueSelector,
   threadAvatarDraft,
 } from "@t3tools/client-runtime/bot-portal";
 import { BotComposerContext, BotComposerStack, BotLock, useBotComposer } from "./chat/BotComposer";
@@ -204,12 +203,12 @@ import {
   use,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { useBotSettingsNavigation } from "./chat/useBotSettingsNavigation";
+import { usePortalCue } from "./chat/usePortalCue";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   assistantCitationFromLocation,
@@ -4118,11 +4117,9 @@ export default function ChatView(props: ChatViewProps) {
     });
     return true;
   };
-  const portalRunId = activeActivityRun?.runId;
-  const selectPortalCue = useMemo(() => portalCueSelector(portalRunId), [portalRunId]);
-  const portalCue = useQuietThreadVisibleTurnItemsValue(
+  const portalCue = usePortalCue(
     portalBot && isWorking ? routeThreadDetailRef : null,
-    selectPortalCue,
+    activeActivityRun?.runId,
   );
   const portalState = portalBot
     ? portalActivity(
