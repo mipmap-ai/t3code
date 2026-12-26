@@ -34,6 +34,7 @@ import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAda
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { makeRun, runEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as BotConversation from "./BotConversation.ts";
@@ -267,12 +268,25 @@ const rejection = (exit: Exit.Exit<unknown, unknown>) =>
     : [];
 
 describe("BotConversation background continuations", () => {
-  it.effect.each(["fresh", "revoked"] as const)(
+  it.effect.each(["fresh", "revoked", "steered queue"] as const)(
     "checks the saved Bot identity on a Keep working fallback session (%s)",
     (scenario) =>
       Effect.gen(function* () {
         yield* seedBot;
         const source = yield* seedJobRun("completed");
+        if (scenario === "steered queue") {
+          // The queued message was steered into the earlier run before it finished.
+          const now = yield* DateTime.now;
+          const cancelled = makeRun(jobThreadId, RunId.make("run:steered"), now, {
+            ordinal: 2,
+            startedAt: null,
+            completedAt: now,
+            status: "cancelled",
+          });
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [runEvent("event:steered", "run.created", cancelled, now)],
+          });
+        }
         const sql = yield* SqlClient.SqlClient;
         const saved = { ...bot, skills: ["build-check"], fallbackModelSelection: fallback };
         const definition = yield* encodeBot(saved);
@@ -297,6 +311,7 @@ describe("BotConversation background continuations", () => {
           dispatchMode: { type: "start_immediately" },
         });
         const { thread, run, message } = yield* turnInputs(jobThreadId, messageId);
+        assert.equal(run.ordinal, scenario === "steered queue" ? 3 : 2);
         assert.deepEqual(run.modelSelection, fallback);
         assert.equal(run.providerInstanceId, fallback.instanceId);
         assert.isNotNull(run.providerThreadId);
@@ -324,6 +339,13 @@ describe("BotConversation background continuations", () => {
           instructions: BotConversation.formatBotWakeText(saved, ""),
         });
         assert.lengthOf(yield* sql`SELECT 1 FROM ultra_bot_runs`, 1);
+        if (scenario === "steered queue") {
+          // A visible intervening completion invalidates that same source key.
+          yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed'
+            WHERE thread_id=${jobThreadId} AND ordinal=2`;
+          assert.isTrue(isTaskError(yield* Effect.flip(resolve())));
+          return;
+        }
         yield* sql`UPDATE ultra_keep_working SET generation='replacement' WHERE thread_id=${jobThreadId}`;
         assert.isTrue(isTaskError(yield* Effect.flip(resolve())));
         yield* sql`UPDATE ultra_keep_working SET generation='test' WHERE thread_id=${jobThreadId}`;

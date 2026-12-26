@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { makeCompactionSql } from "../orchestration-v2/compactionSql.ts";
 import { BotAvatarService } from "./BotAvatarServiceTag.ts";
 import { avatarBrief, avatarUndoScope, describeAvatarUndo, isAvatarUndo } from "./avatarBrief.ts";
 import { makeBotModelChooser } from "./BotModelSelection.ts";
@@ -209,6 +210,7 @@ type BotTurn =
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const { isSilentShellRun } = makeCompactionSql(sql);
   const avatars = yield* Effect.serviceOption(BotAvatarService);
   const telemetry = yield* makeBotTelemetry;
   const models = yield* makeBotModelChooser;
@@ -302,8 +304,17 @@ export const make = Effect.gen(function* () {
             JOIN orchestration_v2_projection_runs r ON r.thread_id = k.thread_id
             JOIN ultra_bot_chats c ON c.thread_id = k.thread_id
             JOIN ultra_bots owner ON owner.id = c.bot_id
-            WHERE k.thread_id = ${thread.id} AND r.ordinal = ${run.ordinal - 1}
+            WHERE k.thread_id = ${thread.id} AND r.ordinal < ${run.ordinal}
               AND r.status IN ('completed', 'failed')
+              -- The visible head can precede a silent compaction or a queued prompt
+              -- steered into the source run before it completed.
+              AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs gap
+                WHERE gap.thread_id = k.thread_id AND gap.ordinal > r.ordinal AND gap.ordinal < ${run.ordinal}
+                  AND NOT ${isSilentShellRun("gap")}
+                  AND NOT (gap.status = 'cancelled' AND json_extract(gap.payload_json, '$.startedAt') IS NULL
+                    AND gap.completed_at IS NOT NULL AND r.completed_at IS NOT NULL AND gap.completed_at <= r.completed_at)
+              )
               AND owner.id = ${bot.id} AND owner.definition = ${chat.definition}
               AND 'keep-working:' || k.generation || ':' || r.run_id = ${message.id}
               AND EXISTS (SELECT 1 FROM ultra_bot_runs b
