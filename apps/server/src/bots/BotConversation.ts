@@ -6,6 +6,7 @@ import {
   type ThreadId,
   UltraBot,
 } from "@t3tools/contracts";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -277,8 +278,10 @@ export const make = Effect.gen(function* () {
       const direct = isDirectUserInitiatedMessage(message);
       if (direct && isBotAvatarRequest(bot, message)) return { kind: "avatar", bot };
       const [job] = yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1`;
-      if (job && (isBotJobContinuation(message) || isBotJobMcpFollowUp(message))) return undefined;
-      if (job && direct) {
+      const continuing = isBotJobContinuation(message);
+      const keepWorking =
+        continuing && message.creationSource === "server" && message.id.startsWith("keep-working:");
+      if (job && (direct || keepWorking)) {
         // An earlier turn already gave this provider session the Bot's instructions. A session
         // opened by a provider switch or /clear, or rolled back to its start, has none yet.
         const [known] = yield* sql`
@@ -290,13 +293,46 @@ export const make = Effect.gen(function* () {
               SELECT 1 FROM orchestration_v2_projection_nodes n
               WHERE n.node_id = t.node_id AND n.status = 'rolled_back')
           LIMIT 1`;
-        return known
-          ? undefined
-          : {
-              kind: "job",
-              instructions: yield* directMessageContext(sql, bot, thread.id, chat.source),
-            };
+        if (known) return undefined;
+        if (keepWorking) {
+          // The server's message key binds the enabled generation and the run it follows.
+          // Recheck the saved recipient before giving a fresh provider the Bot's identity.
+          const [active] = yield* sql`
+            SELECT 1 FROM ultra_keep_working k
+            JOIN orchestration_v2_projection_runs r ON r.thread_id = k.thread_id
+            WHERE k.thread_id = ${thread.id} AND r.ordinal = ${run.ordinal - 1}
+              AND 'keep-working:' || k.generation || ':' || r.run_id = ${message.id}
+              AND EXISTS (SELECT 1 FROM ultra_bot_runs b
+                WHERE b.thread_id = k.thread_id AND b.bot_id = ${bot.id})`;
+          if (
+            !active ||
+            message.id !== run.userMessageId ||
+            message.threadId !== thread.id ||
+            run.threadId !== thread.id ||
+            message.role !== "user" ||
+            !bot.enabled ||
+            (thread.botId !== undefined && thread.botId !== bot.id) ||
+            thread.projectId !== bot.projectId ||
+            thread.runtimeMode !== bot.runtimeMode ||
+            thread.interactionMode !== bot.interactionMode ||
+            run.providerInstanceId !== run.modelSelection.instanceId ||
+            (!modelSelectionsEqual(run.modelSelection, bot.modelSelection) &&
+              (!bot.fallbackModelSelection ||
+                !modelSelectionsEqual(run.modelSelection, bot.fallbackModelSelection)))
+          ) {
+            return yield* new ScheduledTaskError({
+              message: "Keep working or the Bot changed before the session started.",
+            });
+          }
+          // No job-specific private context, source, recent reports or direct-message history.
+          return { kind: "job", instructions: formatBotWakeText(bot, "") };
+        }
+        return {
+          kind: "job",
+          instructions: yield* directMessageContext(sql, bot, thread.id, chat.source),
+        };
       }
+      if (job && (continuing || isBotJobMcpFollowUp(message))) return undefined;
       if (!direct) {
         return yield* new ScheduledTaskError({
           message: "Bot chat accepts direct text messages only.",

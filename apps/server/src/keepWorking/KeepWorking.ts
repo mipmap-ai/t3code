@@ -15,8 +15,8 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Equal from "effect/Equal";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -268,16 +268,10 @@ const make = Effect.gen(function* () {
       yield* save(row, row.status, row.detail);
       return;
     }
-    const { messages, thread, turnItems } = yield* store.getThreadRecords(
-      id,
-      ["messages", "turnItems"],
-      {
-        assignmentMessagesOnly: true,
-        recentMessageLimit: 6,
-        turnItemRunId: runId,
-        turnItemTypes: ["user_message"],
-      },
-    );
+    const { messages, thread } = yield* store.getThreadRecords(id, ["messages"], {
+      assignmentMessagesOnly: true,
+      recentMessageLimit: 6,
+    });
     if (
       (thread.botId && thread.botId !== bot?.id) ||
       (!bot && (id.startsWith("thread:bot-chat:") || (yield* store.isBotConversation(id))))
@@ -299,9 +293,6 @@ const make = Effect.gen(function* () {
     if (
       !assignment ||
       current?.scheduledTaskId ||
-      turnItems.some(
-        (item) => item.type === "user_message" && item.scheduledTaskId !== undefined,
-      ) ||
       !current ||
       current.context?.guest ||
       current.idleCompaction ||
@@ -314,10 +305,11 @@ const make = Effect.gen(function* () {
     }
     // Read stamped user replies only. Provider arguments and raw answer objects can
     // contain unrelated data. A refusal also vetoes the fast retry and timer paths.
-    const responses = yield* sql<{ denied: number; answer: string | null }>`
+    const replies = yield* sql<{ denied: number; answer: string | null; origin: RunId | null }>`
       SELECT COALESCE(json_extract(r.payload_json, '$.decision') IN ('decline', 'cancel'), 0) AS denied,
-        json_extract(m.payload_json, '$.text') AS answer
+        json_extract(m.payload_json, '$.text') AS answer, COALESCE(n.run_id, m.run_id) AS origin
       FROM orchestration_v2_projection_runtime_requests r
+      LEFT JOIN orchestration_v2_projection_nodes n ON n.thread_id = r.thread_id AND n.node_id = r.node_id
       LEFT JOIN orchestration_v2_projection_messages m
         ON m.thread_id = r.thread_id AND m.message_id =
           (CASE WHEN r.kind = 'user_input' THEN 'async-answer:' ELSE 'approval-feedback:' END) || r.runtime_request_id
@@ -327,9 +319,39 @@ const make = Effect.gen(function* () {
         AND (r.kind = 'user_input' OR json_extract(r.payload_json, '$.feedback') IS NOT NULL
           OR json_extract(r.payload_json, '$.decision') IN ('decline', 'cancel'))
       ORDER BY r.resolved_at, r.runtime_request_id LIMIT 7`;
+    // A recovery message can resume a scheduled side session without itself
+    // carrying a task ID. Check the ancestry of the run and any attached answers.
+    const sources = [runId, ...replies.flatMap(({ origin }) => (origin ? [origin] : []))];
+    const excluded = yield* sql<{ source: RunId }>`
+      WITH RECURSIVE lineage(source, run_id) AS (
+        SELECT run_id, run_id FROM orchestration_v2_projection_runs
+          WHERE thread_id=${id} AND run_id IN ${sql.in(sources)}
+        UNION
+        SELECT l.source, COALESCE(json_extract(r.payload_json, '$.restartContinuationOfRunId'),
+          json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
+          json_extract(r.payload_json, '$.manualContinuationOfRunId'))
+        FROM lineage l JOIN orchestration_v2_projection_runs r ON r.run_id=l.run_id AND r.thread_id=${id}
+      )
+      SELECT DISTINCT l.source FROM lineage l
+      JOIN orchestration_v2_projection_runs r ON r.run_id=l.run_id AND r.thread_id=${id}
+      WHERE r.status IN ('rolled_back', 'cancelled', 'queued')
+        OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages m
+          WHERE m.thread_id=${id} AND m.run_id=l.run_id AND m.role='user'
+            AND json_extract(m.payload_json, '$.scheduledTaskId') IS NOT NULL)
+        OR EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items t
+          WHERE t.thread_id=${id} AND t.run_id=l.run_id AND t.type='user_message'
+            AND json_extract(t.payload_json, '$.scheduledTaskId') IS NOT NULL)`;
+    const outside = new Set(excluded.map(({ source }) => source));
+    if (outside.has(runId)) {
+      yield* save(row, "needsInput", "Start a direct assignment to continue.");
+      return;
+    }
+    const responses = replies.filter(({ origin }) => !origin || !outside.has(origin));
     if (
-      responses.length > 6 ||
-      responses.some(({ denied, answer }) => denied || !answer || answer.length > 2400)
+      replies.length > 6 ||
+      responses.some(
+        ({ denied, answer, origin }) => denied || !origin || !answer || answer.length > 2400,
+      )
     ) {
       yield* save(row, "needsInput", "Check the latest decision before continuing.");
       return;

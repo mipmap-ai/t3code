@@ -10,6 +10,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -28,6 +29,7 @@ import {
   messageUpdatedEvent,
   runEvent,
   threadCreatedEvent,
+  turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderTurnStartFixtures from "../../testkit/ProviderTurnStartFixtures.ts";
@@ -534,104 +536,186 @@ it.effect("resets the old wait when a new human assignment starts before the nex
   );
 });
 
-it.effect.each(["decline", "correction", "schedule"] as const)(
-  "respects a later %s before continuing a direct assignment",
-  (kind) => {
-    const prompts: string[] = [];
-    return Effect.gen(function* () {
-      yield* seed;
-      yield* TestClock.adjust("1 second");
-      const now = yield* DateTime.now;
-      const sink = yield* EventSink.EventSinkV2;
-      if (kind === "schedule") {
-        const run = makeRun(threadId, RunId.make("run:schedule"), now, {
-          ordinal: 2,
-          freshContext: true,
+it.effect.each([
+  "decline",
+  "correction",
+  "schedule",
+  "scheduled restart",
+  "rollback",
+  "side answer",
+] as const)("respects a later %s before continuing a direct assignment", (kind) => {
+  const prompts: string[] = [];
+  return Effect.gen(function* () {
+    yield* seed;
+    yield* TestClock.adjust("1 second");
+    const now = yield* DateTime.now;
+    const sink = yield* EventSink.EventSinkV2;
+    const discarded = kind === "rollback" || kind === "side answer";
+    const side = kind === "scheduled restart" || kind === "side answer" || kind === "schedule";
+    if (side || discarded) {
+      const run = makeRun(threadId, RunId.make("run:schedule"), now, {
+        ordinal: 2,
+        freshContext: side,
+        ...(kind === "rollback" ? { status: "rolled_back" as const } : {}),
+      });
+      yield* sink.write({
+        events: [
+          runEvent("event:schedule", "run.created", run, now),
+          messageUpdatedEvent(
+            "event:scheduled-message",
+            makeMessage(threadId, run.userMessageId, now, {
+              runId: run.id,
+              role: "user",
+              createdBy: "agent",
+              creationSource: "mcp",
+              ...(side ? { scheduledTaskId: ScheduledTaskId.make("task:scheduled") } : {}),
+              text: "External delivery",
+            }),
+          ),
+        ],
+      });
+      if (side) {
+        yield* sink.write({
+          events: [
+            turnItemUpdatedEvent("event:scheduled-prompt", {
+              id: TurnItemId.make("scheduled-prompt"),
+              threadId,
+              runId: run.id,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "user_message",
+              createdBy: "agent",
+              creationSource: "mcp",
+              messageId: run.userMessageId,
+              scheduledTaskId: ScheduledTaskId.make("task:scheduled"),
+              inputIntent: "turn_start",
+              text: "External delivery",
+              attachments: [],
+            }),
+          ],
+        });
+      }
+      if (kind !== "schedule") {
+        const next = makeRun(threadId, RunId.make("run:resume"), now, {
+          ordinal: 3,
+          ...(kind === "scheduled restart" ? { restartContinuationOfRunId: run.id } : {}),
         });
         yield* sink.write({
           events: [
-            runEvent("event:schedule", "run.created", run, now),
+            runEvent("event:resume", "run.created", next, now),
             messageUpdatedEvent(
-              "event:scheduled-message",
-              makeMessage(threadId, run.userMessageId, now, {
-                runId: run.id,
+              "event:resume-message",
+              makeMessage(threadId, next.userMessageId, now, {
+                runId: next.id,
                 role: "user",
                 createdBy: "agent",
-                creationSource: "mcp",
-                scheduledTaskId: ScheduledTaskId.make("task:scheduled"),
-                text: "External delivery",
+                creationSource: "server",
+                text: "Resume the existing conversation.",
               }),
             ),
           ],
         });
-      } else {
-        const runId = RunId.make("run:initial");
-        const id = RuntimeRequestId.make("request:resolved");
-        yield* sink.write({
-          events: [
-            {
-              id: EventId.make("event:resolved"),
-              type: "runtime-request.updated",
-              threadId,
-              runId,
-              occurredAt: now,
-              payload: {
-                id,
-                nodeId: NodeId.make("node:resolved"),
-                providerTurnId: null,
-                nativeRequestRef: null,
-                status: "resolved",
-                createdAt: now,
-                resolvedAt: now,
-                responseCapability: { type: "message" },
-                ...(kind === "decline"
-                  ? {
-                      kind: "command" as const,
-                      decision: "decline" as const,
-                      feedback: "Do not proceed.",
-                    }
-                  : {
-                      kind: "user_input" as const,
-                      answers: { choice: "Use only local fixtures." },
-                    }),
-              },
+      }
+    }
+    if (!side || discarded) {
+      const runId = RunId.make(discarded ? "run:schedule" : "run:initial");
+      const id = RuntimeRequestId.make("request:resolved");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:resolved"),
+            type: "runtime-request.updated",
+            threadId,
+            runId,
+            occurredAt: now,
+            payload: {
+              id,
+              nodeId: NodeId.make("node:resolved"),
+              providerTurnId: null,
+              nativeRequestRef: null,
+              status: "resolved",
+              createdAt: now,
+              resolvedAt: now,
+              responseCapability: { type: "message" },
+              ...(kind === "decline"
+                ? {
+                    kind: "command" as const,
+                    decision: "decline" as const,
+                    feedback: "Do not proceed.",
+                  }
+                : {
+                    kind: "user_input" as const,
+                    answers: { choice: "Use only local fixtures." },
+                  }),
             },
-            messageUpdatedEvent(
-              "event:correction",
-              makeMessage(
-                threadId,
-                MessageId.make((kind === "decline" ? "approval-feedback:" : "async-answer:") + id),
-                now,
-                {
-                  role: "user",
-                  creationSource: "server",
-                  runId,
-                  text: kind === "decline" ? "Do not proceed." : "Use only local fixtures.",
-                },
-              ),
+          },
+          messageUpdatedEvent(
+            "event:correction",
+            makeMessage(
+              threadId,
+              MessageId.make((kind === "decline" ? "approval-feedback:" : "async-answer:") + id),
+              now,
+              {
+                role: "user",
+                creationSource: "server",
+                runId,
+                text: kind === "decline" ? "Do not proceed." : "Use only local fixtures.",
+              },
             ),
-          ],
-        });
-      }
-      const control = yield* enable;
-      yield* TestClock.adjust("10 seconds");
-      if (kind === "correction") {
-        assert.equal(prompts.length, 1);
-        assert.include(prompts[0] ?? "", "Use only local fixtures.");
-      } else {
-        assert.equal(prompts.length, 0);
-      }
-      assert.equal((yield* control.get({ threadId })).status, "needsInput");
-      assert.equal((yield* readThread).runs.length, kind === "schedule" ? 2 : 1);
-    }).pipe(
-      Effect.provide(
-        runtime((prompt) =>
-          Effect.sync(() => {
-            prompts.push(prompt);
-            return kind === "correction" ? "INPUT Confirm fixture." : "CONTINUE Run tests.";
-          }),
-        ),
-      ),
+          ),
+        ],
+      });
+    }
+    if (kind === "decline") {
+      yield* TestClock.adjust("1 second");
+      const later = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          messageUpdatedEvent(
+            "event:unrelated",
+            makeMessage(threadId, MessageId.make("async-answer:other"), later, {
+              role: "user",
+              runId: RunId.make("run:initial"),
+              creationSource: "mobile",
+              text: "The blue fixture.",
+            }),
+          ),
+        ],
+      });
+    }
+    const control = yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    if (kind === "correction") {
+      assert.equal(prompts.length, 1);
+      assert.include(prompts[0] ?? "", "Use only local fixtures.");
+    } else if (discarded) {
+      assert.equal(prompts.length, 1);
+      assert.notInclude(prompts[0] ?? "", "Use only local fixtures.");
+    } else {
+      assert.equal(prompts.length, 0);
+    }
+    assert.equal((yield* control.get({ threadId })).status, "needsInput");
+    assert.equal(
+      (yield* readThread).runs.length,
+      kind === "schedule" ? 2 : side || discarded ? 3 : 1,
     );
-  },
-);
+  }).pipe(
+    Effect.provide(
+      runtime((prompt) =>
+        Effect.sync(() => {
+          prompts.push(prompt);
+          return "INPUT Confirm fixture.";
+        }),
+      ),
+    ),
+  );
+});

@@ -5254,6 +5254,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND role = 'user'
         AND json_extract(payload_json, '$.createdBy') = 'user'
         AND json_extract(payload_json, '$.creationSource') IN ('web', 'mobile')
+        AND message_id NOT GLOB 'async-answer:*'
+        AND message_id NOT GLOB 'approval-feedback:*'
         AND json_extract(payload_json, '$.scheduledTaskId') IS NULL
         AND json_extract(payload_json, '$.context.guest') IS NULL
         AND json_extract(payload_json, '$.senderThreadId') IS NULL

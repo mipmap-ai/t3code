@@ -28,6 +28,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -69,6 +71,37 @@ const idleAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
   openSession: () => Effect.die("Bot continuation tests do not run provider sessions."),
 };
 
+const fallback = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-5-5" };
+const fallbackAdapter = {
+  ...idleAdapter,
+  instanceId: fallback.instanceId,
+  driver: ProviderDriverKind.make("claudeAgent"),
+  getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
+};
+const onlyFallbackAvailable = Layer.effect(
+  ProviderRegistry.ProviderRegistry,
+  Effect.map(ProviderRegistry.ProviderRegistry, (registry) =>
+    ProviderRegistry.ProviderRegistry.of({
+      ...registry,
+      getProviders: Effect.succeed([
+        {
+          instanceId: fallback.instanceId,
+          driver: fallbackAdapter.driver,
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-06-20T00:00:00.000Z",
+          models: [{ slug: fallback.model, name: "Model", isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        },
+      ]),
+    }),
+  ),
+).pipe(Layer.provide(ProviderRegistry.layerEmpty));
+
 const encodeBot = Schema.encodeEffect(Schema.fromJsonString(UltraBot));
 const isTaskError = Schema.is(ScheduledTaskError);
 
@@ -77,7 +110,7 @@ const database = SqlitePersistence.layerMemory;
 const testLayer = Layer.mergeAll(
   ProviderReplayHarness.layerWithRegistry(
     { name: "bot-continuation" },
-    ProviderAdapterRegistry.layerSingle(idleAdapter),
+    ProviderAdapterRegistry.layerFromAdapters([idleAdapter, fallbackAdapter]),
     { runEffectWorker: false, databaseLayer: database },
   ),
   database,
@@ -113,8 +146,8 @@ const seedBot = Effect.gen(function* () {
             '2026-12-19T00:00:00.000Z', 'new_thread', 'Watch the build and report.')`;
 });
 
-/** Records the Bot job's run as running, so later messages may steer into it. */
-const startRunningJob = Effect.gen(function* () {
+/** A running job may receive steers. A completed one can be continued by Keep working. */
+const seedJobRun = Effect.fn(function* (status: "running" | "completed") {
   const sink = yield* EventSink.EventSinkV2;
   const now = yield* DateTime.now;
   const runId = RunId.make("run:job");
@@ -164,10 +197,10 @@ const startRunningJob = Effect.gen(function* () {
           userMessageId: MessageId.make("bot-message:job"),
           rootNodeId,
           activeAttemptId: null,
-          status: "running",
+          status,
           requestedAt: now,
           startedAt: now,
-          completedAt: null,
+          completedAt: status === "completed" ? now : null,
           checkpointId: null,
           contextHandoffId: null,
         },
@@ -234,6 +267,73 @@ const rejection = (exit: Exit.Exit<unknown, unknown>) =>
     : [];
 
 describe("BotConversation background continuations", () => {
+  it.effect.each(["fresh", "revoked"] as const)(
+    "checks the saved Bot identity on a Keep working fallback session (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        yield* seedBot;
+        const source = yield* seedJobRun("completed");
+        const sql = yield* SqlClient.SqlClient;
+        const saved = { ...bot, skills: ["build-check"], fallbackModelSelection: fallback };
+        const definition = yield* encodeBot(saved);
+        yield* sql`UPDATE ultra_bots SET definition=${definition} WHERE id=${bot.id}`;
+        yield* sql`UPDATE ultra_bot_runs SET private_context='private job context' WHERE thread_id=${jobThreadId}`;
+        yield* sql`UPDATE ultra_bot_chats SET source='private source' WHERE thread_id=${jobThreadId}`;
+        yield* sql`INSERT INTO ultra_keep_working (thread_id, generation, run_id, status, detail, attempts, last_action, repeats)
+            VALUES (${jobThreadId}, 'test', ${source}, 'queued', '', 0, '', 0)`;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const key = "keep-working:test:" + source;
+        const messageId = MessageId.make(key);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(key),
+          messageId,
+          threadId: jobThreadId,
+          keepWorkingAfterRunId: source,
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Continue checking the build.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const { thread, run, message } = yield* turnInputs(jobThreadId, messageId);
+        assert.deepEqual(run.modelSelection, fallback);
+        assert.equal(run.providerInstanceId, fallback.instanceId);
+        assert.isNotNull(run.providerThreadId);
+        assert.notEqual(run.providerThreadId, "provider-thread:bot-job");
+        const conversation = yield* BotConversation.make;
+        const resolve = () => conversation.resolveBotTurn(thread, run, message);
+        if (scenario === "revoked") {
+          // A saved fallback is no longer an authorized recipient if it was removed after dispatch.
+          yield* sql`UPDATE ultra_bots SET definition=${yield* encodeBot(bot)} WHERE id=${bot.id}`;
+          assert.isTrue(isTaskError(yield* Effect.flip(resolve())));
+          return;
+        }
+        assert.isUndefined(
+          yield* conversation.resolveBotTurn(thread, run, {
+            ...message,
+            creationSource: "provider",
+          }),
+        );
+        assert.isUndefined(
+          yield* conversation.resolveBotTurn(thread, run, { ...message, creationSource: "mcp" }),
+        );
+        const turn = yield* resolve();
+        assert.deepEqual(turn, {
+          kind: "job",
+          instructions: BotConversation.formatBotWakeText(saved, ""),
+        });
+        assert.lengthOf(yield* sql`SELECT 1 FROM ultra_bot_runs`, 1);
+        yield* sql`UPDATE ultra_keep_working SET generation='replacement' WHERE thread_id=${jobThreadId}`;
+        assert.isTrue(isTaskError(yield* Effect.flip(resolve())));
+        yield* sql`UPDATE ultra_keep_working SET generation='test' WHERE thread_id=${jobThreadId}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
+            (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, payload_json)
+            VALUES('turn-1', ${jobThreadId}, ${run.providerThreadId}, 'node-earlier', 1, 'completed', '{}')`;
+        assert.isUndefined(yield* resolve());
+      }).pipe(Effect.provide(testLayer.pipe(Layer.provide(onlyFallbackAvailable))), Effect.scoped),
+  );
+
   it.effect("lets ProviderContinuationService wakes resume a Bot job", () =>
     Effect.gen(function* () {
       yield* seedBot;
@@ -266,7 +366,7 @@ describe("BotConversation background continuations", () => {
       yield* seedBot;
       const conversation = yield* BotConversation.make;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const jobRunId = yield* startRunningJob;
+      const jobRunId = yield* seedJobRun("running");
 
       const send = (
         id: string,
