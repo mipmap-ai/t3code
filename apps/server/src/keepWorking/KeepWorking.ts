@@ -274,6 +274,7 @@ const make = Effect.gen(function* () {
               ),
             )
         : null;
+    const pendingCheck = sameRun && row.status === "waiting" && row.last_action === "WAIT";
     const state = eligibility({
       enabled: true,
       status: shell.status,
@@ -288,7 +289,7 @@ const make = Effect.gen(function* () {
         (!!bot && !canRun(bot)),
       busy: !!shell.activeRunId,
       snoozed: snooze > now,
-      background: capturing || registered,
+      background: registered || (capturing && !pendingCheck),
       failedTransient:
         failure?.retryable === true &&
         (failure.class === "transport_error" || failure.class === "provider_error"),
@@ -347,8 +348,10 @@ const make = Effect.gen(function* () {
     }
     // A completed check still needs review even if its dependency timer expired.
     // Only carry a saved decision across maintenance for the same visible run.
-    const pendingCheck = sameRun && row.status === "waiting" && row.last_action === "WAIT";
-    if (shell.handoffBlocked && (yield* sql`SELECT 1 WHERE ${compacting(id)}`).length) {
+    if (
+      capturing ||
+      (shell.handoffBlocked && (yield* sql`SELECT 1 WHERE ${compacting(id)}`).length)
+    ) {
       if (
         pendingCheck &&
         row.wait_started_ms !== null &&

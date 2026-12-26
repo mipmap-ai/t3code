@@ -1973,6 +1973,9 @@ const make = Effect.gen(function* () {
                 })).providerTurns.findLast(
                   (turn) => !isActiveRun(target) || turn.status === "running",
                 );
+          // Teardown can race a natural finish and emit no interruption event.
+          // Disarm after validating the target and before releasing the thread lock.
+          yield* orchestrator.disarmKeepWorking(input.threadId);
           // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
           const killed = yield* agentScope.kill(input.threadId);
           return { providerThreads: records.providerThreads, providerTurn, target, killed };

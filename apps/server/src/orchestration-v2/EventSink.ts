@@ -97,9 +97,8 @@ export const disarmsKeepWorking = (event: OrchestrationV2DomainEvent) =>
   (event.type === "thread.metadata-updated" &&
     (event.payload.handoff?.state === "pending" || event.payload.handoff?.state === "departing")) ||
   (event.type === "turn-item.updated" &&
-    // Force Stop can settle a hidden run directly, without a preceding request.
-    ((event.payload.type === "run_interrupt_request" && event.payload.status !== "cancelled") ||
-      (event.payload.type === "run_interrupt_result" && event.payload.status === "interrupted")));
+    event.payload.type === "run_interrupt_request" &&
+    event.payload.status !== "cancelled");
 
 interface ProviderBatchPublication {
   readonly publish: Array<Effect.Effect<void>>;
@@ -124,6 +123,7 @@ type EffectCancellation = Omit<
 >;
 
 export interface EventSinkV2Shape {
+  readonly disarmKeepWorking: (threadId: ThreadId) => Effect.Effect<void, EventSinkWriteError>;
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
   readonly consumeProviderEvents: <A extends { readonly type: string }, E, R, E2, R2>(
     source: Stream.Stream<A, E, R>,
@@ -648,6 +648,9 @@ const layerBase: Layer.Layer<
       );
     });
 
+    const disarmKeepWorking = (threadId: ThreadId) =>
+      sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`.pipe(Effect.asVoid);
+
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
@@ -656,7 +659,7 @@ const layerBase: Layer.Layer<
         // Persist consent changes before publishing, even if the thread is reopened immediately.
         for (const { event } of storedEvents) {
           if (disarmsKeepWorking(event)) {
-            yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${event.threadId}`;
+            yield* disarmKeepWorking(event.threadId);
           } else if (
             event.type === "thread.snoozed" ||
             ((event.type === "thread.tags-updated" || event.type === "thread.metadata-updated") &&
@@ -1680,6 +1683,10 @@ const layerBase: Layer.Layer<
     );
 
     return EventSinkV2.of({
+      disarmKeepWorking: (threadId) =>
+        disarmKeepWorking(threadId).pipe(
+          Effect.mapError((cause) => new EventSinkWriteError({ eventCount: 0, cause })),
+        ),
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>

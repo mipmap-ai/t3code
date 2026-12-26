@@ -524,6 +524,7 @@ export interface OrchestratorV2DispatchResult {
 }
 
 export interface OrchestratorV2Shape {
+  readonly disarmKeepWorking: EventSinkV2["Service"]["disarmKeepWorking"];
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
@@ -21011,6 +21012,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   return OrchestratorV2.of({
+    disarmKeepWorking: eventSink.disarmKeepWorking,
     resumeQueuedRuns,
     recoverDelegatedTasks,
     recoverDelegatedTask,

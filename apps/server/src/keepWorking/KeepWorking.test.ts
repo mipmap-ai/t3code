@@ -1891,35 +1891,9 @@ it.effect.each(["previous answer", "expired check", "force stop"] as const)(
       }
       const finish = yield* startIdleCompaction;
       if (kind === "force stop") {
-        const run = (yield* readThread).runs[1]!;
-        yield* sink.write({
-          events: [
-            turnItemUpdatedEvent("event:stop", {
-              id: TurnItemId.make("item:force"),
-              threadId,
-              runId: run.id,
-              nodeId: null,
-              providerThreadId: null,
-              providerTurnId: null,
-              nativeItemRef: null,
-              parentItemId: null,
-              ordinal: 298,
-              status: "interrupted",
-              title: "Interrupted",
-              startedAt: now,
-              completedAt: now,
-              updatedAt: now,
-              type: "run_interrupt_result",
-              message: "Force stopped by user",
-            }),
-            runEvent(
-              "event:interrupted",
-              "run.updated",
-              { ...run, status: "interrupted", completedAt: now },
-              now,
-            ),
-          ],
-        });
+        yield* finish;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        yield* threads.forceStopThread({ threadId, runId: RunId.make("run:maintenance") });
         yield* TestClock.adjust("3 minutes");
         assert.equal((yield* control.get({ threadId })).status, "off");
         assert.equal((yield* readThread).runs.length, 2);
@@ -1945,3 +1919,74 @@ it.effect.each(["previous answer", "expired check", "force stop"] as const)(
     );
   },
 );
+
+it.effect("disarms a force stop even when the target finished before teardown", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const stale = yield* Effect.flip(
+      threads.forceStopThread({ threadId, runId: RunId.make("run:old") }),
+    );
+    assert.equal(stale.reason, "superseded");
+    assert.equal((yield* control.get({ threadId })).status, "waiting");
+    yield* threads.forceStopThread({ threadId, runId: RunId.make("run:initial") });
+    yield* TestClock.adjust("3 minutes");
+    assert.equal((yield* control.get({ threadId })).status, "off");
+    assert.equal((yield* readThread).runs.length, 1);
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check the build.")))),
+);
+
+it.effect("keeps an unsent dependency while a maintenance checkpoint settles", () => {
+  let reviews = 0;
+  return Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    const finish = yield* startIdleCompaction;
+    const run = (yield* readThread).runs[1]!;
+    const sink = yield* EventSink.EventSinkV2;
+    const outbox = yield* EffectOutboxV2;
+    const workerId = "checkpoint-worker";
+    const effectId = `effect:checkpoint.capture:${run.id}`;
+    yield* finish;
+    yield* sink.writeWithEffects({
+      events: [
+        runEvent("event:capture", "run.updated", {
+          ...run,
+          status: "completed",
+          completedAt: yield* DateTime.now,
+        }),
+      ],
+      effects: [
+        {
+          id: effectId,
+          commandId: CommandId.make("command:capture"),
+          threadId,
+          request: {
+            type: "checkpoint.capture",
+            runId: run.id,
+            scopeId: CheckpointScopeId.make("scope:maintenance"),
+          },
+        },
+      ],
+    });
+    yield* outbox.claimNext({ workerId });
+    yield* TestClock.adjust("2 minutes");
+    assert.equal((yield* control.get({ threadId })).detail, "Check build 42.");
+    assert.isTrue(yield* outbox.succeed({ effectId, workerId }));
+    yield* TestClock.adjust("15 seconds");
+    assert.equal((yield* readThread).runs.length, 3);
+    assert.equal(reviews, 1);
+  }).pipe(
+    Effect.provide(
+      runtime(() =>
+        Effect.sync(() => {
+          reviews++;
+          return "WAIT Check build 42.";
+        }),
+      ),
+    ),
+  );
+});
