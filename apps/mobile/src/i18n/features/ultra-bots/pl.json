@@ -797,7 +797,6 @@
   "95dc08ab31dde1e8": "No next run is stored on this environment",
   "9630aaafdaea0587": "Remove from all",
   "968051b6edaf8ef2": "Cannot change this setting here yet",
-  "969c6dfdfacd5f51": "Needs attention",
   "96ae1a4686bba54a": "Opcjonalne zadanie dla tego wyzwalacza",
   "971575471908a84b": "Enter a whole number of minutes, or leave blank for unlimited.",
   "975af68260d69cfa": "To środowisko wymaga aktualizacji do obsługi botów. Zaktualizuj hosta lub wybierz inne środowisko.",
@@ -879,7 +878,6 @@
     ["hosts"],
     " cannot be saved from here. Show it in Settings, reconnect it, or remove it from this edit."
   ],
-  "a0d235e2e38f9a13": "Ręcznie",
   "a13e8d866394d99a": "Paused with the Bot",
   "a1a57ae409f9dcd2": "Due at the next check",
   "a1b23d5731227a15": "This device could not save its progress, so the remaining steps were not sent. Retry when storage is available.",

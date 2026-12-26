@@ -10,7 +10,7 @@ import {
   createOverrideRateTable,
   lookupRate,
   parseRateTable,
-  priceUsage,
+  priceUsageWithCacheSavings,
   type RateTable,
 } from "../usage/usagePricing.ts";
 
@@ -83,7 +83,7 @@ function priceEvalTurnUsage(
     tables.overrides.has(model.trim()) || lookupRate(tables.rates, model) !== null
       ? model
       : canonicalModel;
-  const priced = priceUsage(
+  const priced = priceUsageWithCacheSavings(
     tables.rates,
     {
       model: rateModel,
@@ -165,7 +165,7 @@ export function estimateRouteEvalCostUsd(
     tables.overrides.has(route.model.trim()) || lookupRate(tables.rates, route.model) !== null
       ? route.model
       : route.canonicalModel;
-  const fallback = priceUsage(
+  const fallback = priceUsageWithCacheSavings(
     tables.rates,
     {
       model: rateModel,

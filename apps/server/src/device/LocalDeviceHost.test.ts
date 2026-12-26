@@ -173,11 +173,7 @@ describe("AgentDevice startup", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const previous = { httpPort: 12345, token: "previous-token", version: "0.21.36" };
-      const busy = yield* agentFixture(
-        () => Effect.succeed(processOutput(1)),
-        processOutput(0),
-        previous,
-      );
+      const busy = yield* agentFixture(() => Effect.succeed(processOutput(1)), previous);
       const blocked = yield* busy.host.ensureAgentReady(() => Effect.void).pipe(Effect.flip);
       expect(blocked).toMatchObject({
         _tag: "AgentDeviceStartError",

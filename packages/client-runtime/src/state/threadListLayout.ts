@@ -1424,17 +1424,14 @@ export function buildThreadListItems(input: {
     !searching && input.isFavorite
       ? separateFavoriteThreads(fullPartition, input.isFavorite)
       : { favorites: null, rest: fullPartition };
-  const favoriteItems = Array.from(
-    favorites ?? [],
-    ([thread, section]): ThreadListItem => ({
-      thread,
-      variant: section === "settled" || section === "snoozed" ? "slim" : "card",
-      snoozed: section === "snoozed",
-      pinned: thread.pinnedAt != null,
-      wokeAt: null,
-      isLast: false,
-    }),
-  );
+  const favoriteItems = Array.from(favorites ?? [], ([thread, section]): ThreadListItem => ({
+    thread,
+    variant: section === "settled" || section === "snoozed" ? "slim" : "card",
+    snoozed: section === "snoozed",
+    pinned: thread.pinnedAt != null,
+    wokeAt: null,
+    isLast: false,
+  }));
 
   if (searching || input.flattenShelves) {
     // Searching lists every match by rank across shelves, as the palette and
