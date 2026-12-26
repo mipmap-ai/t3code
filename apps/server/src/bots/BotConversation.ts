@@ -300,7 +300,11 @@ export const make = Effect.gen(function* () {
           const [active] = yield* sql`
             SELECT 1 FROM ultra_keep_working k
             JOIN orchestration_v2_projection_runs r ON r.thread_id = k.thread_id
+            JOIN ultra_bot_chats c ON c.thread_id = k.thread_id
+            JOIN ultra_bots owner ON owner.id = c.bot_id
             WHERE k.thread_id = ${thread.id} AND r.ordinal = ${run.ordinal - 1}
+              AND r.status IN ('completed', 'failed')
+              AND owner.id = ${bot.id} AND owner.definition = ${chat.definition}
               AND 'keep-working:' || k.generation || ':' || r.run_id = ${message.id}
               AND EXISTS (SELECT 1 FROM ultra_bot_runs b
                 WHERE b.thread_id = k.thread_id AND b.bot_id = ${bot.id})`;

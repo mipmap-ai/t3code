@@ -280,7 +280,7 @@ describe("BotConversation background continuations", () => {
         yield* sql`UPDATE ultra_bot_runs SET private_context='private job context' WHERE thread_id=${jobThreadId}`;
         yield* sql`UPDATE ultra_bot_chats SET source='private source' WHERE thread_id=${jobThreadId}`;
         yield* sql`INSERT INTO ultra_keep_working (thread_id, generation, run_id, status, detail, attempts, last_action, repeats)
-            VALUES (${jobThreadId}, 'test', ${source}, 'queued', '', 0, '', 0)`;
+          VALUES (${jobThreadId}, 'test', ${source}, 'queued', '', 0, '', 0)`;
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const key = "keep-working:test:" + source;
         const messageId = MessageId.make(key);
@@ -328,8 +328,8 @@ describe("BotConversation background continuations", () => {
         assert.isTrue(isTaskError(yield* Effect.flip(resolve())));
         yield* sql`UPDATE ultra_keep_working SET generation='test' WHERE thread_id=${jobThreadId}`;
         yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
-            (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, payload_json)
-            VALUES('turn-1', ${jobThreadId}, ${run.providerThreadId}, 'node-earlier', 1, 'completed', '{}')`;
+          (provider_turn_id, thread_id, provider_thread_id, node_id, ordinal, status, payload_json)
+          VALUES('turn-1', ${jobThreadId}, ${run.providerThreadId}, 'node-earlier', 1, 'completed', '{}')`;
         assert.isUndefined(yield* resolve());
       }).pipe(Effect.provide(testLayer.pipe(Layer.provide(onlyFallbackAvailable))), Effect.scoped),
   );
