@@ -1654,3 +1654,36 @@ it.effect.each(["cancelled", "interrupted", "rolled_back"] as const)(
       assert.equal((yield* readThread).runs.length, 2);
     }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Check the parser.")))),
 );
+
+it.effect.each(["onReturn", "beforeCacheExpires"] as const)(
+  "keeps the saved dependency time during %s compaction",
+  (idleCompaction) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      yield* TestClock.adjust("10 seconds");
+      const initial = yield* control.get({ threadId });
+      assert.equal(initial.status, "waiting");
+      const now = yield* DateTime.now;
+      const run = makeRun(threadId, RunId.make("run:compact"), now, { ordinal: 2 });
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          runEvent("event:compact", "run.created", run, now),
+          messageUpdatedEvent(
+            "event:compact-message",
+            makeMessage(threadId, run.userMessageId, now, {
+              role: "user",
+              runId: run.id,
+              text: "/compact",
+              idleCompaction,
+            }),
+          ),
+        ],
+      });
+      yield* TestClock.adjust("15 seconds");
+      assert.equal((yield* readThread).runs.length, 2);
+      assert.equal((yield* control.get({ threadId })).nextCheckAt, initial.nextCheckAt);
+      yield* TestClock.adjust("2 minutes");
+      assert.equal((yield* readThread).runs.length, 3);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check the build.")))),
+);

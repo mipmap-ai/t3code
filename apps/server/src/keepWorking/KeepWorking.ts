@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { makeBotModelChooser } from "../bots/BotModelSelection.ts";
+import { makeCompactionSql } from "../orchestration-v2/compactionSql.ts";
 import { disarmsKeepWorking, keepWorkingReviewSequence } from "../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
@@ -660,6 +661,9 @@ const make = Effect.gen(function* () {
     );
   });
 
+  // Hidden compactions and held queued runs cannot replace the assignment or
+  // advance a dependency timer. Use the same run as the thread shell.
+  const { presentedShellRunId } = makeCompactionSql(sql);
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
       if (disarmsKeepWorking(event)) {
@@ -677,7 +681,7 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         yield* sql`UPDATE ultra_keep_working SET due_ms=${now}
           WHERE thread_id=${event.threadId} AND (due_ms IS NULL OR due_ms>${now})
-          AND (status!='waiting' OR last_action!='WAIT' OR run_id IS NOT ${event.runId ?? null})`;
+          AND (status!='waiting' OR last_action!='WAIT' OR run_id IS NOT ${presentedShellRunId(sql`${event.threadId}`)})`;
       }).pipe(Effect.ignore);
     }),
   );
@@ -692,10 +696,7 @@ const make = Effect.gen(function* () {
       // A run may have finished between persistence and event delivery when the host shut down.
       if (now >= reconcileAt) {
         yield* sql`UPDATE ultra_keep_working AS w SET due_ms=${now}
-          WHERE w.due_ms IS NULL AND (w.run_id IS NOT (
-            SELECT r.run_id FROM orchestration_v2_projection_runs r
-            WHERE r.thread_id=w.thread_id ORDER BY r.ordinal DESC LIMIT 1
-          ) OR NOT EXISTS (
+          WHERE w.due_ms IS NULL AND (w.run_id IS NOT ${presentedShellRunId(sql.literal("w.thread_id"))} OR NOT EXISTS (
             SELECT 1 FROM orchestration_v2_projection_threads t
             WHERE t.thread_id=w.thread_id AND t.archived_at IS NULL AND t.deleted_at IS NULL
           ))`;
