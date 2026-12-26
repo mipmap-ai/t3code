@@ -132,6 +132,7 @@ import {
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -569,7 +570,7 @@ export interface ProjectionRecordFilter {
   readonly attemptIds?: ReadonlyArray<RunAttemptId>;
   readonly checkpointIds?: ReadonlyArray<CheckpointId>;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
-  /** Apply the limit to direct user prompts and scheduled assignments, excluding automated wakes. */
+  /** Apply the limit to direct user prompts in the current context, excluding scheduled deliveries. */
   readonly assignmentMessagesOnly?: true;
   readonly recentMessageLimit?: number;
   readonly monitorNotificationsOnly?: boolean;
@@ -5234,21 +5235,42 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
     });
 
-    const assignmentMessages = sql`
-      AND role = 'user'
-      AND (
-        (json_extract(payload_json, '$.createdBy') = 'user'
-          AND json_extract(payload_json, '$.creationSource') IN ('web', 'mobile'))
-        OR json_extract(payload_json, '$.scheduledTaskId') IS NOT NULL
-      )
-      AND json_extract(payload_json, '$.context.guest') IS NULL
-      AND json_extract(payload_json, '$.senderThreadId') IS NULL
-      AND json_extract(payload_json, '$.linkedSender') IS NULL
-      AND json_extract(payload_json, '$.idleCompaction') IS NULL
-      AND json_extract(payload_json, '$.workflowScript') IS NOT TRUE
-      AND json_extract(payload_json, '$.notification') IS NULL
-      AND json_extract(payload_json, '$.delegatedCompletion') IS NULL
-    `;
+    const assignmentMessages = Effect.fnUntraced(function* (threadId: ThreadId) {
+      // A scheduled fresh session doesn't clear the main conversation. Its first prompt
+      // identifies it even after a steering restart changes the run's userMessageId.
+      const runs = yield* sql<PayloadRow>`
+        SELECT payload_json FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId} AND json_extract(payload_json, '$.freshContext') IS 1
+      `.pipe(Effect.flatMap(decodeRows(decodeRunPayload, threadId)));
+      const turnItems =
+        runs.length === 0
+          ? []
+          : yield* readCommandPrompts(
+              threadId,
+              runs.map((run) => run.id),
+            );
+      const boundary = contextBoundaryOrdinal({ runs, turnItems });
+      return sql`
+        AND role = 'user'
+        AND json_extract(payload_json, '$.createdBy') = 'user'
+        AND json_extract(payload_json, '$.creationSource') IN ('web', 'mobile')
+        AND json_extract(payload_json, '$.scheduledTaskId') IS NULL
+        AND json_extract(payload_json, '$.context.guest') IS NULL
+        AND json_extract(payload_json, '$.senderThreadId') IS NULL
+        AND json_extract(payload_json, '$.linkedSender') IS NULL
+        AND json_extract(payload_json, '$.idleCompaction') IS NULL
+        AND json_extract(payload_json, '$.workflowScript') IS NOT TRUE
+        AND json_extract(payload_json, '$.notification') IS NULL
+        AND json_extract(payload_json, '$.delegatedCompletion') IS NULL
+        AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs AS run
+          WHERE run.run_id = orchestration_v2_projection_messages.run_id
+            AND run.thread_id = ${threadId} AND run.ordinal >= ${boundary}
+            AND run.status NOT IN ('queued', 'rolled_back', 'cancelled')
+            AND json_extract(run.payload_json, '$.startedAt') IS NOT NULL
+        )
+      `;
+    });
 
     const readCanonicalProjection = Effect.fn("ProjectionStore.readCanonicalProjection")(
       function* (
@@ -6094,7 +6116,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${inRecentRuns("run_id")}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
-                  ${filter?.assignmentMessagesOnly === true ? assignmentMessages : sql``}
+                  ${filter?.assignmentMessagesOnly === true ? yield* assignmentMessages(threadId) : sql``}
                   ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}

@@ -8,6 +8,7 @@ import {
   type OrchestrationV2ThreadShell,
   type RunId,
   type ThreadId,
+  type UltraBot,
 } from "@t3tools/contracts";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Clock from "effect/Clock";
@@ -15,11 +16,13 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import { makeBotModelChooser } from "../bots/BotModelSelection.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
@@ -81,6 +84,7 @@ const make = Effect.gen(function* () {
   const orchestrator = yield* OrchestratorV2;
   const generator = yield* TextGeneration;
   const projects = yield* ProjectService;
+  const botModels = yield* makeBotModelChooser;
   const scheduler = yield* Scheduler;
   const lock = (yield* Semaphore.make(1)).withPermits(1);
 
@@ -128,12 +132,14 @@ const make = Effect.gen(function* () {
       WHERE thread_id=${row.thread_id} AND generation=${row.generation}`;
 
   const review = Effect.fn("KeepWorking.review")(
-    function* (shell: OrchestrationV2ThreadShell, input: ReviewInput) {
+    function* (shell: OrchestrationV2ThreadShell, input: ReviewInput, bot?: UltraBot) {
       const project = yield* projects.getById(shell.projectId);
       if (Option.isNone(project) || !generator.generateBotReply) return null;
       const { answer } = yield* generator.generateBotReply({
         cwd: project.value.workspaceRoot,
-        modelSelection: shell.modelSelection,
+        modelSelection: bot
+          ? (yield* botModels.choose(bot, project.value.workspaceRoot)).selection
+          : shell.modelSelection,
         projectId: shell.projectId,
         prompt: reviewPrompt(input),
       });
@@ -141,6 +147,8 @@ const make = Effect.gen(function* () {
     },
     Effect.timeout("100 seconds"),
     Effect.orElseSucceed(() => null),
+    // A provider implementation can throw before returning an Effect.
+    Effect.catchDefect(() => Effect.succeed(null)),
   );
 
   const processRow = Effect.fn("KeepWorking.process")(function* (row: Row) {
@@ -162,7 +170,17 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const runId = shell.latestRunId;
     const sameRun = row.run_id === runId;
+    // A fresh assignment can spend many ticks running before its first review.
+    // Reset the old deadline when we first observe it, even if it is still busy.
+    const initialMessage = !sameRun && runId ? yield* store.getRunMessage(id, runId) : undefined;
+    const isAutomatic = (message: typeof initialMessage) =>
+      message?.id.startsWith("keep-working:") === true && message.createdBy === "agent";
     if (!sameRun) {
+      if (!isAutomatic(initialMessage)) {
+        row.repeats = 0;
+        row.last_action = "";
+        row.wait_started_ms = null;
+      }
       row.attempts = 0;
       row.run_id = runId;
     }
@@ -172,6 +190,15 @@ const make = Effect.gen(function* () {
       (shell.runningSubagentCount ?? 0) > 0 ||
       shell.pullRequests?.some((link) => !!link.watch) === true;
     const bot = yield* store.getThreadBot(id);
+    const canRun = (owner: UltraBot) =>
+      owner.enabled &&
+      owner.projectId === shell.projectId &&
+      owner.runtimeMode === shell.runtimeMode &&
+      owner.interactionMode === shell.interactionMode;
+    const sameOwner = Effect.gen(function* () {
+      const owner = yield* store.getThreadBot(id);
+      return Equal.equals(owner, bot);
+    });
     const failure =
       shell.status === "failed" && runId
         ? yield* store
@@ -197,7 +224,7 @@ const make = Effect.gen(function* () {
       blocked:
         shell.goal?.status === "active" ||
         shell.interactionMode === "plan" ||
-        (!!bot && (!bot.enabled || bot.runtimeMode !== shell.runtimeMode)),
+        (!!bot && !canRun(bot)),
       busy: !!shell.activeRunId,
       snoozed: snooze > now,
       background,
@@ -207,6 +234,16 @@ const make = Effect.gen(function* () {
     });
     if (state === "off") {
       yield* remove(row);
+      return;
+    }
+    // Preserve terminal decisions through unrelated permission changes. A
+    // projected input gate has no detail and can clear without a new run.
+    const terminal =
+      row.status === "complete" ||
+      row.status === "blocked" ||
+      (row.status === "needsInput" && row.detail !== "");
+    if (sameRun && terminal) {
+      yield* save(row, row.status, row.detail);
       return;
     }
     if (state === "waiting") {
@@ -223,31 +260,48 @@ const make = Effect.gen(function* () {
       return;
     }
     if (state !== "review" && state !== "retry") {
-      yield* save(row, state, "", state === "working" ? now + minute : null);
+      const recheck = state === "working" || (state === "needsInput" && !!runId);
+      yield* save(row, state, "", recheck ? now + minute : null);
       return;
     }
-    if (!runId || (sameRun && ["complete", "blocked", "needsInput"].includes(row.status))) {
+    if (!runId) {
       yield* save(row, row.status, row.detail);
       return;
     }
-    const { messages, thread } = yield* store.getThreadRecords(id, ["messages"], {
-      assignmentMessagesOnly: true,
-      recentMessageLimit: 6,
-    });
-    if (thread.botId && thread.botId !== bot?.id) {
+    const { messages, thread, turnItems } = yield* store.getThreadRecords(
+      id,
+      ["messages", "turnItems"],
+      {
+        assignmentMessagesOnly: true,
+        recentMessageLimit: 6,
+        turnItemRunId: runId,
+        turnItemTypes: ["user_message"],
+      },
+    );
+    if (
+      (thread.botId && thread.botId !== bot?.id) ||
+      (!bot && (id.startsWith("thread:bot-chat:") || (yield* store.isBotConversation(id))))
+    ) {
       yield* remove(row);
       return;
     }
-    const current = yield* store.getRunMessage(id, runId);
-    const automatic =
-      current?.id.startsWith("keep-working:") === true && current.createdBy === "agent";
-    if (!automatic && !sameRun) {
-      row.repeats = 0;
-      row.last_action = "";
-      row.wait_started_ms = null;
+    if (bot) {
+      // Only a direct Bot job can establish the conversation the automatic turn resumes.
+      const [job] =
+        yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id=${id} AND bot_id=${bot.id} LIMIT 1`;
+      if (!job) {
+        yield* save(row, "needsInput", "Start a Bot job before continuing.");
+        return;
+      }
     }
+    const current = initialMessage ?? (yield* store.getRunMessage(id, runId));
+    const assignment = messages.at(-1);
     if (
-      !messages.length ||
+      !assignment ||
+      current?.scheduledTaskId ||
+      turnItems.some(
+        (item) => item.type === "user_message" && item.scheduledTaskId !== undefined,
+      ) ||
       !current ||
       current.context?.guest ||
       current.idleCompaction ||
@@ -258,9 +312,34 @@ const make = Effect.gen(function* () {
       yield* save(row, "needsInput", "No assignment found.");
       return;
     }
+    // Read stamped user replies only. Provider arguments and raw answer objects can
+    // contain unrelated data. A refusal also vetoes the fast retry and timer paths.
+    const responses = yield* sql<{ denied: number; answer: string | null }>`
+      SELECT COALESCE(json_extract(r.payload_json, '$.decision') IN ('decline', 'cancel'), 0) AS denied,
+        json_extract(m.payload_json, '$.text') AS answer
+      FROM orchestration_v2_projection_runtime_requests r
+      LEFT JOIN orchestration_v2_projection_messages m
+        ON m.thread_id = r.thread_id AND m.message_id =
+          (CASE WHEN r.kind = 'user_input' THEN 'async-answer:' ELSE 'approval-feedback:' END) || r.runtime_request_id
+        AND m.role = 'user' AND json_extract(m.payload_json, '$.createdBy') = 'user'
+      WHERE r.thread_id = ${id} AND r.status = 'resolved'
+        AND r.resolved_at >= ${DateTime.formatIso(assignment.createdAt)}
+        AND (r.kind = 'user_input' OR json_extract(r.payload_json, '$.feedback') IS NOT NULL
+          OR json_extract(r.payload_json, '$.decision') IN ('decline', 'cancel'))
+      ORDER BY r.resolved_at, r.runtime_request_id LIMIT 7`;
+    if (
+      responses.length > 6 ||
+      responses.some(({ denied, answer }) => denied || !answer || answer.length > 2400)
+    ) {
+      yield* save(row, "needsInput", "Check the latest decision before continuing.");
+      return;
+    }
     const instructions = messages.map(({ text }) =>
       text.length <= 2400 ? text : text.slice(0, 1200) + " … " + text.slice(-1200),
     );
+    for (const { answer } of responses) {
+      if (answer) instructions.push("User response to a previous request: " + answer);
+    }
     if (bot) instructions.unshift(bot.instructions.slice(0, 2400));
     const send = (text: string) =>
       lock(
@@ -276,15 +355,7 @@ const make = Effect.gen(function* () {
             latest.runtimeMode !== shell.runtimeMode
           )
             return;
-          const owner = yield* store.getThreadBot(id);
-          if (
-            owner?.id !== bot?.id ||
-            (owner &&
-              (!owner.enabled ||
-                owner.runtimeMode !== shell.runtimeMode ||
-                owner.instructions !== bot?.instructions))
-          )
-            return;
+          if (!(yield* sameOwner)) return;
           const key = `keep-working:${row.generation}:${runId}`;
           yield* threads.dispatch({
             type: "message.dispatch",
@@ -302,7 +373,7 @@ const make = Effect.gen(function* () {
         }),
       );
     if (state === "retry") {
-      if (automatic && row.last_action === "retry") {
+      if (isAutomatic(current) && row.last_action === "retry") {
         yield* save(row, "blocked", "Retry failed.");
         return;
       }
@@ -341,40 +412,37 @@ const make = Effect.gen(function* () {
         ),
       previousAction: row.last_action,
     };
-    const stillEnabled = read(id).pipe(
-      Effect.map((latest) => latest?.generation === row.generation),
-    );
-    let decision = yield* review(shell, input);
-    if (!(yield* stillEnabled)) return;
-    const beforeAudit = yield* store.getThreadShell(id);
-    if (
-      !beforeAudit ||
-      beforeAudit.latestRunId !== runId ||
-      beforeAudit.latestRunStopRequested ||
-      beforeAudit.pendingRuntimeRequest ||
-      beforeAudit.status !== shell.status
-    )
-      return;
+    const reviewStillCurrent = Effect.gen(function* () {
+      if ((yield* read(id))?.generation !== row.generation || !(yield* sameOwner)) return false;
+      const latest = yield* store.getThreadShell(id);
+      return (
+        latest?.latestRunId === runId &&
+        latest.status === shell.status &&
+        !latest.latestRunStopRequested &&
+        !latest.pendingRuntimeRequest &&
+        !latest.hasActionableProposedPlan &&
+        !latest.pendingGuestMessageCount &&
+        DateTime.toEpochMillis(latest.updatedAt) === DateTime.toEpochMillis(shell.updatedAt)
+      );
+    });
+    let decision = yield* review(shell, input, bot);
+    if (!(yield* reviewStillCurrent)) return;
     if (decision?.code === "DONE") {
-      decision = yield* review(shell, { ...input, verifier: true });
-    } else if (decision?.code === "PARALLEL") {
+      decision = yield* review(shell, { ...input, verifier: true }, bot);
+      if (!(yield* reviewStillCurrent)) return;
+    }
+    if (decision?.code === "PARALLEL") {
       const [plan, audit] = yield* Effect.all(
         [
-          review(shell, { ...input, specialist: "ownership" }),
-          review(shell, { ...input, specialist: "evidence" }),
+          review(shell, { ...input, specialist: "ownership" }, bot),
+          review(shell, { ...input, specialist: "evidence" }, bot),
         ],
         { concurrency: 2 },
       );
       decision = combineReviews(decision, plan, audit);
     }
     const finished = yield* Clock.currentTimeMillis;
-    const afterReview = yield* store.getThreadShell(id);
-    if (
-      afterReview?.latestRunId !== runId ||
-      afterReview.latestRunStopRequested ||
-      afterReview.status !== shell.status
-    )
-      return;
+    if (!(yield* reviewStillCurrent)) return;
     if (!decision) {
       row.attempts++;
       if (row.attempts < 3)
@@ -446,10 +514,14 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         yield* sql`UPDATE ultra_keep_working SET due_ms=${now}
           WHERE thread_id=${event.threadId} AND (due_ms IS NULL OR due_ms>${now})
-          AND (last_action!='WAIT' OR run_id IS NOT ${event.runId ?? null})`;
+          AND (status!='waiting' OR last_action!='WAIT' OR run_id IS NOT ${event.runId ?? null})`;
       }).pipe(Effect.ignore);
     }),
   );
+  // A hung model should occupy only its own slot across scheduler ticks.
+  const scope = yield* Effect.scope;
+  const running = new Set<ThreadId>();
+  const capacity = 4;
   let reconcileAt = 0;
   yield* scheduler.register(
     "keep-working",
@@ -467,16 +539,19 @@ const make = Effect.gen(function* () {
           ))`;
         reconcileAt = now + minute;
       }
-      const rows =
-        yield* sql<Row>`SELECT * FROM ultra_keep_working WHERE due_ms<=${now} ORDER BY due_ms LIMIT 16`;
-      yield* Effect.forEach(
-        rows,
-        (row) =>
-          processRow(row).pipe(
-            Effect.catch(() => save(row, "blocked", "Could not resume this thread.")),
-          ),
-        { concurrency: 4, discard: true },
-      );
+      const available = capacity - running.size;
+      if (!available) return;
+      const rows = yield* sql<Row>`SELECT * FROM ultra_keep_working WHERE due_ms<=${now}
+        ${running.size ? sql`AND thread_id NOT IN ${sql.in([...running])}` : sql``}
+        ORDER BY due_ms, thread_id LIMIT ${available}`;
+      for (const row of rows) {
+        running.add(row.thread_id);
+        yield* processRow(row).pipe(
+          Effect.catch(() => save(row, "blocked", "Could not resume this thread.")),
+          Effect.ensuring(Effect.sync(() => running.delete(row.thread_id))),
+          Effect.forkIn(scope, { startImmediately: true }),
+        );
+      }
     }),
   );
   return KeepWorking.of({ get, set });

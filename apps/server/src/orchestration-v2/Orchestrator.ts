@@ -146,6 +146,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
@@ -8599,7 +8600,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const directBot = isDirectUserInitiatedMessage(requested)
       ? yield* projectionStore.getBotMessageModel(requested).pipe(mapDispatchError(requested))
       : undefined;
-    const command =
+    let command =
       directBot === undefined
         ? requested
         : {
@@ -8642,6 +8643,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.keepWorkingAfterRunId !== undefined) {
       const shell = threadShellFromProjection(projection);
       if (
+        command.creationSource !== "server" ||
+        !isBotJobContinuation(command) ||
+        command.dispatchMode.type !== "start_immediately" ||
+        command.notification !== undefined ||
+        command.idleCompaction !== undefined ||
+        command.delegatedCompletion !== undefined ||
+        shell.interactionMode === "plan" ||
         shell.latestRunId !== command.keepWorkingAfterRunId ||
         (shell.status !== "completed" && shell.status !== "failed") ||
         shell.activeRunId !== null ||
@@ -8667,6 +8675,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: "The thread changed before Keep working could continue.",
         });
+      }
+      const owner = yield* projectionStore
+        .getBotMessageModel(command)
+        .pipe(mapDispatchError(command));
+      const bot = owner?.bot;
+      if (
+        (projection.thread.botId !== undefined && projection.thread.botId !== bot?.id) ||
+        (bot !== undefined &&
+          (!bot.enabled ||
+            bot.projectId !== shell.projectId ||
+            bot.runtimeMode !== shell.runtimeMode ||
+            bot.interactionMode !== shell.interactionMode)) ||
+        (bot === undefined &&
+          (command.threadId.startsWith("thread:bot-chat:") ||
+            (yield* projectionStore
+              .isBotConversation(command.threadId)
+              .pipe(mapDispatchError(command)))))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The Bot changed before Keep working could continue.",
+        });
+      }
+      if (owner) {
+        const { selection } = yield* botModels.choose(owner.bot, owner.workspaceRoot);
+        // Resolving the fallback can wait on a workspace scan while the Bot is edited or removed.
+        const latest = yield* projectionStore
+          .getThreadBot(command.threadId)
+          .pipe(mapDispatchError(command));
+        if (!Equal.equals(owner.bot, latest)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The Bot changed before Keep working could continue.",
+          });
+        }
+        command = { ...command, modelSelection: selection };
       }
     }
     if (command.steerFollowUpOfRunId !== undefined) {

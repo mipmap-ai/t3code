@@ -29,6 +29,7 @@ import {
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   isLiveSubagentShell,
@@ -71,12 +72,15 @@ import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
 
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import {
+  makeMessage,
   makeProviderThread,
   makeRun,
   makeThread,
+  messageUpdatedEvent,
   providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
+  turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 
 declare module "node:sqlite" {
@@ -4164,6 +4168,117 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
       for (const id of pendingCardIds) assert.notInclude(visibleIds, id);
     }
   }).pipe(Effect.provide(layerTest)),
+);
+
+const assignmentHistory = Effect.fnUntraced(function* (threadId: ThreadId, botId?: string) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const now = yield* DateTime.now;
+  yield* store.apply(threadCreatedEvent("event:thread", makeThread(threadId, now, { botId })));
+  let ordinal = 0;
+  const add = Effect.fnUntraced(function* (
+    name: string,
+    runFields: Parameters<typeof makeRun>[3] = {},
+    messageFields: Parameters<typeof makeMessage>[3] = {},
+  ) {
+    const at = DateTime.add(now, { seconds: ++ordinal });
+    const run = makeRun(threadId, RunId.make(name), at, {
+      ordinal,
+      userMessageId: MessageId.make(name),
+      ...runFields,
+    });
+    yield* store.apply(runEvent(`run:${name}`, "run.created", run));
+    const message = makeMessage(threadId, run.userMessageId, at, {
+      role: "user",
+      runId: run.id,
+      ...messageFields,
+    });
+    yield* store.apply(messageUpdatedEvent(`message:${name}`, message));
+    if (run.freshContext && message.scheduledTaskId) {
+      yield* store.apply(
+        turnItemUpdatedEvent(`prompt:${name}`, {
+          id: TurnItemId.make(name),
+          threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: null,
+          startedAt: at,
+          completedAt: at,
+          updatedAt: at,
+          type: "user_message",
+          createdBy: message.createdBy,
+          creationSource: message.creationSource,
+          messageId: message.id,
+          scheduledTaskId: message.scheduledTaskId,
+          inputIntent: "turn_start",
+          text: message.text,
+          attachments: [],
+        }),
+      );
+    }
+  });
+  const read = (recentMessageLimit: number) =>
+    store
+      .getThreadRecords(threadId, ["messages"], {
+        assignmentMessagesOnly: true,
+        recentMessageLimit,
+      })
+      .pipe(Effect.map(({ messages }) => messages.map((message) => message.id)));
+  return { add, read };
+});
+
+it.effect("assignment messages respect clear and discard abandoned prompts before limiting", () =>
+  Effect.gen(function* () {
+    const { add, read } = yield* assignmentHistory(ThreadId.make("thread:clear"));
+    yield* add("before-clear");
+    yield* add("new-assignment", { freshContext: true });
+    yield* add("mobile-correction", {}, { creationSource: "mobile" });
+    yield* add("rollback", { status: "rolled_back", freshContext: true });
+    yield* add("cancelled", { status: "cancelled" });
+    yield* add("never-started", { status: "cancelled", startedAt: null, freshContext: true });
+    yield* add("failed-before-start", { status: "failed", startedAt: null });
+    yield* add("queued", { status: "queued", freshContext: true });
+    yield* add("orphan", {}, { runId: null });
+    yield* add("missing", {}, { runId: RunId.make("missing-run") });
+    assert.deepEqual(yield* read(20), ["new-assignment", "mobile-correction"]);
+    assert.deepEqual(yield* read(1), ["mobile-correction"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "assignment messages retain direct Bot input across fresh schedules and automatic turns",
+  () =>
+    Effect.gen(function* () {
+      const { add, read } = yield* assignmentHistory(ThreadId.make("thread:bot"), "bot");
+      yield* add("direct");
+      yield* add(
+        "agent-schedule",
+        {},
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          scheduledTaskId: ScheduledTaskId.make("agent"),
+        },
+      );
+      yield* add(
+        "webhook",
+        { freshContext: true },
+        {
+          createdBy: "user",
+          creationSource: "web",
+          scheduledTaskId: ScheduledTaskId.make("webhook"),
+        },
+      );
+      for (let index = 0; index < 49; index++) {
+        yield* add(`automatic-${index}`, {}, { createdBy: "agent", creationSource: "server" });
+      }
+      assert.deepEqual(yield* read(6), ["direct"]);
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect(

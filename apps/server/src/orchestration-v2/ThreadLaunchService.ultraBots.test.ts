@@ -38,6 +38,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -822,6 +823,92 @@ const makeBotContinuationTest = (
     });
     return { jobs, layer, tools };
   });
+
+it.live.each([
+  "allowed",
+  "paused",
+  "deleted",
+  "project",
+  "runtime",
+  "interaction",
+  "provider",
+] as const)("Keep working rechecks the Bot and its saved models at dispatch (%s)", (scenario) =>
+  Effect.gen(function* () {
+    const fallback = { ...modelSelection, model: "backup" };
+    let available: string = modelSelection.model;
+    const { jobs, layer, tools } = yield* makeBotContinuationTest(undefined, () => [
+      {
+        ...provider(modelSelection),
+        models: [{ slug: available, name: "Model", isCustom: false, capabilities: null }],
+      },
+    ]);
+    yield* Effect.gen(function* () {
+      const { tasks, threads, settled } = yield* tools;
+      const bot = { ...continuationBot, autoSettle: false, fallbackModelSelection: fallback };
+      yield* tasks.botCommand({ type: "save", create: true, bot });
+      const { threadId } = yield* tasks.botCommand({
+        type: "run",
+        id: bot.id,
+        assignment: "Check the build",
+      });
+      assert.isDefined(threadId);
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const finish = (ordinal: number) =>
+        Effect.gen(function* () {
+          const { run } = yield* settled(threadId, ordinal);
+          assert.isDefined(run);
+          assert.equal(run.status, "completed");
+          yield* outbox.awaitSettled(`effect:checkpoint.capture:${run.id}`);
+          return run;
+        });
+      const first = yield* finish(1);
+      assert.deepEqual(first.modelSelection, modelSelection);
+
+      if (scenario === "deleted") {
+        yield* tasks.botCommand({ type: "delete", id: bot.id });
+      } else if (scenario !== "allowed" && scenario !== "provider") {
+        const sql = yield* SqlClient.SqlClient;
+        const change = {
+          paused: { enabled: false },
+          project: { projectId: "project:other" },
+          runtime: { runtimeMode: "approval-required" },
+          interaction: { interactionMode: "plan" },
+        }[scenario];
+        yield* sql`UPDATE ultra_bots SET definition=json_patch(definition,${JSON.stringify(change)})
+            WHERE id=${bot.id}`;
+      }
+      const resume = (runId: RunId) =>
+        threads.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("keep-working:test:" + runId),
+          messageId: MessageId.make("keep-working:test:" + runId),
+          keepWorkingAfterRunId: runId,
+          createdBy: "agent",
+          creationSource: scenario === "provider" ? "provider" : "server",
+          text: "Continue checking the build.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+      available = fallback.model;
+      if (scenario !== "allowed") {
+        const rejection = yield* Effect.flip(resume(first.id));
+        assert.equal(rejection._tag, "OrchestratorDispatchError");
+        assert.lengthOf((yield* threads.getThreadProjection(threadId)).runs, 1);
+        assert.lengthOf(yield* Ref.get(jobs), 1);
+        return;
+      }
+      yield* resume(first.id);
+      const second = yield* finish(2);
+      assert.deepEqual(second.modelSelection, fallback);
+      available = modelSelection.model;
+      yield* resume(second.id);
+      const third = yield* finish(3);
+      assert.deepEqual(third.modelSelection, modelSelection);
+      assert.lengthOf(yield* Ref.get(jobs), 3);
+    }).pipe(Effect.provide(layer));
+  }),
+);
 
 it.live("lets a Bot job's own continuations resume it and rejects every other sender", () =>
   Effect.gen(function* () {
