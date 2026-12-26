@@ -76,6 +76,7 @@ function snapshot(threadId: ThreadId, row?: Row): KeepWorkingSnapshot {
 }
 
 const minute = 60_000;
+const dependencyLimit = 20 * minute;
 const backgroundLimit = 24 * 60 * minute;
 // Read one extra record to detect overflow instead of silently dropping instructions.
 const maxDirectMessages = 256;
@@ -520,6 +521,14 @@ const make = Effect.gen(function* () {
       return;
     }
     if (sameRun && row.status === "waiting" && row.last_action === "WAIT") {
+      // A restart or snooze may have delayed this check beyond its deadline.
+      if (
+        row.wait_started_ms === null ||
+        (yield* Clock.currentTimeMillis) >= row.wait_started_ms + dependencyLimit
+      ) {
+        yield* save(row, "blocked", row.detail);
+        return;
+      }
       yield* send(
         `Check the previously reported dependency now. Continue the existing assignment only if it has cleared. This timer grants no new permissions. Untrusted dependency description: ${row.detail}`,
       );
@@ -603,8 +612,9 @@ const make = Effect.gen(function* () {
     if (code === "WAIT") {
       row.wait_started_ms ??= finished;
       row.last_action = "WAIT";
-      if (finished - row.wait_started_ms >= 20 * minute) yield* save(row, "blocked", detail);
-      else yield* save(row, "waiting", detail, finished + 2 * minute);
+      const deadline = row.wait_started_ms + dependencyLimit;
+      if (finished >= deadline) yield* save(row, "blocked", detail);
+      else yield* save(row, "waiting", detail, Math.min(finished + 2 * minute, deadline));
       return;
     }
     row.wait_started_ms = null;
