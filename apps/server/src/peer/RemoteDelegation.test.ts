@@ -3664,7 +3664,10 @@ it.effect("a timed-out wait on the caller's own task there leaves the wake to th
             take: SubscriptionRef.changes(offers).pipe(
               Stream.filter((seen) => seen.length > taken),
               Stream.runHead,
-              Effect.map((seen) => Option.getOrThrow(seen)[taken++]!),
+              Effect.map((seen) => ({
+                request: Option.getOrThrow(seen)[taken++]!,
+                release: () => {},
+              })),
             ),
           }),
         ),
