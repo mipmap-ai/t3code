@@ -456,7 +456,7 @@ const make = Effect.gen(function* () {
       // must not prevent another thread from starting or being disabled.
       running.set(id, null);
       const key = `keep-working:${row.generation}:${runId}`;
-      yield* threads.dispatch({
+      const dispatch = threads.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(key),
         messageId: MessageId.make(key),
@@ -470,6 +470,24 @@ const make = Effect.gen(function* () {
         attachments: [],
         dispatchMode: { type: "start_immediately" },
       });
+      // A new pending request can reject planning before the commit guard.
+      // Only retire a durably rejected key when that request arrived during
+      // this review. The next tick checks pending input and refusals first.
+      const recheckPending = () => sql`
+        UPDATE ultra_keep_working
+        SET generation=lower(hex(randomblob(16))), status='queued', detail='', due_ms=${now}
+        WHERE thread_id=${id} AND generation=${row.generation} AND EXISTS (
+          SELECT 1 FROM orchestration_command_receipts c
+          WHERE c.command_id=${key} AND c.aggregate_id=${id} AND c.status='rejected'
+            AND EXISTS (
+              SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+              WHERE application_event_version=2 AND aggregate_kind='thread' AND stream_id=${id}
+                AND sequence>${reviewSequence} AND sequence<=c.result_sequence
+                AND event_type='runtime-request.updated' AND json_extract(payload_json,'$.status')='pending'
+            )
+        )
+      `;
+      yield* dispatch.pipe(Effect.tapError(recheckPending));
       yield* save(row, "working", "", (yield* Clock.currentTimeMillis) + 5000);
     });
     if (state === "retry") {

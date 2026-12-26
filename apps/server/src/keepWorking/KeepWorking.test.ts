@@ -183,38 +183,110 @@ it.effect("services another thread while a slow review holds one of four slots",
   );
 });
 
-it.effect("disable takes effect while the automatic message is waiting to commit", () =>
-  Effect.gen(function* () {
-    yield* seed;
-    const manager = yield* ThreadManagement.ThreadManagementService;
-    const ready = yield* Deferred.make<void>();
-    let attempts = 0;
-    const control = Context.get(
-      yield* Layer.build(worker).pipe(
-        Effect.provideService(ThreadManagement.ThreadManagementService, {
-          ...manager,
-          dispatch: (command) =>
-            Effect.gen(function* () {
-              attempts++;
-              yield* Deferred.await(ready);
-              return yield* manager.dispatch(command);
-            }),
-        }),
-      ),
-      KeepWorking.KeepWorking,
-    );
-    yield* control.set({ threadId, enabled: true });
-    yield* TestClock.adjust("5 seconds");
-    assert.equal(attempts, 1);
-    yield* control
-      .set({ threadId, enabled: false })
-      .pipe(Effect.forkScoped({ startImmediately: true }));
-    yield* TestClock.adjust("5 seconds");
-    assert.equal((yield* control.get({ threadId })).status, "off");
-    yield* Deferred.succeed(ready, undefined);
-    yield* TestClock.adjust("5 seconds");
-    assert.equal((yield* readThread).runs.length, 1);
-  }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Run tests")))),
+const permissionUpdates = Effect.gen(function* () {
+  const sink = yield* EventSink.EventSinkV2;
+  const createdAt = yield* DateTime.now;
+  let sequence = 0;
+  return Effect.fnUntraced(function* (
+    status: "pending" | "resolved",
+    decision?: "accept" | "decline",
+  ) {
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:" + status + ++sequence),
+          type: "runtime-request.updated",
+          threadId,
+          runId: RunId.make("run:initial"),
+          occurredAt: now,
+          payload: {
+            id: RuntimeRequestId.make("request:approval"),
+            nodeId: NodeId.make("node:approval"),
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "command",
+            status,
+            ...(decision === undefined ? {} : { decision }),
+            responseCapability: {
+              type: "live",
+              providerSessionId: ProviderSessionId.make("session:approval"),
+            },
+            createdAt,
+            resolvedAt: status === "pending" ? null : now,
+          },
+        },
+      ],
+    });
+  });
+});
+
+it.effect.each(["disable", "accept", "decline", "stale run"] as const)(
+  "handles a late %s while the automatic message is waiting for dispatch planning",
+  (action) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const manager = yield* ThreadManagement.ThreadManagementService;
+      const ready = yield* Deferred.make<void>();
+      let attempts = 0;
+      const control = Context.get(
+        yield* Layer.build(worker).pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ...manager,
+            dispatch: (command) =>
+              Effect.gen(function* () {
+                attempts++;
+                yield* Deferred.await(ready);
+                if (action === "stale run" && command.type === "message.dispatch") {
+                  return yield* manager.dispatch({
+                    ...command,
+                    keepWorkingAfterRunId: RunId.make("run:stale"),
+                  });
+                }
+                return yield* manager.dispatch(command);
+              }),
+          }),
+        ),
+        KeepWorking.KeepWorking,
+      );
+      yield* control.set({ threadId, enabled: true });
+      yield* TestClock.adjust("5 seconds");
+      assert.equal(attempts, 1);
+      if (action === "stale run") {
+        yield* Deferred.succeed(ready, undefined);
+        yield* TestClock.adjust("2 minutes");
+        assert.equal(attempts, 1);
+        assert.equal((yield* control.get({ threadId })).status, "blocked");
+        assert.equal((yield* readThread).runs.length, 1);
+        return;
+      }
+      if (action !== "disable") {
+        const update = yield* permissionUpdates;
+        yield* update("pending");
+        yield* Deferred.succeed(ready, undefined);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal((yield* control.get({ threadId })).status, "needsInput");
+        assert.equal(attempts, 1);
+        yield* update("resolved", action);
+        yield* TestClock.adjust("2 minutes");
+        const approved = action === "accept";
+        assert.equal(attempts, approved ? 2 : 1);
+        assert.equal((yield* readThread).runs.length, approved ? 2 : 1);
+        assert.equal(
+          (yield* control.get({ threadId })).status,
+          approved ? "working" : "needsInput",
+        );
+        return;
+      }
+      yield* control
+        .set({ threadId, enabled: false })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* control.get({ threadId })).status, "off");
+      yield* Deferred.succeed(ready, undefined);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Run tests")))),
 );
 
 it.effect.each(["during", "after"] as const)(
@@ -228,37 +300,7 @@ it.effect.each(["during", "after"] as const)(
         const control = yield* enable;
         yield* TestClock.adjust("5 seconds");
         assert.equal(calls, 2);
-        const sink = yield* EventSink.EventSinkV2;
-        const createdAt = yield* DateTime.now;
-        let sequence = 0;
-        const update = Effect.fnUntraced(function* (status: "pending" | "resolved") {
-          const now = yield* DateTime.now;
-          yield* sink.write({
-            events: [
-              {
-                id: EventId.make("event:" + status + ++sequence),
-                type: "runtime-request.updated",
-                threadId,
-                runId: RunId.make("run:initial"),
-                occurredAt: now,
-                payload: {
-                  id: RuntimeRequestId.make("request:approval"),
-                  nodeId: NodeId.make("node:approval"),
-                  providerTurnId: null,
-                  nativeRequestRef: null,
-                  kind: "command",
-                  status,
-                  responseCapability: {
-                    type: "live",
-                    providerSessionId: ProviderSessionId.make("session:approval"),
-                  },
-                  createdAt,
-                  resolvedAt: status === "pending" ? null : now,
-                },
-              },
-            ],
-          });
-        });
+        const update = yield* permissionUpdates;
         yield* update("pending");
         if (when === "during") yield* update("resolved");
         yield* Deferred.succeed(answer, "DONE All checks passed.");

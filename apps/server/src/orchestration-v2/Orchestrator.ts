@@ -19408,6 +19408,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadProjectMove(command, events, effects);
         break;
       case "message.dispatch": {
+        if (
+          command.keepWorkingAfterRunId !== undefined &&
+          (command.keepWorkingGeneration === undefined ||
+            command.keepWorkingReviewSequence === undefined)
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Keep working requires an enabled thread and a review position.",
+          });
+        }
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
         const guestSend =
@@ -20012,13 +20023,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: commandThreadId(command),
         commandType: command.type,
         acceptedAt,
-        // Without a review point, no runtime decision can be assumed reviewed.
         ...(command.type === "message.dispatch" && command.keepWorkingAfterRunId !== undefined
           ? {
-              keepWorkingReviewSequence: command.keepWorkingReviewSequence ?? 0,
-              ...(command.keepWorkingGeneration === undefined
-                ? {}
-                : { keepWorkingGeneration: command.keepWorkingGeneration }),
+              keepWorkingReviewSequence: command.keepWorkingReviewSequence!,
+              keepWorkingGeneration: command.keepWorkingGeneration!,
             }
           : {}),
         events:

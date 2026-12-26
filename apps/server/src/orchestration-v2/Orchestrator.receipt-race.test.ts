@@ -192,6 +192,8 @@ it.effect.each([
   "thread.metadata-updated",
   "thread.runtime-mode-updated",
   "thread.model-selection-updated",
+  "missing generation",
+  "missing review",
   "unchanged",
 ] as const)("checks Keep working authorization at commit with %s", (decision) =>
   Effect.gen(function* () {
@@ -218,18 +220,25 @@ it.effect.each([
     yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, 'old', ${run.id}, 'working', '', NULL, 0, '', 0, NULL)`;
     const dispatch = orchestrator.dispatch({
       type: "message.dispatch",
-      keepWorkingGeneration: "old",
+      ...(decision === "missing generation" ? {} : { keepWorkingGeneration: "old" }),
       commandId: CommandId.make("keep-working:test:finished"),
       messageId: MessageId.make("keep-working:test:finished"),
       threadId,
       keepWorkingAfterRunId: run.id,
-      keepWorkingReviewSequence: yield* sink.latestSequence({ threadId }),
+      ...(decision === "missing review"
+        ? {}
+        : { keepWorkingReviewSequence: yield* sink.latestSequence({ threadId }) }),
       createdBy: "agent",
       creationSource: "server",
       dispatchMode: { type: "start_immediately" },
       text: "Verify the export.",
       attachments: [],
     });
+    if (decision === "missing generation" || decision === "missing review") {
+      assert.equal((yield* Effect.flip(dispatch))._tag, "OrchestratorDispatchError");
+      assert.equal((yield* orchestrator.getThreadProjection(threadId)).runs.length, 1);
+      return;
+    }
     if (decision === "unchanged") {
       assert.isUndefined((yield* dispatch).replayed);
       assert.isTrue((yield* dispatch).replayed);

@@ -39,6 +39,7 @@ import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import { keepWorkingReviewSequence } from "./EventSink.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
@@ -864,10 +865,11 @@ it.live.each([
       const first = yield* finish(1);
       assert.deepEqual(first.modelSelection, modelSelection);
 
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, 'test', ${first.id}, 'queued', '', NULL, 0, '', 0, NULL)`;
       if (scenario === "deleted") {
         yield* tasks.botCommand({ type: "delete", id: bot.id });
       } else if (scenario !== "allowed" && scenario !== "provider") {
-        const sql = yield* SqlClient.SqlClient;
         const change = {
           paused: { enabled: false },
           project: { projectId: "project:other" },
@@ -878,17 +880,21 @@ it.live.each([
             WHERE id=${bot.id}`;
       }
       const resume = (runId: RunId) =>
-        threads.dispatch({
-          type: "message.dispatch",
-          threadId,
-          commandId: CommandId.make("keep-working:test:" + runId),
-          messageId: MessageId.make("keep-working:test:" + runId),
-          keepWorkingAfterRunId: runId,
-          createdBy: "agent",
-          creationSource: scenario === "provider" ? "provider" : "server",
-          text: "Continue checking the build.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
+        Effect.gen(function* () {
+          return yield* threads.dispatch({
+            type: "message.dispatch",
+            threadId,
+            commandId: CommandId.make("keep-working:test:" + runId),
+            messageId: MessageId.make("keep-working:test:" + runId),
+            keepWorkingAfterRunId: runId,
+            keepWorkingGeneration: "test",
+            keepWorkingReviewSequence: yield* keepWorkingReviewSequence(sql, threadId),
+            createdBy: "agent",
+            creationSource: scenario === "provider" ? "provider" : "server",
+            text: "Continue checking the build.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
         });
       available = fallback.model;
       if (scenario !== "allowed") {

@@ -4295,7 +4295,7 @@ it.effect.each(["scheduled fresh", "scheduled in place", "direct fresh"] as cons
           "event:provider",
           makeProviderThread(threadId, providerThreadId, now, {
             firstRunOrdinal: 1,
-            lastRunOrdinal: 2,
+            lastRunOrdinal: 3,
           }),
         ),
       );
@@ -4315,6 +4315,10 @@ it.effect.each(["scheduled fresh", "scheduled in place", "direct fresh"] as cons
         ),
       );
       assert.deepEqual(yield* read(1), opener === "scheduled fresh" ? [] : ["steer"]);
+      // A provider switch or a schedule-only thread can reuse this same session
+      // for an ordinary new user turn. Its own first prompt establishes ownership.
+      yield* add("standalone", { providerThreadId }, { creationSource: "mobile" });
+      assert.deepEqual(yield* read(1), ["standalone"]);
     }).pipe(Effect.provide(layerTest)),
 );
 

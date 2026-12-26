@@ -304,6 +304,8 @@ describe("BotConversation background continuations", () => {
           messageId,
           threadId: jobThreadId,
           keepWorkingAfterRunId: source,
+          keepWorkingGeneration: "test",
+          keepWorkingReviewSequence: yield* EventSink.keepWorkingReviewSequence(sql, jobThreadId),
           createdBy: "agent",
           creationSource: "server",
           text: "Continue checking the build.",

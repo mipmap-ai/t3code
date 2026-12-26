@@ -132,7 +132,7 @@ import {
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
-import { outsideAssignment } from "../keepWorking/assignment.ts";
+import { directAssignmentMessage, outsideAssignment } from "../keepWorking/assignment.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
@@ -5253,19 +5253,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             );
       const boundary = contextBoundaryOrdinal({ runs, turnItems });
       return sql`
-        AND role = 'user'
-        AND json_extract(payload_json, '$.createdBy') = 'user'
-        AND json_extract(payload_json, '$.creationSource') IN ('web', 'mobile')
-        AND message_id NOT GLOB 'async-answer:*'
-        AND message_id NOT GLOB 'approval-feedback:*'
-        AND json_extract(payload_json, '$.scheduledTaskId') IS NULL
-        AND json_extract(payload_json, '$.context.guest') IS NULL
-        AND json_extract(payload_json, '$.senderThreadId') IS NULL
-        AND json_extract(payload_json, '$.linkedSender') IS NULL
-        AND json_extract(payload_json, '$.idleCompaction') IS NULL
-        AND json_extract(payload_json, '$.workflowScript') IS NOT TRUE
-        AND json_extract(payload_json, '$.notification') IS NULL
-        AND json_extract(payload_json, '$.delegatedCompletion') IS NULL
+        AND ${directAssignmentMessage(sql)}
         AND EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs AS run
           WHERE run.run_id = orchestration_v2_projection_messages.run_id
