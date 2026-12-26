@@ -1990,3 +1990,32 @@ it.effect("keeps an unsent dependency while a maintenance checkpoint settles", (
     ),
   );
 });
+
+it.effect("never resumes work from a provider sign-out command", () => {
+  let reviews = 0;
+  return Effect.gen(function* () {
+    yield* seed;
+    const now = yield* DateTime.now;
+    const logout = makeRun(threadId, RunId.make("run:logout"), now, { ordinal: 2 });
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        runEvent("event:logout", "run.created", logout, now),
+        ...inputEvents(logout, now, " /LOGOUT ", false),
+      ],
+    });
+    const control = yield* enable;
+    yield* TestClock.adjust("10 seconds");
+    assert.equal(reviews, 0);
+    assert.equal((yield* readThread).runs.length, 2);
+    assert.equal((yield* control.get({ threadId })).status, "needsInput");
+  }).pipe(
+    Effect.provide(
+      runtime(() =>
+        Effect.sync(() => {
+          reviews++;
+          return "CONTINUE Run tests.";
+        }),
+      ),
+    ),
+  );
+});

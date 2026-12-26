@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { makeBotModelChooser } from "../bots/BotModelSelection.ts";
+import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
 import { makeCompactionSql } from "../orchestration-v2/compactionSql.ts";
 import { disarmsKeepWorking, keepWorkingReviewSequence } from "../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
@@ -68,8 +69,13 @@ interface Row {
 
 // Pi also compacts with focus instructions or attachments. These commands
 // must neither reopen declined work nor become instructions for later reviews.
-function isManualCompaction(message: { readonly role: string; readonly text: string }): boolean {
-  return message.role === "user" && /^\/compact(?:\s|$)/i.test(message.text.trimStart());
+function isManualMaintenance(
+  message: { readonly role: string } & Parameters<typeof isProviderSignOutPrompt>[0],
+): boolean {
+  return (
+    message.role === "user" &&
+    (isProviderSignOutPrompt(message) || /^\/compact(?:\s|$)/i.test(message.text.trimStart()))
+  );
 }
 
 function snapshot(threadId: ThreadId, row?: Row): KeepWorkingSnapshot {
@@ -383,14 +389,14 @@ const make = Effect.gen(function* () {
         return;
       }
     }
-    const messages = candidates.filter((message) => !isManualCompaction(message));
+    const messages = candidates.filter((message) => !isManualMaintenance(message));
     const current = initialMessage ?? (yield* store.getRunMessage(id, runId));
     if (
       messages.length === 0 ||
       !current ||
       current.context?.guest ||
       current.idleCompaction ||
-      isManualCompaction(current) ||
+      isManualMaintenance(current) ||
       current.workflowScript ||
       current.linkedSender ||
       current.senderThreadId
