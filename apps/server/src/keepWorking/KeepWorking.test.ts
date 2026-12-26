@@ -228,7 +228,7 @@ const permissionUpdates = Effect.gen(function* () {
 const startIdleCompaction = Effect.gen(function* () {
   const now = yield* DateTime.now;
   const run = makeRun(threadId, RunId.make("run:maintenance"), now, {
-    ordinal: 2,
+    ordinal: (yield* readThread).runs.length + 1,
     status: "running",
     completedAt: null,
   });
@@ -1794,55 +1794,154 @@ it.effect.each(["review", "timer", "disable", "expired"] as const)(
   },
 );
 
-it.effect("resumes a due dependency after shutdown at a compaction rejection", () => {
-  let reviews = 0;
-  return Effect.gen(function* () {
-    yield* seed;
-    const manager = yield* ThreadManagement.ThreadManagementService;
-    const ready = yield* Deferred.make<void>();
-    const rejected = yield* Deferred.make<void>();
-    const finish = yield* Effect.gen(function* () {
-      const control = Context.get(
-        yield* Layer.build(worker).pipe(
-          Effect.provideService(ThreadManagement.ThreadManagementService, {
-            ...manager,
-            dispatch: (command) =>
-              Deferred.await(ready).pipe(
-                Effect.andThen(() => manager.dispatch(command)),
-                Effect.tapError(() =>
-                  Deferred.succeed(rejected, undefined).pipe(Effect.andThen(Effect.never)),
+it.effect.each([true, false])(
+  "recovers after shutdown at a compaction rejection (concurrent approval: %s)",
+  (approval) => {
+    let reviews = 0;
+    return Effect.gen(function* () {
+      yield* seed;
+      const manager = yield* ThreadManagement.ThreadManagementService;
+      const ready = yield* Deferred.make<void>();
+      const update = yield* permissionUpdates;
+      const rejected = yield* Deferred.make<void>();
+      const finish = yield* Effect.gen(function* () {
+        const control = Context.get(
+          yield* Layer.build(worker).pipe(
+            Effect.provideService(ThreadManagement.ThreadManagementService, {
+              ...manager,
+              dispatch: (command) =>
+                Deferred.await(ready).pipe(
+                  Effect.andThen(() => manager.dispatch(command)),
+                  Effect.tapError(() =>
+                    Deferred.succeed(rejected, undefined).pipe(Effect.andThen(Effect.never)),
+                  ),
                 ),
-              ),
+            }),
+          ),
+          KeepWorking.KeepWorking,
+        );
+        yield* control.set({ threadId, enabled: true });
+        yield* TestClock.adjust("125 seconds");
+        const complete = yield* startIdleCompaction;
+        if (approval) yield* update("pending");
+        yield* Deferred.succeed(ready, undefined);
+        yield* TestClock.adjust("5 seconds");
+        assert.isTrue(yield* Deferred.isDone(rejected));
+        return complete;
+      }).pipe(Effect.scoped);
+      yield* finish;
+      if (approval) yield* update("resolved", "accept");
+      yield* Layer.build(worker);
+      yield* TestClock.adjust("30 seconds");
+      const { runs, messages } = yield* readThread;
+      if (approval) {
+        assert.equal(reviews, 2);
+        assert.equal(runs.length, 2);
+        return;
+      }
+      assert.equal(runs.length, 3);
+      assert.include(
+        messages.find((message) => message.id === runs[2]!.userMessageId)!.text,
+        "Check build 42.",
+      );
+      assert.equal(reviews, 1);
+    }).pipe(
+      Effect.provide(
+        runtime(() =>
+          Effect.sync(() => {
+            reviews++;
+            return reviews === 1 ? "WAIT Check build 42." : "INPUT Which parser?";
           }),
         ),
-        KeepWorking.KeepWorking,
-      );
-      yield* control.set({ threadId, enabled: true });
-      yield* TestClock.adjust("125 seconds");
-      const complete = yield* startIdleCompaction;
-      yield* Deferred.succeed(ready, undefined);
-      yield* TestClock.adjust("5 seconds");
-      assert.isTrue(yield* Deferred.isDone(rejected));
-      return complete;
-    }).pipe(Effect.scoped);
-    yield* finish;
-    yield* Layer.build(worker);
-    yield* TestClock.adjust("30 seconds");
-    const { runs, messages } = yield* readThread;
-    assert.equal(runs.length, 3);
-    assert.include(
-      messages.find((message) => message.id === runs[2]!.userMessageId)!.text,
-      "Check build 42.",
-    );
-    assert.equal(reviews, 1);
-  }).pipe(
-    Effect.provide(
-      runtime(() =>
-        Effect.sync(() => {
-          reviews++;
-          return "WAIT Check build 42.";
-        }),
       ),
-    ),
-  );
-});
+    );
+  },
+);
+
+it.effect.each(["previous answer", "expired check", "force stop"] as const)(
+  "handles hidden compaction with %s",
+  (kind) => {
+    let reviews = 0;
+    return Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      const sink = yield* EventSink.EventSinkV2;
+      yield* TestClock.adjust(kind === "expired check" ? "125 seconds" : "10 seconds");
+      const now = yield* DateTime.now;
+      if (kind === "previous answer") {
+        const run = makeRun(threadId, RunId.make("run:replacement"), now, { ordinal: 2 });
+        yield* sink.write({
+          events: [
+            runEvent("event:replacement", "run.created", run, now),
+            ...inputEvents(run, now, "Test the second parser.", false),
+          ],
+        });
+      } else if (kind === "expired check") {
+        const run = (yield* readThread).runs[1]!;
+        yield* sink.write({
+          events: [
+            runEvent(
+              "event:checked",
+              "run.updated",
+              { ...run, status: "completed", completedAt: now },
+              now,
+            ),
+          ],
+        });
+      }
+      const finish = yield* startIdleCompaction;
+      if (kind === "force stop") {
+        const run = (yield* readThread).runs[1]!;
+        yield* sink.write({
+          events: [
+            turnItemUpdatedEvent("event:stop", {
+              id: TurnItemId.make("item:force"),
+              threadId,
+              runId: run.id,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 298,
+              status: "interrupted",
+              title: "Interrupted",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "run_interrupt_result",
+              message: "Force stopped by user",
+            }),
+            runEvent(
+              "event:interrupted",
+              "run.updated",
+              { ...run, status: "interrupted", completedAt: now },
+              now,
+            ),
+          ],
+        });
+        yield* TestClock.adjust("3 minutes");
+        assert.equal((yield* control.get({ threadId })).status, "off");
+        assert.equal((yield* readThread).runs.length, 2);
+        return;
+      }
+      yield* TestClock.adjust(kind === "expired check" ? "19 minutes" : "10 seconds");
+      assert.equal(reviews, 1);
+      yield* finish;
+      yield* TestClock.adjust("15 seconds");
+      assert.equal(reviews, 2);
+      assert.equal((yield* readThread).runs.length, 3);
+    }).pipe(
+      Effect.provide(
+        runtime(() =>
+          Effect.sync(() => {
+            reviews++;
+            return kind !== "previous answer" && reviews === 1
+              ? "WAIT Check the build."
+              : "INPUT Which parser?";
+          }),
+        ),
+      ),
+    );
+  },
+);

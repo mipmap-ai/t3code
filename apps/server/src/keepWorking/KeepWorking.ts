@@ -345,17 +345,18 @@ const make = Effect.gen(function* () {
       yield* save(row, row.status, row.detail);
       return;
     }
-    // The shell hides idle compactions from activeRunId, but dispatch still
-    // needs the turn slot. Retain the original WAIT text and deadline.
+    // A completed check still needs review even if its dependency timer expired.
+    // Only carry a saved decision across maintenance for the same visible run.
+    const pendingCheck = sameRun && row.status === "waiting" && row.last_action === "WAIT";
     if (shell.handoffBlocked && (yield* sql`SELECT 1 WHERE ${compacting(id)}`).length) {
       if (
-        row.last_action === "WAIT" &&
+        pendingCheck &&
         row.wait_started_ms !== null &&
         now >= row.wait_started_ms + dependencyLimit
       ) {
         yield* save(row, "blocked", row.detail);
       } else {
-        yield* save(row, row.status, row.detail, now + 5000);
+        yield* save(row, sameRun ? row.status : "queued", sameRun ? row.detail : "", now + 5000);
       }
       return;
     }
@@ -551,7 +552,7 @@ const make = Effect.gen(function* () {
       );
       return;
     }
-    if (sameRun && row.status === "waiting" && row.last_action === "WAIT") {
+    if (pendingCheck) {
       // A restart or snooze may have delayed this check beyond its deadline.
       if (
         row.wait_started_ms === null ||

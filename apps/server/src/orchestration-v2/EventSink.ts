@@ -97,8 +97,9 @@ export const disarmsKeepWorking = (event: OrchestrationV2DomainEvent) =>
   (event.type === "thread.metadata-updated" &&
     (event.payload.handoff?.state === "pending" || event.payload.handoff?.state === "departing")) ||
   (event.type === "turn-item.updated" &&
-    event.payload.type === "run_interrupt_request" &&
-    event.payload.status !== "cancelled");
+    // Force Stop can settle a hidden run directly, without a preceding request.
+    ((event.payload.type === "run_interrupt_request" && event.payload.status !== "cancelled") ||
+      (event.payload.type === "run_interrupt_result" && event.payload.status === "interrupted")));
 
 interface ProviderBatchPublication {
   readonly publish: Array<Effect.Effect<void>>;
@@ -1356,24 +1357,24 @@ const layerBase: Layer.Layer<
               yield* sql`
                 UPDATE ultra_keep_working
                 SET generation=lower(hex(randomblob(16))),
-                  status=CASE WHEN maintenance THEN status ELSE 'queued' END,
-                  detail=CASE WHEN maintenance THEN detail ELSE '' END,
+                  status=CASE WHEN pending THEN 'queued' ELSE status END,
+                  detail=CASE WHEN pending THEN '' ELSE detail END,
                   due_ms=${DateTime.toEpochMillis(input.rejectedAt)}
                 FROM (
                   SELECT EXISTS (
-                    SELECT 1 FROM orchestration_events e INDEXED BY idx_orchestration_events_agent_stream_sequence
-                    JOIN orchestration_v2_projection_runs r
-                      ON r.thread_id=e.stream_id AND r.run_id=json_extract(e.payload_json,'$.id')
-                    WHERE e.application_event_version=2 AND e.aggregate_kind='thread' AND e.stream_id=${threadId}
-                      AND e.sequence>${since} AND e.sequence<=${sequence}
-                      AND e.event_type='run.created' AND ${isSilentShellRun("r")}
-                  ) AS maintenance
+                    SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+                    WHERE application_event_version=2 AND aggregate_kind='thread' AND stream_id=${threadId}
+                      AND sequence>${since} AND sequence<=${sequence}
+                      AND event_type='runtime-request.updated' AND json_extract(payload_json,'$.status')='pending'
+                  ) AS pending
                 )
-                WHERE thread_id=${threadId} AND generation=${generation} AND (maintenance OR EXISTS (
-                  SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
-                  WHERE application_event_version=2 AND aggregate_kind='thread' AND stream_id=${threadId}
-                    AND sequence>${since} AND sequence<=${sequence}
-                    AND event_type='runtime-request.updated' AND json_extract(payload_json,'$.status')='pending'
+                WHERE thread_id=${threadId} AND generation=${generation} AND (pending OR EXISTS (
+                  SELECT 1 FROM orchestration_events e INDEXED BY idx_orchestration_events_agent_stream_sequence
+                  JOIN orchestration_v2_projection_runs r
+                    ON r.thread_id=e.stream_id AND r.run_id=json_extract(e.payload_json,'$.id')
+                  WHERE e.application_event_version=2 AND e.aggregate_kind='thread' AND e.stream_id=${threadId}
+                    AND e.sequence>${since} AND e.sequence<=${sequence}
+                    AND e.event_type='run.created' AND ${isSilentShellRun("r")}
                 ))
               `;
             }
