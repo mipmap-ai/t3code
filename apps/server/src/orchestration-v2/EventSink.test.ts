@@ -668,7 +668,7 @@ it.effect("persists Keep working lifecycle decisions without a live subscriber",
       const thread = makeThread(ThreadId.make(name), now);
       yield* sink.write({ events: [threadCreatedEvent("create:" + name, thread)] });
       yield* sql`INSERT INTO ultra_keep_working VALUES
-        (${thread.id}, 'original', NULL, 'waiting', '', ${DateTime.toEpochMillis(until)}, 0, '', 0, NULL)`;
+        (${thread.id}, 'original', NULL, 'waiting', '', ${DateTime.toEpochMillis(now)}, 0, '', 0, NULL)`;
       return thread;
     });
     yield* arm("unrelated");
@@ -733,7 +733,7 @@ it.effect("persists Keep working lifecycle decisions without a live subscriber",
     );
     assert.equal(rows[1]?.generation, "original");
     assert.notEqual(rows[0]?.generation, "original");
-    assert.equal(rows[0]?.due_ms, DateTime.toEpochMillis(until));
+    assert.equal(rows[0]?.due_ms, DateTime.toEpochMillis(now));
     yield* sink.write({
       events: [
         {
@@ -761,7 +761,7 @@ it.effect("persists Keep working lifecycle decisions without a live subscriber",
         },
       ],
     });
-    assert.equal((yield* snapshot)[0]?.due_ms, DateTime.toEpochMillis(until));
+    assert.notEqual((yield* snapshot)[0]?.generation, awake?.generation);
     yield* sink.write({
       events: [
         {

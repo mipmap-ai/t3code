@@ -370,6 +370,48 @@ it.effect(
   },
 );
 
+it.effect.each(["short snooze", "long snooze", "undo snooze"] as const)(
+  "keeps the dependency deadline separate from %s",
+  (mode) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = yield* enable;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      yield* TestClock.adjust("5 seconds");
+      const original = yield* control.get({ threadId });
+      assert.equal(original.status, "waiting");
+      const due = Date.parse(original.nextCheckAt!);
+      const until = due + (mode === "short snooze" ? -60_000 : 60_000);
+      yield* threads.dispatch({
+        type: "thread.snooze",
+        threadId,
+        commandId: CommandId.make("snooze"),
+        snoozedUntil: DateTime.formatIso(DateTime.makeUnsafe(until)),
+      });
+      yield* TestClock.adjust("5 seconds");
+      if (mode === "undo snooze") {
+        yield* threads.dispatch({
+          type: "thread.unsnooze",
+          reason: "user",
+          threadId,
+          commandId: CommandId.make("undo"),
+        });
+      }
+      const expected = mode === "long snooze" ? until : due;
+      const next = yield* control.get({ threadId });
+      assert.equal(Date.parse(next.nextCheckAt!), expected);
+      yield* TestClock.adjust(expected - DateTime.toEpochMillis(yield* DateTime.now) - 1);
+      assert.equal((yield* readThread).runs.length, 1);
+      yield* TestClock.adjust("6 seconds");
+      const { messages, runs } = yield* readThread;
+      assert.equal(runs.length, 2);
+      assert.include(
+        messages.find((message) => message.creationSource === "server")?.text ?? "",
+        "build 42",
+      );
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check build 42.")))),
+);
+
 it.effect("recovers a timed dependency check across worker restart without a callback", () =>
   Effect.gen(function* () {
     yield* seed;

@@ -655,25 +655,14 @@ const layerBase: Layer.Layer<
             yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${event.threadId}`;
           } else if (
             event.type === "thread.snoozed" ||
-            event.type === "thread.unsnoozed" ||
-            // Group changes and limit recovery can snooze, pinning can wake early.
-            ((event.type === "thread.tags-updated" ||
-              event.type === "thread.pinned" ||
-              event.type === "thread.metadata-updated") &&
-              (Equal.equals(event.payload.snoozedAt, event.occurredAt) ||
-                Equal.equals(event.payload.lastSnoozeWakeAt, event.occurredAt)))
+            ((event.type === "thread.tags-updated" || event.type === "thread.metadata-updated") &&
+              event.payload.snoozedUntil != null &&
+              Equal.equals(event.payload.snoozedAt, event.occurredAt))
           ) {
-            const until = event.payload.snoozedUntil;
-            if (until) {
-              yield* sql`UPDATE ultra_keep_working
-                SET generation=lower(hex(randomblob(16))), due_ms=${DateTime.toEpochMillis(until)}
-                WHERE thread_id=${event.threadId}`;
-            } else {
-              // The first continuation after expiry can itself emit unsnooze.
-              // Preserve its generation so it can still record the retry budget.
-              yield* sql`UPDATE ultra_keep_working SET due_ms=${DateTime.toEpochMillis(event.occurredAt)}
-                WHERE thread_id=${event.threadId}`;
-            }
+            // Invalidate the previous review. The snooze lives on the thread,
+            // independently of a pending dependency check or retry deadline.
+            yield* sql`UPDATE ultra_keep_working SET generation=lower(hex(randomblob(16)))
+              WHERE thread_id=${event.threadId}`;
           }
         }
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.

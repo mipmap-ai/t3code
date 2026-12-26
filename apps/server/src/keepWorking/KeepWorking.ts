@@ -99,7 +99,20 @@ const make = Effect.gen(function* () {
       Effect.map((rows) => rows[0]),
     );
   const get: KeepWorking["Service"]["get"] = Effect.fn("KeepWorking.get")(function* ({ threadId }) {
-    return snapshot(threadId, yield* read(threadId).pipe(Effect.mapError(readError)));
+    const [row] = yield* sql<Row & { snooze: string | null }>`
+      SELECT w.*, json_extract(t.payload_json, '$.snoozedUntil') AS snooze
+      FROM ultra_keep_working w LEFT JOIN orchestration_v2_projection_threads t
+        ON t.thread_id=w.thread_id WHERE w.thread_id=${threadId}
+    `.pipe(Effect.mapError(readError));
+    const until = row?.snooze ? Date.parse(row.snooze) : 0;
+    if (row && row.due_ms !== null && until > (yield* Clock.currentTimeMillis)) {
+      return snapshot(threadId, {
+        ...row,
+        status: "waiting",
+        due_ms: Math.max(row.due_ms, until),
+      });
+    }
+    return snapshot(threadId, row);
   });
   const remove = (row: Row) =>
     sql`DELETE FROM ultra_keep_working WHERE thread_id = ${row.thread_id} AND generation = ${row.generation}`;
@@ -262,10 +275,8 @@ const make = Effect.gen(function* () {
       return;
     }
     if (state === "waiting") {
-      if (snooze > now) {
-        yield* save(row, "waiting", "", snooze);
-        return;
-      }
+      // The thread may have been snoozed after the scheduler selected it.
+      if (snooze > now) return;
       // Registered jobs can outlast many model checks. Wait locally without
       // dispatching a probe or reusing the model's deadline or dependency text.
       if (row.last_action === "WAIT") {
@@ -657,7 +668,12 @@ const make = Effect.gen(function* () {
       }
       const available = capacity - running.size;
       if (!available) return;
-      const rows = yield* sql<Row>`SELECT * FROM ultra_keep_working WHERE due_ms<=${now}
+      const rows = yield* sql<Row>`SELECT * FROM ultra_keep_working w WHERE due_ms<=${now}
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads t
+          WHERE t.thread_id=w.thread_id
+            AND julianday(json_extract(t.payload_json, '$.snoozedUntil')) > julianday(${DateTime.formatIso(DateTime.makeUnsafe(now))})
+        )
         ${running.size ? sql`AND thread_id NOT IN ${sql.in([...running.keys()])}` : sql``}
         ORDER BY due_ms, thread_id LIMIT ${available}`;
       for (const row of rows) {
