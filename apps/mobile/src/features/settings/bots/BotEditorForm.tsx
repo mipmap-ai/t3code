@@ -1,4 +1,3 @@
-import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -32,6 +31,7 @@ import {
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import {
   atomCommandFailureMessage,
   isAtomCommandInterrupted,
@@ -99,10 +99,7 @@ import {
 import { BotTriggerEditor } from "../components/BotTriggerEditor";
 import { SettingsSection } from "../components/SettingsSection";
 import { useScheduledTaskEditor } from "../scheduled-task-editor";
-import {
-  changeDraftProject,
-  type ScheduledTaskDraft as Draft,
-} from "../scheduledTaskDraft";
+import { changeDraftProject, type ScheduledTaskDraft as Draft } from "../scheduledTaskDraft";
 import type { SettingsTarget } from "../settings-environment-filter";
 import {
   PickerRow,
