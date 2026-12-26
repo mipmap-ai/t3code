@@ -297,7 +297,6 @@ function Panel({
   offersWorkspaceModes = false,
   forceNewWorktree = false,
   onMachines = false,
-  withScripts = false,
 }: {
   fixture: ReturnType<typeof setup>;
   draftId?: DraftId;
@@ -308,10 +307,8 @@ function Panel({
   offersWorkspaceModes?: boolean;
   forceNewWorktree?: boolean;
   onMachines?: boolean;
-  withScripts?: boolean;
 }) {
   const noop = () => {};
-  const scriptResult = async () => ({ ok: true }) as never;
   return (
     <RegistryContext.Provider value={appAtomRegistry}>
       <ChatCanvasContext
@@ -344,12 +341,6 @@ function Panel({
           }
           isServerThread={draftEnvMode === undefined}
           activeProjectName={state.workspaceRoot === SCRATCH_ROOT ? "No project" : "plain"}
-          activeProjectScripts={withScripts ? [] : undefined}
-          preferredScriptId={null}
-          keybindings={[]}
-          availableEditors={[]}
-          showOpenInPicker={false}
-          openInShortcutEnabled={false}
           gitCwd={state.folder}
           workspaceMutationId={null}
           isGitRepo={isGitRepo}
@@ -363,10 +354,6 @@ function Panel({
           startFromOrigin={false}
           onStartFromOriginChange={noop}
           onComposerFocusRequest={noop}
-          onRunProjectScript={noop}
-          onAddProjectScript={scriptResult}
-          onUpdateProjectScript={scriptResult}
-          onDeleteProjectScript={scriptResult}
           usage={{} as never}
           taskList={null}
         />
