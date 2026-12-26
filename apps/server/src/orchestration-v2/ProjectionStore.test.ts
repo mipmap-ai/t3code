@@ -4308,10 +4308,15 @@ it.effect.each(["scheduled fresh", "scheduled in place", "direct fresh"] as cons
       yield* store.apply(
         messageUpdatedEvent(
           "event:steer",
-          makeMessage(threadId, MessageId.make("steer"), DateTime.add(now, { seconds: 3 }), {
-            role: "user",
-            runId: RunId.make("wake"),
-          }),
+          makeMessage(
+            threadId,
+            MessageId.make("steer"),
+            DateTime.add(now, { milliseconds: 2500 }),
+            {
+              role: "user",
+              runId: RunId.make("wake"),
+            },
+          ),
         ),
       );
       assert.deepEqual(yield* read(1), opener === "scheduled fresh" ? [] : ["steer"]);
