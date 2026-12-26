@@ -2376,7 +2376,7 @@ export const verifyPackagedBundleIsSelfContained = Effect.fn("verifyPackagedBund
     const rebaseExtractedLinks = Effect.fn("build-desktop-artifact.rebaseExtractedLinks")(
       function* (
         directory: string,
-      ): Effect.fn.Return<void, PlatformError | BundleNotSelfContainedError> {
+      ): Effect.fn.Return<void, PlatformError.PlatformError | BundleNotSelfContainedError> {
         const entries = yield* Effect.tryPromise({
           try: () => NodeFSP.readdir(directory, { withFileTypes: true }),
           catch: (cause) =>
