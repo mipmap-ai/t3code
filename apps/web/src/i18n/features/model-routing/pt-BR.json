@@ -51,6 +51,7 @@
     " em todos os benchmarks e opções, e bloqueia avaliações nesse driver."
   ],
   "35bd38d4c90b3c14": "Comando de execução (dentro do registro sincronizado)",
+  "35ec87449559ba42": "Configuração",
   "362837659d6070d2": "A nota de corte deve estar entre 0.00 e 1.00.",
   "3c0b683a6f31b61f": "Ordenado por horário de conclusão · mostra execuções aprovadas, abaixo da nota de corte, reprovadas e rejeitadas",
   "3c0d6039722c5d30": "arquivos alterados",

@@ -435,7 +435,7 @@ const cacheStoreLayer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
         const path = paths.thread(environmentId, threadId);
         const stored = yield* read(path, "save-thread");
         // This app is the store's only writer, and `wanted` rules out its own readers.
-        if (!wanted() || !storedThreadIsOlderThan(stored, snapshot.snapshotSequence)) return false;
+        if (!wanted() || !storedThreadIsOlderThan(stored, snapshot)) return false;
         yield* writeThread(path, encoded.value);
         return true;
       },

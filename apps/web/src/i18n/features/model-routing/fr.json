@@ -51,6 +51,7 @@
     " pour tous les benchmarks et options, et bloque les évals sur ce pilote."
   ],
   "35bd38d4c90b3c14": "Commande d’exécution (dans le registre synchronisé)",
+  "35ec87449559ba42": "Configuration",
   "362837659d6070d2": "Le seuil de réussite doit être compris entre 0.00 et 1.00.",
   "3c0b683a6f31b61f": "Trié par date de fin · affiche les exécutions réussies, sous le seuil, non réussies et rejetées",
   "3c0d6039722c5d30": "fichiers modifiés",

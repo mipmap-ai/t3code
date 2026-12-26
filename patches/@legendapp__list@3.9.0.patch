@@ -1,5 +1,5 @@
 diff --git a/react-native.js b/react-native.js
-index 785118ab1ac204e831ea6167331a6e8dbc34ed98..114a430fa5d85e9d91063450b19ab212226af851 100644
+index 785118ab1ac204e831ea6167331a6e8dbc34ed98..6dca194ffff55ff7dd0027d177b17e6397da3326 100644
 --- a/react-native.js
 +++ b/react-native.js
 @@ -1344,7 +1344,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
@@ -22,7 +22,30 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..114a430fa5d85e9d91063450b19ab212
        target: initialScroll,
        waitForCompletionFrame: Platform.OS === "web"
      });
-@@ -7486,6 +7488,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -3717,7 +3719,7 @@ function updateItemPositions(ctx, dataChanged, {
+     positions,
+     idCache,
+     sizesKnown,
+-    props: { data, overrideItemLayout, snapToIndices },
++    props: { data, getFixedItemSize, getItemType, overrideItemLayout, snapToIndices },
+     scrollingTo
+   } = state;
+   const previousTargetIndex = scrollingTo == null ? void 0 : scrollingTo.index;
+@@ -3812,7 +3814,12 @@ function updateItemPositions(ctx, dataChanged, {
+       column = 1;
+       maxSizeInRow = 0;
+     }
+-    const knownSize = sizesKnown.get(id);
++    let knownSize = sizesKnown.get(id);
++    // T3 patch: a measured row can become fixed-size; its old size would misplace the rows around it for a frame.
++    if (dataChanged && knownSize !== void 0 && getFixedItemSize && !(state.fixedItemSizeKeys && state.fixedItemSizeKeys.has(id)) && getFixedItemSize(data[i], i, getItemType && getItemType(data[i], i) || "") !== void 0) {
++      sizesKnown.delete(id);
++      knownSize = void 0;
++    }
+     const size = knownSize !== void 0 ? knownSize : getItemSize(ctx, id, i, data[i], useAverageSize, preferCachedSize, notifyTotalSizeWhileCachingSizes);
+     if (IS_DEV && needsIndexByKey) {
+       if (indexByKeyForChecking.has(id)) {
+@@ -7486,6 +7493,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
      if (state) {
        const crossAxisPadding = state.props.horizontal ? (state.props.stylePaddingTop || 0) + (state.props.stylePaddingBottom || 0) : (state.props.stylePaddingLeft || 0) + (state.props.stylePaddingRight || 0);
        state.needsOtherAxisSize = otherAxisSize - crossAxisPadding < 10;
@@ -33,7 +56,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..114a430fa5d85e9d91063450b19ab212
      }
      if (IS_DEV && measuredLength === 0) {
        warnDevOnce(
-@@ -8288,7 +8294,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -8288,7 +8299,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,
@@ -46,7 +69,7 @@ index 785118ab1ac204e831ea6167331a6e8dbc34ed98..114a430fa5d85e9d91063450b19ab212
          var _a3;
          return (_a3 = ctx.viewRefs.get(findContainerId(ctx, getId(state, index)))) == null ? void 0 : _a3.current;
 diff --git a/react-native.mjs b/react-native.mjs
-index 8aae009e1fcd890150e5f216c488ef8ee1747940..d281134190b9c5c15c9ae494fa3647a3cb592e59 100644
+index 8aae009e1fcd890150e5f216c488ef8ee1747940..fafeeba89885f054ce41e716fdbe2daac9953743 100644
 --- a/react-native.mjs
 +++ b/react-native.mjs
 @@ -1323,7 +1323,8 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
@@ -69,7 +92,30 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..d281134190b9c5c15c9ae494fa3647a3
        target: initialScroll,
        waitForCompletionFrame: Platform.OS === "web"
      });
-@@ -7465,6 +7467,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
+@@ -3696,7 +3698,7 @@ function updateItemPositions(ctx, dataChanged, {
+     positions,
+     idCache,
+     sizesKnown,
+-    props: { data, overrideItemLayout, snapToIndices },
++    props: { data, getFixedItemSize, getItemType, overrideItemLayout, snapToIndices },
+     scrollingTo
+   } = state;
+   const previousTargetIndex = scrollingTo == null ? void 0 : scrollingTo.index;
+@@ -3791,7 +3793,12 @@ function updateItemPositions(ctx, dataChanged, {
+       column = 1;
+       maxSizeInRow = 0;
+     }
+-    const knownSize = sizesKnown.get(id);
++    let knownSize = sizesKnown.get(id);
++    // T3 patch: a measured row can become fixed-size; its old size would misplace the rows around it for a frame.
++    if (dataChanged && knownSize !== void 0 && getFixedItemSize && !(state.fixedItemSizeKeys && state.fixedItemSizeKeys.has(id)) && getFixedItemSize(data[i], i, getItemType && getItemType(data[i], i) || "") !== void 0) {
++      sizesKnown.delete(id);
++      knownSize = void 0;
++    }
+     const size = knownSize !== void 0 ? knownSize : getItemSize(ctx, id, i, data[i], useAverageSize, preferCachedSize, notifyTotalSizeWhileCachingSizes);
+     if (IS_DEV && needsIndexByKey) {
+       if (indexByKeyForChecking.has(id)) {
+@@ -7465,6 +7472,10 @@ function handleLayout(ctx, layoutParam, setCanRender) {
      if (state) {
        const crossAxisPadding = state.props.horizontal ? (state.props.stylePaddingTop || 0) + (state.props.stylePaddingBottom || 0) : (state.props.stylePaddingLeft || 0) + (state.props.stylePaddingRight || 0);
        state.needsOtherAxisSize = otherAxisSize - crossAxisPadding < 10;
@@ -80,7 +126,7 @@ index 8aae009e1fcd890150e5f216c488ef8ee1747940..d281134190b9c5c15c9ae494fa3647a3
      }
      if (IS_DEV && measuredLength === 0) {
        warnDevOnce(
-@@ -8267,7 +8273,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
+@@ -8267,7 +8278,10 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        contentLength: getContentSize(ctx),
        data: state.props.data,
        dataKey: state.props.dataKey,

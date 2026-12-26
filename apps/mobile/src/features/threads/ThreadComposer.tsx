@@ -34,6 +34,7 @@ import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useEnvironments } from "../../state/environments";
 import { Pressable, TextInput, ScrollView } from "react-native";
+import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { Button } from "../../components/ui/Button";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import * as Dialog from "../../components/ui/Dialog";
@@ -545,8 +546,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const insertSecretReference = (reference: string) => {
     const target = addingSecret?.target;
     if (!target) return;
-    const before = target.text[target.start - 1];
-    const prefix = before !== undefined && !/\s/u.test(before) ? " " : "";
+    const prefix = leadingBoundary(target.text, target.start);
     insertComposerDraftText(composerDraftKey, `${prefix}${reference} `, target);
   };
   const composerMenu = useComposerCommandMenu({

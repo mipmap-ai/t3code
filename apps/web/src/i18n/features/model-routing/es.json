@@ -51,6 +51,7 @@
     " en todos los benchmarks y opciones, y bloquea las evaluaciones en ese controlador."
   ],
   "35bd38d4c90b3c14": "Comando de ejecución (dentro del registro sincronizado)",
+  "35ec87449559ba42": "Configuración",
   "362837659d6070d2": "El umbral de aprobación debe estar entre 0.00 y 1.00.",
   "3c0b683a6f31b61f": "Ordenado por hora de finalización · muestra ejecuciones aprobadas, por debajo del umbral, no aprobadas y rechazadas",
   "3c0d6039722c5d30": "archivos modificados",

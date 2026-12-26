@@ -57,6 +57,11 @@ export const AGENT_SETTINGS_ROWS: ReadonlyArray<AgentSettingsRowDescriptor> = [
     title: msg("Providers"),
     requiresServer: true,
     terms: [
+      msg("Show in Usage"),
+      msg("Native sessions"),
+      msg({ context: "settings field, the program a provider runs" })`Command`,
+      msg("Display name"),
+      msg("Name"),
       msg({ context: "settings search keyword" })`provider accounts`,
       "codex",
       "claude",
@@ -78,10 +83,12 @@ export const AGENT_SETTINGS_ROWS: ReadonlyArray<AgentSettingsRowDescriptor> = [
     title: msg("Threads"),
     requiresServer: true,
     terms: [
+      msg("Auto-settle"),
       msg({ context: "settings search keyword" })`new threads`,
       msg({ context: "settings search keyword" })`default workspace`,
       msg({ context: "settings search keyword" })`default permissions`,
       msg({ context: "settings search keyword" })`response streaming`,
+      msg("Agent browser access"),
       msg({ context: "settings search keyword" })`browser access`,
       msg({ context: "settings search keyword" })`suggest next prompt`,
       msg({ context: "settings search keyword" })`tab complete`,
@@ -165,7 +172,7 @@ export function selectedSettingsRowId(
     case "ProviderSessions":
     case "ProviderVariable":
     case "UsageSource":
-    case "AddUsageSource":
+    case "UsageSourceForm":
     case "TextGenerator":
     case "TextGeneratorForm":
     case "TextGeneratorModels":

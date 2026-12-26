@@ -88,7 +88,7 @@ import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentatio
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { htmlRenderReferencesEqual, type HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { mcpAppReferencesEqual, type McpAppReference } from "@t3tools/shared/mcpApp";
-import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { formatWholeSecondsDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import type { MessageResolver } from "../../i18n/messages";
 import { collectToolFilePaths } from "@t3tools/shared/toolActivity";
@@ -1608,7 +1608,7 @@ function deriveTurnFolds(input: {
         : turnEnd;
     const { resolve } = input;
     const endTime = (endIso: string) => input.formatWorkEndTime?.(endIso) ?? null;
-    const duration = elapsedMs !== null ? formatDuration(elapsedMs, resolve) : null;
+    const duration = elapsedMs !== null ? formatWholeSecondsDuration(elapsedMs, resolve) : null;
     const time = duration === null ? null : endTime(endedAt);
     const label = isStoppedTurn
       ? duration
@@ -1661,9 +1661,11 @@ function deriveTurnFolds(input: {
             ? resolve(msg("Continued"))
             : segmentTime
               ? resolve(
-                  msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }} · ${{ time: segmentTime }}`,
+                  msg`Continued for ${{ duration: formatWholeSecondsDuration(segmentMs, resolve) }} · ${{ time: segmentTime }}`,
                 )
-              : resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`),
+              : resolve(
+                  msg`Continued for ${{ duration: formatWholeSecondsDuration(segmentMs, resolve) }}`,
+                ),
       });
     }
   }

@@ -51,6 +51,7 @@
     " über alle Benchmarks und Optionen hinweg und blockiert Evals auf diesem Treiber."
   ],
   "35bd38d4c90b3c14": "Runner-Befehl (im synchronisierten Ledger)",
+  "35ec87449559ba42": "Einrichtung",
   "362837659d6070d2": "Die Bestehensgrenze muss zwischen 0.00 und 1.00 liegen.",
   "3c0b683a6f31b61f": "Sortiert nach Abschlusszeit · zeigt bestandene, unter der Grenze liegende, nicht bestandene und abgelehnte Läufe",
   "3c0d6039722c5d30": "Dateien geändert",

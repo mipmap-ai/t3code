@@ -51,6 +51,7 @@
     " across all benchmarks and options, and blocks evals on that driver."
   ],
   "35bd38d4c90b3c14": "Runner Command (inside synced ledger)",
+  "35ec87449559ba42": "Setup",
   "362837659d6070d2": "Pass bar must be between 0.00 and 1.00.",
   "3c0b683a6f31b61f": "Ordered by completion time · shows passing, below-bar, didn't-pass, and rejected runs",
   "3c0d6039722c5d30": "files changed",

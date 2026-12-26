@@ -464,12 +464,19 @@ export function useComposerSend(input: ComposerSendInput) {
     respondingRequestIdsRef.current = respondingRequestIds;
   }, [pendingApprovals, respondingRequestIds]);
 
-  const offerUnsentDraft = (unsentDraftId: DraftId, title: string, description: string) => {
-    toastManager.add(
-      stackedThreadToast({
-        type: "error",
+  const offerUnsentDraft = (
+    unsentDraftId: DraftId,
+    title: string,
+    description: string,
+    type: "error" | "warning" = "error",
+  ) => {
+    toastManager.add({
+      ...(type === "warning" ? { id: `chat-send-draft-not-sent:${unsentDraftId}` } : {}),
+      ...stackedThreadToast({
+        type,
         title,
         description,
+        ...(type === "warning" ? { timeout: 0 } : {}),
         actionProps: {
           children: m(msg("Open draft")),
           onClick: () => {
@@ -477,7 +484,7 @@ export function useComposerSend(input: ComposerSendInput) {
           },
         },
       }),
-    );
+    });
   };
 
   // After a wait the composer can show another draft: another thread's, a question's answer, or a
@@ -2071,6 +2078,7 @@ export function useComposerSend(input: ComposerSendInput) {
   };
 
   const onSendLatest = useStableCallback(onSend);
+  const notSentToastId = `chat-send-draft-not-sent:${draftId}`;
   // Runs in the latest render: a send that moved its draft to another machine changed its route.
   const reportUnsentDraft = useStableCallback(
     (sentDraftId: DraftId, draftStatus: ReturnType<ReturnType<typeof watchComposerSendEdits>>) => {
@@ -2085,8 +2093,9 @@ export function useComposerSend(input: ComposerSendInput) {
       )
         return offerUnsentDraft(
           sentDraftId,
-          m(msg("Could not start thread")),
-          m(msg("Failed to send message.")),
+          m(msg("Message not sent")),
+          m(msg("Your new draft was kept.")),
+          "warning",
         );
       const reason = m(
         msg("Draft changed while preparing this message. Review it and send again."),
@@ -2142,13 +2151,18 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     const { result, draftStatus } = await waitBeforeSend(refresh, readEdits);
     if (result === false) return;
-    if (result === "changed" || draftStatus !== "ready")
+    if (
+      result === "changed" ||
+      draftStatus !== "ready" ||
+      currentRouteThreadKeyRef.current === null
+    )
       return reportUnsentDraft(draftId, draftStatus);
     return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
+    toastManager.close(notSentToastId);
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null || draftId === null) return sendWithEnvironmentRefresh(...args);
