@@ -9,7 +9,6 @@ import {
   OrchestratorMcpFailure,
   type ProviderBilling,
 } from "@t3tools/contracts/orchestratorMcp";
-import type { Project } from "@t3tools/contracts/project";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { HOST_PRESSURE_KINDS, type HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -33,7 +32,7 @@ import {
 } from "../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
-import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import { type ProjectListRow, ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -105,7 +104,7 @@ export const listRemoteProjects = Effect.fn("AutoPlacement.listRemoteProjects")(
   scope: Scope,
   environmentId: EnvironmentId,
 ) {
-  const projects: Array<Project> = [];
+  const projects: Array<ProjectListRow> = [];
   let cursor: number | null = 0;
   while (cursor !== null) {
     const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> =
@@ -228,7 +227,10 @@ const listedModel = (provider: ServerProvider, model: string) =>
  * Where a project sits in its repository, `""` at the root. As in the project list, one whose
  * place is unknown counts as the root.
  */
-const pathInRepository = (workspaceRoot: string, { rootPath }: RepositoryIdentity) =>
+const pathInRepository = (
+  workspaceRoot: string,
+  { rootPath }: Pick<RepositoryIdentity, "rootPath">,
+) =>
   rootPath === undefined || !isSameOrInsideProjectPath(rootPath, workspaceRoot)
     ? ""
     : normalizeProjectPathForComparison(workspaceRoot)
@@ -238,11 +240,15 @@ const pathInRepository = (workspaceRoot: string, { rootPath }: RepositoryIdentit
 
 /**
  * Whether a remote means the same repository on both sides. A checkout of a fork and one of its
- * parent share a `canonicalKey`, yet `origin/main` is different code in each.
+ * parent share a `canonicalKey`, yet `origin/main` is different code in each. A listed project may
+ * leave out its `locator`, and then nothing shows they match.
  */
-const haveSameRemotes = (here: RepositoryIdentity, there: RepositoryIdentity) =>
+const haveSameRemotes = (
+  here: RepositoryIdentity,
+  there: NonNullable<ProjectListRow["repositoryIdentity"]>,
+) =>
   there.canonicalKey === here.canonicalKey &&
-  there.locator.remoteName === here.locator.remoteName &&
+  there.locator?.remoteName === here.locator.remoteName &&
   there.origin?.canonicalKey === here.origin?.canonicalKey;
 
 /** What `asked` answers in time. Anything else is logged and only rules that machine out. */
