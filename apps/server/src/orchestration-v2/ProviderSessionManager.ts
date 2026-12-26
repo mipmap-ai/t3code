@@ -4026,8 +4026,6 @@ export const layerWithOptions = (
                 }
               }
               const key = sessionKey(input.providerSessionId);
-              const live = (yield* Ref.get(sessions)).get(key);
-              if (live !== undefined) yield* releaseForWorkspaceChange(live, cwd);
               let existing = (yield* Ref.get(sessions)).get(key);
               const target = {
                 providerSessionId: input.providerSessionId,
@@ -4036,6 +4034,8 @@ export const layerWithOptions = (
               };
               if (existing !== undefined) {
                 yield* checkDriver(target, existing.runtime.driver);
+                yield* releaseForWorkspaceChange(existing, cwd);
+                existing = (yield* Ref.get(sessions)).get(key);
               }
               if (existing?.runtime.releaseOnNetworkChange) {
                 const now = yield* internetAddress;
