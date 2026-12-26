@@ -5240,7 +5240,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       // identifies it even after a steering restart changes the run's userMessageId.
       const runs = yield* sql<PayloadRow>`
         SELECT payload_json FROM orchestration_v2_projection_runs
-        WHERE thread_id = ${threadId} AND json_extract(payload_json, '$.freshContext') IS 1
+        WHERE thread_id = ${threadId} AND json_valid(payload_json)
+          AND json_extract(payload_json, '$.freshContext') = 1
       `.pipe(Effect.flatMap(decodeRows(decodeRunPayload, threadId)));
       const turnItems =
         runs.length === 0
