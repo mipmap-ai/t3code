@@ -1805,7 +1805,8 @@ const makeProvider = (
   installed: true,
   version: null,
   status: "ready",
-  auth: { status: "authenticated" },
+  // Telemetry names a listed model only for a known vendor sign-in.
+  auth: { status: "authenticated", type: "apiKey" },
   checkedAt: "2026-06-01T12:00:00.000Z",
   models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
   slashCommands: [],
@@ -1873,7 +1874,7 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
         {
           readonly grant?: BotCallerGrant;
           readonly checking?: true;
-          /** What telemetry calls a primary that is not in the provider's own list. */
+          /** What telemetry calls a primary that no ready provider's own list names. */
           readonly label?: string;
         }?,
       ]
@@ -1912,7 +1913,7 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
       [
         null,
         [makeProvider(MODEL, { installed: false, status: "warning" }), ready],
-        { checking: true },
+        { checking: true, label: "custom:codex" },
       ],
       [null, [makeProvider(MODEL, usedUp), makeProvider(FALLBACK, usedUp)]],
       [null, [makeProvider(MODEL, usedUp), ready], { grant: withheld }],

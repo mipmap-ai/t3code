@@ -213,11 +213,18 @@ describe("provider usage reporting", () => {
         });
         expect(JSON.stringify(recorded)).not.toContain("private");
         expect(requests).toHaveLength(2);
+        expect(requests[0]?.[1]).toMatchObject({
+          botId: hashTelemetryId("private-bot"),
+          triggerId: hashTelemetryId("private-trigger"),
+          triggerType: "interval",
+          botModelRole: "secondary",
+          botFallbackReason: "usage_limited",
+        });
         const sentAt = (tier: "minimal" | "full") =>
           projectEvent(tier, "provider.request.completed", requests[0]?.[1])?.properties;
         // Raw model names leave at Full only.
         expect(sentAt("full")).toMatchObject({ rawModel: "gpt-6-sol" });
-        // The whole Minimal payload: no run, turn, or thread ids, prompts, or raw model names.
+        // The whole Minimal payload: no run, turn, thread, or Bot ids, prompts, or raw model names.
         expect(sentAt("minimal")).toEqual({
           reportVersion: 2,
           provider: "codex",
@@ -244,11 +251,6 @@ describe("provider usage reporting", () => {
           childInputTokens: 20,
           childOutputTokens: 2,
           durationMs: 8_000,
-          botId: hashTelemetryId("private-bot"),
-          triggerId: hashTelemetryId("private-trigger"),
-          triggerType: "interval",
-          botModelRole: "secondary",
-          botFallbackReason: "usage_limited",
         });
         expect(requests[1]?.[1]).toMatchObject({
           providerTurns: 0,

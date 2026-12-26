@@ -315,7 +315,9 @@ describe("ShadowIdentity and ShadowServices", () => {
                 DesktopUpdatePolicy.DesktopUpdatePolicy,
                 DesktopUpdatePolicy.unmanagedUpdatePolicy,
               ),
-              Layer.succeed(DesktopAlwaysOn.DesktopAlwaysOn, { isAlwaysOn: () => Effect.succeed(true) }),
+              Layer.succeed(DesktopAlwaysOn.DesktopAlwaysOn, {
+                isAlwaysOn: () => Effect.succeed(true),
+              }),
               Layer.succeed(DesktopNetworkCost.DesktopNetworkCost, {
                 isMetered: () => Effect.succeed(false),
               }),

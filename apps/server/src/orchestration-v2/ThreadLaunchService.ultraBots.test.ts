@@ -104,7 +104,8 @@ const provider = (
     installed: true,
     version: null,
     status: "ready",
-    auth: { status: "authenticated" },
+    // Telemetry names a listed model only for a known vendor sign-in.
+    auth: { status: "authenticated", type: "apiKey" },
     checkedAt: "2026-06-20T00:00:00.000Z",
     models: [{ slug: selection.model, name: "Model", isCustom: false, capabilities: null }],
     slashCommands: [],
