@@ -68,7 +68,7 @@ import { resolveDefaultWorktreeBaseBranch } from "../BranchToolbar.logic";
 import { seedDraftModelSelection } from "../../lib/seedDraftModelSelection";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
 import { changeDraftDuringSend, type watchComposerSendEdits } from "./preparingComposerImages";
-import { canSendFileFrom, environmentFileAttachmentBytes } from "./composerAttachmentFiles";
+import { canSendFileFrom, environmentFileUploadLimit } from "./composerAttachmentFiles";
 import { preparedConnectionsAtom } from "../../state/session";
 import { environmentIdsKey } from "../../state/environmentAtomList";
 
@@ -340,12 +340,12 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const fileHostConnections = useAtomValue(preparedConnectionsAtom(environmentIdsKey(fileHostIds)));
   const canSendFilesFrom = (environment: EnvironmentPresentation) => {
     const connection = fileHostConnections[fileHostIds.indexOf(environment.environmentId)];
-    const maxBytes = environmentFileAttachmentBytes(
+    const { maxFileAttachmentBytes } = environmentFileUploadLimit(
       environment.serverConfig,
       connection ? Option.getOrNull(connection) : null,
     );
     return composerFiles.every((file) =>
-      canSendFileFrom(file, maxBytes, environment.environmentId),
+      canSendFileFrom(file, maxFileAttachmentBytes, environment.environmentId),
     );
   };
   // Not only while Auto balance is on: it can turn off while a send that started on it is picking,

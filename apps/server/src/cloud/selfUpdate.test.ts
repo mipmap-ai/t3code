@@ -1,9 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import type {
-  ManagedPolicyDocument,
-  ServerSelfUpdateError,
-  ServerSelfUpdateResult,
+import {
+  DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
+  type ManagedPolicyDocument,
+  type ServerSelfUpdateError,
+  type ServerSelfUpdateResult,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -406,9 +407,26 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       const releaseDownload = yield* Deferred.make<void>();
       const sawDownloading = yield* Deferred.make<void>();
       const completed = yield* Deferred.make<ServerSelfUpdateResult, ServerSelfUpdateError>();
+      const markerPublished = yield* Deferred.make<void>();
+      const fs = yield* FileSystem.FileSystem;
       const { selfUpdate, order } = yield* makeHarness({
         beforeDownload: Deferred.await(releaseDownload),
-      });
+      }).pipe(
+        // The detached update writes this marker after the handoff; cleanup must not race it.
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          rename: (from, to) =>
+            fs
+              .rename(from, to)
+              .pipe(
+                Effect.tap(() =>
+                  to.endsWith(DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE)
+                    ? Deferred.succeed(markerPublished, undefined)
+                    : Effect.void,
+                ),
+              ),
+        }),
+      );
 
       // Launcher acceptance precedes the marker write. Finish the detached update before cleanup.
       const consumed = yield* ServerSelfUpdate.updateProgressStream(
@@ -442,6 +460,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect((yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason).toBe(
         "A server update is already in progress.",
       );
+      yield* Deferred.await(markerPublished);
     }),
   );
 });

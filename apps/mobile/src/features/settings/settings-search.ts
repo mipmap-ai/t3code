@@ -116,6 +116,15 @@ const SETTINGS_SEARCH_TERMS = {
     msg("Triggers"),
     msg({ context: "settings search keyword" })`webhook`,
   ],
+  SettingsTools: [
+    "mcp",
+    msg({ context: "settings search keyword" })`MCP servers`,
+    msg({ context: "settings search keyword" })`sign in`,
+    msg({ context: "settings search keyword" })`sign out`,
+    "oauth",
+    msg({ context: "settings search keyword" })`gateway`,
+    msg({ context: "settings search keyword" })`connector`,
+  ],
   SettingsScheduledTasks: [
     msg({ context: "settings search keyword" })`automations`,
     msg({ context: "settings search keyword" })`schedule`,

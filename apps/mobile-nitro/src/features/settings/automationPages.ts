@@ -160,6 +160,8 @@ export function selectedSettingsRowId(
       return "bots";
     case "ScheduledTasks":
       return "scheduled-tasks";
+    case "Tools":
+      return "tools";
     case "ScheduledTask":
       return typeof detail.params.botAction === "string" || typeof detail.params.botId === "string"
         ? "bots"

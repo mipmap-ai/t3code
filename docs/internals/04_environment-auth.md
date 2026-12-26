@@ -70,6 +70,9 @@ model.
   calling thread's own modes. Only providers whose bearer stays in T3's process tree get the
   server ([`botMcpTools.ts`](../../apps/server/src/mcp/botMcpTools.ts)); an external OpenCode
   server is never handed an HTTP server under the session endpoint.
+- **Local MCP commands belong to one provider session.** Only its current credential can use its
+  gateway routes. Worktrees of the same project share discovery replies on disk. Keep credentials,
+  command arguments and environment settings out of those files.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.

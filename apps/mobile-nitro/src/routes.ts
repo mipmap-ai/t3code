@@ -382,6 +382,7 @@ export type SettingsRoutes = {
   /** One reviewed change's per-environment, per-step progress, by plan ID. */
   BotChange: { readonly planId: string };
   ScheduledTasks: undefined;
+  Tools: undefined;
   HomeWidgets: undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;

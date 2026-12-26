@@ -2745,7 +2745,7 @@ function ComposerPromptEditorTiptapInner(
               <div
                 dir="auto"
                 className={cn(
-                  "pointer-events-none relative col-start-1 row-start-1 text-start leading-relaxed wrap-break-word text-placeholder in-data-[music-visualizer-active=true]:font-medium in-data-[music-visualizer-active=true]:text-foreground/90",
+                  "pointer-events-none relative col-start-1 row-start-1 select-none text-start leading-relaxed wrap-break-word text-placeholder in-data-[music-visualizer-active=true]:font-medium in-data-[music-visualizer-active=true]:text-foreground/90",
                   placeholderClassName,
                 )}
               >
