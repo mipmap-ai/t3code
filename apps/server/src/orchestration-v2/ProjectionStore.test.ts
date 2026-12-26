@@ -73,10 +73,12 @@ import { buildBoundedThreadStreamSnapshot } from "./ThreadStream.ts";
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import {
   makeMessage,
+  makeNode,
   makeProviderThread,
   makeRun,
   makeThread,
   messageUpdatedEvent,
+  nodeUpdatedEvent,
   providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
@@ -4325,6 +4327,176 @@ it.effect.each(["scheduled fresh", "scheduled in place", "direct fresh"] as cons
       yield* add("standalone", { providerThreadId }, { creationSource: "mobile" });
       assert.deepEqual(yield* read(1), ["standalone"]);
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([
+  "recovery",
+  "rewound opener",
+  "rewound on main",
+  "stopped before start",
+  "async side",
+  "async main",
+] as const)("assignment messages follow notification ownership after %s", (scenario) =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:recovery-wakes");
+    const { add, read } = yield* assignmentHistory(threadId, "bot");
+    const now = yield* DateTime.now;
+    const main = ProviderThreadId.make("main");
+    const dedicated = scenario === "recovery" || scenario === "rewound opener";
+    const providerThreadId = dedicated ? ProviderThreadId.make("recovery") : main;
+    yield* store.apply(
+      providerThreadUpdatedEvent(
+        "event:provider",
+        makeProviderThread(threadId, providerThreadId, now, {
+          firstRunOrdinal: dedicated ? 3 : 1,
+          lastRunOrdinal: 5,
+        }),
+      ),
+    );
+    yield* add("main", { providerThreadId: main });
+    yield* add(
+      "side",
+      {
+        providerThreadId: ProviderThreadId.make("side"),
+        freshContext: true,
+        status: scenario.startsWith("async") ? "completed" : "failed",
+      },
+      {
+        createdBy: "agent",
+        creationSource: "mcp",
+        scheduledTaskId: ScheduledTaskId.make("schedule"),
+      },
+    );
+    const server = { createdBy: "agent", creationSource: "server" } as const;
+    if (scenario === "async side" || scenario === "async main") {
+      const id = RuntimeRequestId.make("question");
+      const nodeId = NodeId.make("question");
+      const runId = RunId.make(scenario === "async side" ? "side" : "main");
+      yield* store.apply(
+        nodeUpdatedEvent(
+          "event:question",
+          makeNode(threadId, nodeId, now, {
+            runId,
+            kind: "user_input_request",
+            runtimeRequestId: id,
+            status: "completed",
+          }),
+        ),
+      );
+      yield* store.apply({
+        id: EventId.make("event:answer"),
+        type: "runtime-request.updated",
+        threadId,
+        runId,
+        nodeId,
+        occurredAt: now,
+        payload: {
+          id,
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "resolved",
+          createdAt: now,
+          resolvedAt: now,
+          responseCapability: { type: "message" },
+          answers: { choice: "yes" },
+        },
+      });
+      yield* add("async-answer:question", { providerThreadId }, { creationSource: "server" });
+    } else if (scenario === "stopped before start") {
+      yield* add(
+        "retry",
+        {
+          providerThreadId,
+          status: "interrupted",
+          startedAt: null,
+          usageLimitContinuationOfRunId: RunId.make("side"),
+        },
+        server,
+      );
+    } else {
+      yield* add(
+        "resume",
+        {
+          providerThreadId,
+          status: scenario === "recovery" ? "completed" : "rolled_back",
+          manualContinuationOfRunId: RunId.make("side"),
+        },
+        server,
+      );
+    }
+    const wake = {
+      createdBy: "agent",
+      creationSource: "provider",
+      notification: {
+        source: { kind: "background_task" },
+        outcome: "updated",
+        summary: "Background update",
+      },
+    } as const;
+    yield* add("wake", { providerThreadId }, wake);
+    const at = DateTime.add(now, { milliseconds: 4500 });
+    const runId = RunId.make("wake");
+    const steer = makeMessage(threadId, MessageId.make("steer"), at, { role: "user", runId });
+    yield* store.apply(messageUpdatedEvent("event:steer", steer));
+    const item = {
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      status: "completed",
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+    } as const;
+    yield* store.apply(
+      turnItemUpdatedEvent("event:notification", {
+        ...item,
+        id: TurnItemId.make("notification"),
+        ordinal: 4,
+        type: "notification",
+        ...wake.notification,
+      }),
+    );
+    if (scenario === "recovery")
+      yield* store.apply(
+        turnItemUpdatedEvent("event:input", {
+          ...item,
+          id: TurnItemId.make("steer"),
+          ordinal: 5,
+          type: "user_message",
+          createdBy: steer.createdBy,
+          creationSource: steer.creationSource,
+          messageId: steer.id,
+          inputIntent: "steer",
+          text: steer.text,
+          attachments: [],
+        }),
+      );
+    yield* add("next", { providerThreadId }, wake);
+    yield* store.apply(
+      messageUpdatedEvent(
+        "event:next",
+        makeMessage(
+          threadId,
+          MessageId.make("next-steer"),
+          DateTime.add(now, { milliseconds: 5500 }),
+          { role: "user", runId: RunId.make("next") },
+        ),
+      ),
+    );
+    const side = dedicated || scenario === "async side";
+    assert.deepEqual(
+      [...(yield* read(10))].sort(),
+      side ? ["main"] : ["main", "next-steer", "steer"],
+    );
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect(

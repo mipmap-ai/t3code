@@ -26,7 +26,7 @@ export function outsideAssignment(
           json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
           json_extract(r.payload_json, '$.manualContinuationOfRunId')) AS recovery,
         (SELECT prompt.payload_json FROM orchestration_v2_projection_turn_items prompt
-         WHERE prompt.thread_id=r.thread_id AND prompt.run_id=r.run_id AND prompt.type='user_message'
+         WHERE prompt.thread_id=r.thread_id AND prompt.run_id=r.run_id AND prompt.type IN ('user_message','notification')
          ORDER BY prompt.ordinal LIMIT 1) AS prompt
       FROM orchestration_v2_projection_runs r WHERE r.thread_id=${threadId}
     ), starts AS NOT MATERIALIZED (
@@ -51,11 +51,19 @@ export function outsideAssignment(
       FROM lineage CROSS JOIN starts member ON member.run_id=lineage.run_id
       UNION
       -- A recovery can start a new provider session or rejoin the main one.
-      -- Untagged wakes inherit the recovery preceding the burst of notifications.
+      -- An untagged wake inherits the last recovery or answer in its session.
+      -- A rewind can erase that session's only turn but keeps its opener as
+      -- provenance. Rewound turns on an established session own nothing.
       SELECT (
-        SELECT prior.recovery FROM starts prior
+        SELECT COALESCE(prior.recovery, prior.answered_run) FROM starts prior
         WHERE prior.provider_thread_id=member.provider_thread_id AND prior.ordinal < member.ordinal
-          AND prior.status NOT IN ('queued', 'rolled_back')
+          AND prior.status <> 'queued'
+          AND (json_extract(prior.payload_json, '$.startedAt') IS NOT NULL
+            OR json_extract(prior.payload_json, '$.restartContinuationOfRunId') IS NOT NULL)
+          AND (prior.status <> 'rolled_back' OR prior.ordinal = (
+            SELECT first_run_ordinal FROM orchestration_v2_projection_provider_threads
+            WHERE thread_id=prior.thread_id AND provider_thread_id=prior.provider_thread_id
+          ))
           AND (prior.recovery IS NOT NULL OR json_extract(prior.initial, '$.notification') IS NULL)
         ORDER BY prior.ordinal DESC LIMIT 1
       ), 0 FROM lineage CROSS JOIN starts member ON member.run_id=lineage.run_id
