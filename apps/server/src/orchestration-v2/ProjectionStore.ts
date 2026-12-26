@@ -132,6 +132,7 @@ import {
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { outsideAssignment } from "../keepWorking/assignment.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
@@ -5271,6 +5272,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND run.thread_id = ${threadId} AND run.ordinal >= ${boundary}
             AND run.status NOT IN ('queued', 'rolled_back', 'cancelled')
             AND json_extract(run.payload_json, '$.startedAt') IS NOT NULL
+            AND NOT ${outsideAssignment(sql, threadId, sql`run.run_id`, "instruction")}
         )
       `;
     });

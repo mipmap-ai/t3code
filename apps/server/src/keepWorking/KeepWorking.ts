@@ -30,6 +30,7 @@ import { ProjectService } from "../project/ProjectService.ts";
 import { Scheduler } from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import { outsideAssignment } from "./assignment.ts";
 import {
   combineReviews,
   eligibility,
@@ -75,6 +76,11 @@ function snapshot(threadId: ThreadId, row?: Row): KeepWorkingSnapshot {
 }
 
 const minute = 60_000;
+const backgroundLimit = 24 * 60 * minute;
+// Read one extra record to detect overflow instead of silently dropping instructions.
+const maxDirectMessages = 256;
+const maxResponses = 128;
+const maxInstructionChars = 32_000;
 const isKeepWorkingError = Schema.is(KeepWorkingError);
 const readError = () => new KeepWorkingError({ message: "Could not read Keep working state." });
 const make = Effect.gen(function* () {
@@ -251,14 +257,29 @@ const make = Effect.gen(function* () {
         yield* save(row, "waiting", "", snooze);
         return;
       }
+      // Registered jobs can outlast many model checks. Wait locally without
+      // dispatching a probe or reusing the model's deadline or dependency text.
+      if (row.last_action === "WAIT") {
+        row.last_action = "";
+        row.wait_started_ms = null;
+      }
       row.wait_started_ms ??= now;
-      if (now - row.wait_started_ms >= 30 * minute) {
+      const elapsed = now - row.wait_started_ms;
+      if (elapsed >= backgroundLimit) {
         yield* save(row, "blocked", "Background work has not reported completion.");
       } else {
-        yield* save(row, "waiting", "Background work", now + minute);
+        const interval = elapsed < 30 * minute ? minute : 5 * minute;
+        yield* save(
+          row,
+          "waiting",
+          "Background work",
+          now + Math.min(interval, backgroundLimit - elapsed),
+        );
       }
       return;
     }
+    // A model may discover a separate dependency after registered work ends.
+    if (row.last_action !== "WAIT") row.wait_started_ms = null;
     if (state !== "review" && state !== "retry") {
       const recheck = state === "working" || (state === "needsInput" && !!runId);
       yield* save(row, state, "", recheck ? now + minute : null);
@@ -270,7 +291,7 @@ const make = Effect.gen(function* () {
     }
     const { messages, thread } = yield* store.getThreadRecords(id, ["messages"], {
       assignmentMessagesOnly: true,
-      recentMessageLimit: 6,
+      recentMessageLimit: maxDirectMessages + 1,
     });
     if (
       (thread.botId && thread.botId !== bot?.id) ||
@@ -289,10 +310,11 @@ const make = Effect.gen(function* () {
       }
     }
     const current = initialMessage ?? (yield* store.getRunMessage(id, runId));
+    const first = messages[0];
     const assignment = messages.at(-1);
     if (
+      !first?.runId ||
       !assignment ||
-      current?.scheduledTaskId ||
       !current ||
       current.context?.guest ||
       current.idleCompaction ||
@@ -303,11 +325,30 @@ const make = Effect.gen(function* () {
       yield* save(row, "needsInput", "No assignment found.");
       return;
     }
+    const overflow = "Start a fresh context with the remaining assignment and constraints.";
+    if (messages.length > maxDirectMessages) {
+      yield* save(row, "needsInput", overflow);
+      return;
+    }
+    const [outside] =
+      yield* sql`SELECT 1 WHERE ${outsideAssignment(sql, id, sql`${runId}`, "review")}`;
+    if (outside) {
+      yield* save(row, "needsInput", "Start a direct assignment to continue.");
+      return;
+    }
+    // A queued fresh message can predate a decision made in the old context.
+    // Compare the request's originating run too, before limiting the replies.
+    const origin = sql`COALESCE(n.run_id, m.run_id)`;
     // Read stamped user replies only. Provider arguments and raw answer objects can
     // contain unrelated data. A refusal also vetoes the fast retry and timer paths.
-    const replies = yield* sql<{ denied: number; answer: string | null; origin: RunId | null }>`
-      SELECT COALESCE(json_extract(r.payload_json, '$.decision') IN ('decline', 'cancel'), 0) AS denied,
-        json_extract(m.payload_json, '$.text') AS answer, COALESCE(n.run_id, m.run_id) AS origin
+    const replies = yield* sql<{
+      at: string;
+      denied: number;
+      answer: string | null;
+      origin: RunId | null;
+    }>`
+      SELECT r.resolved_at AS at, COALESCE(json_extract(r.payload_json, '$.decision') IN ('decline', 'cancel'), 0) AS denied,
+        json_extract(m.payload_json, '$.text') AS answer, ${origin} AS origin
       FROM orchestration_v2_projection_runtime_requests r
       LEFT JOIN orchestration_v2_projection_nodes n ON n.thread_id = r.thread_id AND n.node_id = r.node_id
       LEFT JOIN orchestration_v2_projection_messages m
@@ -315,54 +356,51 @@ const make = Effect.gen(function* () {
           (CASE WHEN r.kind = 'user_input' THEN 'async-answer:' ELSE 'approval-feedback:' END) || r.runtime_request_id
         AND m.role = 'user' AND json_extract(m.payload_json, '$.createdBy') = 'user'
       WHERE r.thread_id = ${id} AND r.status = 'resolved'
-        AND r.resolved_at >= ${DateTime.formatIso(assignment.createdAt)}
+        AND r.created_at >= ${DateTime.formatIso(first.createdAt)}
+        AND r.resolved_at IS NOT NULL
+        AND (${origin} IS NULL OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs owner
+          WHERE owner.thread_id=${id} AND owner.run_id=${origin}
+            AND owner.ordinal >= (SELECT ordinal FROM orchestration_v2_projection_runs
+              WHERE thread_id=${id} AND run_id=${first.runId})
+            AND NOT ${outsideAssignment(sql, id, sql`owner.run_id`, "review")}
+        ))
         AND (r.kind = 'user_input' OR json_extract(r.payload_json, '$.feedback') IS NOT NULL
           OR json_extract(r.payload_json, '$.decision') IN ('decline', 'cancel'))
-      ORDER BY r.resolved_at, r.runtime_request_id LIMIT 7`;
-    // A recovery message can resume a scheduled side session without itself
-    // carrying a task ID. Check the ancestry of the run and any attached answers.
-    const sources = [runId, ...replies.flatMap(({ origin }) => (origin ? [origin] : []))];
-    const excluded = yield* sql<{ source: RunId }>`
-      WITH RECURSIVE lineage(source, run_id) AS (
-        SELECT run_id, run_id FROM orchestration_v2_projection_runs
-          WHERE thread_id=${id} AND run_id IN ${sql.in(sources)}
-        UNION
-        SELECT l.source, COALESCE(json_extract(r.payload_json, '$.restartContinuationOfRunId'),
-          json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
-          json_extract(r.payload_json, '$.manualContinuationOfRunId'))
-        FROM lineage l JOIN orchestration_v2_projection_runs r ON r.run_id=l.run_id AND r.thread_id=${id}
-      )
-      SELECT DISTINCT l.source FROM lineage l
-      JOIN orchestration_v2_projection_runs r ON r.run_id=l.run_id AND r.thread_id=${id}
-      WHERE r.status IN ('rolled_back', 'cancelled', 'queued')
-        OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages m
-          WHERE m.thread_id=${id} AND m.run_id=l.run_id AND m.role='user'
-            AND json_extract(m.payload_json, '$.scheduledTaskId') IS NOT NULL)
-        OR EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items t
-          WHERE t.thread_id=${id} AND t.run_id=l.run_id AND t.type='user_message'
-            AND json_extract(t.payload_json, '$.scheduledTaskId') IS NOT NULL)`;
-    const outside = new Set(excluded.map(({ source }) => source));
-    if (outside.has(runId)) {
-      yield* save(row, "needsInput", "Start a direct assignment to continue.");
-      return;
+      ORDER BY r.resolved_at, r.runtime_request_id LIMIT ${maxResponses + 1}`;
+    // A status question does not revoke a prior correction. Keep answers in
+    // chronological order. A refusal on the current assignment always stops
+    // dispatch, and earlier refusals remain explicit constraints on later work.
+    const latest = DateTime.formatIso(assignment.createdAt);
+    const timeline = messages.map(({ createdAt, text }) => ({
+      at: DateTime.formatIso(createdAt),
+      text,
+    }));
+    for (const { at, denied, origin, answer } of replies) {
+      if (!origin || (at >= latest && (denied || !answer))) {
+        yield* save(row, "needsInput", "Check the latest decision before continuing.");
+        return;
+      }
+      timeline.push({
+        at,
+        text: denied
+          ? "User refused the previous request. Do not retry it. " + (answer ?? "")
+          : answer
+            ? "User response to a previous request: " + answer
+            : "Earlier answer unavailable. Do not infer consent or a choice.",
+      });
     }
-    const responses = replies.filter(({ origin }) => !origin || !outside.has(origin));
+    const instructions = timeline
+      .toSorted((a, b) => a.at.localeCompare(b.at))
+      .map(({ text }) => text);
+    if (bot) instructions.unshift(bot.instructions);
     if (
-      replies.length > 6 ||
-      responses.some(
-        ({ denied, answer, origin }) => denied || !origin || !answer || answer.length > 2400,
-      )
+      replies.length > maxResponses ||
+      instructions.reduce((size, text) => size + text.length, 0) > maxInstructionChars
     ) {
-      yield* save(row, "needsInput", "Check the latest decision before continuing.");
+      yield* save(row, "needsInput", overflow);
       return;
     }
-    const instructions = messages.map(({ text }) =>
-      text.length <= 2400 ? text : text.slice(0, 1200) + " … " + text.slice(-1200),
-    );
-    for (const { answer } of responses) {
-      if (answer) instructions.push("User response to a previous request: " + answer);
-    }
-    if (bot) instructions.unshift(bot.instructions.slice(0, 2400));
     const send = (text: string) =>
       lock(
         Effect.gen(function* () {
