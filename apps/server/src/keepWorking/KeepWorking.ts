@@ -212,8 +212,7 @@ const make = Effect.gen(function* () {
     // A failed capture may settle without publishing another run update.
     const capturing =
       shell.status === "completed" && (yield* orchestrator.hasUnsettledCheckpointCapture(id));
-    const background =
-      capturing ||
+    const registered =
       (shell.pendingBackgroundTasks?.length ?? 0) > 0 ||
       (shell.runningSubagentCount ?? 0) > 0 ||
       shell.pullRequests?.some((link) => !!link.watch) === true;
@@ -255,7 +254,7 @@ const make = Effect.gen(function* () {
         (!!bot && !canRun(bot)),
       busy: !!shell.activeRunId,
       snoozed: snooze > now,
-      background,
+      background: capturing || registered,
       failedTransient:
         failure?.retryable === true &&
         (failure.class === "transport_error" || failure.class === "provider_error"),
@@ -279,7 +278,7 @@ const make = Effect.gen(function* () {
       if (snooze > now) return;
       // Registered jobs can outlast many model checks. Wait locally without
       // dispatching a probe or reusing the model's deadline or dependency text.
-      if (row.last_action === "WAIT") {
+      if (registered && row.last_action === "WAIT") {
         row.last_action = "";
         row.wait_started_ms = null;
       }
@@ -290,9 +289,11 @@ const make = Effect.gen(function* () {
       } else {
         const interval =
           capturing && elapsed < minute ? 5000 : elapsed < 30 * minute ? minute : 5 * minute;
+        // A checkpoint only delays the review of an automatic check. Keep its
+        // deadline and mark it working so settlement cannot dispatch WAIT again.
         yield* save(
           row,
-          "waiting",
+          row.last_action === "WAIT" ? "working" : "waiting",
           "Background work",
           now + Math.min(interval, backgroundLimit - elapsed),
         );

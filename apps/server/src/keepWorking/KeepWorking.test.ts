@@ -21,6 +21,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -1506,3 +1507,61 @@ it.effect.each(["captured", "failed"] as const)(
     );
   },
 );
+
+it.effect("preserves the dependency deadline across a checkpoint on the automatic check", () => {
+  let reviews = 0;
+  return Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    yield* TestClock.adjust("125 seconds");
+    const run = (yield* readThread).runs[1]!;
+    const sink = yield* EventSink.EventSinkV2;
+    const outbox = yield* EffectOutboxV2;
+    const workerId = "checkpoint-worker";
+    const turn = Option.getOrThrow(yield* outbox.claimNext({ workerId, lane: "turns" }));
+    assert.isTrue(yield* outbox.succeed({ workerId, effectId: turn.id }));
+    const effectId = `effect:checkpoint.capture:${run.id}`;
+    const now = yield* DateTime.now;
+    yield* sink.writeWithEffects({
+      events: [
+        runEvent(
+          "event:check",
+          "run.updated",
+          { ...run, status: "completed", completedAt: now },
+          now,
+        ),
+      ],
+      effects: [
+        {
+          id: effectId,
+          commandId: CommandId.make(`command:${effectId}`),
+          threadId,
+          request: {
+            type: "checkpoint.capture",
+            runId: run.id,
+            scopeId: CheckpointScopeId.make("scope:check"),
+          },
+        },
+      ],
+    });
+    yield* outbox.claimNext({ workerId, lane: "housekeeping" });
+    yield* TestClock.adjust("18 minutes");
+    assert.equal(reviews, 1);
+    assert.isTrue(yield* outbox.succeed({ effectId, workerId }));
+    yield* TestClock.adjust("65 seconds");
+    const result = yield* control.get({ threadId });
+    assert.equal(reviews, 2);
+    assert.equal(result.status, "blocked");
+    assert.isNull(result.nextCheckAt);
+    assert.equal((yield* readThread).runs.length, 2);
+  }).pipe(
+    Effect.provide(
+      runtime(() =>
+        Effect.sync(() => {
+          reviews++;
+          return "WAIT Check build 42.";
+        }),
+      ),
+    ),
+  );
+});
