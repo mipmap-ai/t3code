@@ -38,6 +38,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer } from "effect/ai";
 
+import { makeTestAnalytics } from "../../../testkit/AnalyticsFixtures.ts";
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as ServerConfig from "../../config.ts";
@@ -468,14 +469,11 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
 it.effect("records Bot notification outcomes without alert or failure text", () =>
   Effect.gen(function* () {
     const events = yield* Queue.unbounded<{ event: string; properties: unknown }>();
+    const analytics = makeTestAnalytics((event, properties) =>
+      Queue.offer(events, { event, properties }),
+    );
     const layer = McpHttpServer.layerMessageToolkit.pipe(
-      Layer.provide(
-        Layer.succeed(AnalyticsService, {
-          record: (event, properties) => Queue.offer(events, { event, properties }),
-          recordOwners: () => Effect.void,
-          flush: Effect.void,
-        }),
-      ),
+      Layer.provide(Layer.succeed(AnalyticsService, analytics)),
       Layer.provide(
         Layer.succeed(UltraPush, {
           questionContext: () => Effect.succeed(null),
