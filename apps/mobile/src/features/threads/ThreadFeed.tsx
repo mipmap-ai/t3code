@@ -22,6 +22,7 @@ import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { ASSISTANT_CITATION_MAX_TEXT_LENGTH, type AssistantCitation } from "@t3tools/contracts";
 import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useWorkspaceSettledContentWidth } from "../layout/workspace-content-width";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import {
@@ -316,6 +317,7 @@ import {
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import {
   resolveThreadFeedReflowAnchor,
+  resolveThreadFeedReflowOffset,
   type ThreadFeedReflowAnchor,
   type ThreadWorkGroupScrollPosition,
 } from "./thread-feed-scroll-position";
@@ -3694,8 +3696,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     baseFontSize: appearance.baseFontSize,
     fontScale,
   });
+  const workspaceLayout = useAdaptiveWorkspaceLayout();
   const settledPaneWidth = useWorkspaceSettledContentWidth();
-  const splitLayout = (props.layoutVariant ?? "compact") !== "compact";
+  // Read split state from context when settled width comes from the workspace so width and
+  // horizontal padding update in the same commit instead of lagging a render through the host store.
+  const splitLayout =
+    settledPaneWidth !== null
+      ? workspaceLayout.layout.usesSplitView
+      : (props.layoutVariant ?? "compact") !== "compact";
   const [initialSplitViewport] = useState(() =>
     splitLayout && lastSplitViewport?.windowWidth === windowWidth ? lastSplitViewport : null,
   );
@@ -3711,9 +3719,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const disclosureSettleFrameRef = useRef<number | null>(null);
   const disclosureSettleSecondFrameRef = useRef<number | null>(null);
   const reflowAnchorRef = useRef<
-    (ThreadFeedReflowAnchor & { readonly rowTopOffset: number }) | null
+    | (ThreadFeedReflowAnchor & {
+        readonly rowTopOffset: number;
+        readonly scrollLength: number;
+      })
+    | null
   >(null);
   const reflowFrameRef = useRef<number | null>(null);
+  const reflowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reduceMotion = useReduceMotionEnabled();
   const [interactionState, setInteractionState] = useState<{
     readonly copiedRowId: string | null;
@@ -4642,7 +4655,25 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const jumpIndex = jumpReady
     ? presentedFeed.findIndex((entry) => threadFeedEntryMatchesSource(entry, jumpToMessageId))
     : null;
+  const cancelReflow = () => {
+    reflowAnchorRef.current = null;
+    if (reflowFrameRef.current !== null) {
+      cancelAnimationFrame(reflowFrameRef.current);
+      reflowFrameRef.current = null;
+    }
+    if (reflowTimerRef.current !== null) {
+      clearTimeout(reflowTimerRef.current);
+      reflowTimerRef.current = null;
+    }
+    reflowScrollPendingRef.current = false;
+    if (reflowSettleFrameRef.current !== null) {
+      cancelAnimationFrame(reflowSettleFrameRef.current);
+      reflowSettleFrameRef.current = null;
+    }
+  };
+  const cancelReflowEvent = useEffectEvent(() => cancelReflow());
   const landJump = useEffectEvent((index: number) => {
+    cancelReflowEvent();
     const list = listRef.current;
     if (!list) return;
     let cancelled = false;
@@ -4696,6 +4727,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           ),
         offset: () => listRef.current?.getState().scroll ?? 0,
         scrollBy: (delta) => {
+          cancelReflowEvent();
           const list = listRef.current;
           if (list)
             void list.scrollToOffset({
@@ -4869,14 +4901,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       if (autoLoadThreadKeyRef.current !== snapshot.threadKey) {
         autoLoadThreadKeyRef.current = snapshot.threadKey;
         isDraggingRef.current = false;
-        reflowScrollPendingRef.current = false;
+        cancelReflowEvent();
         if (autoLoadSettleFrameRef.current !== null) {
           cancelAnimationFrame(autoLoadSettleFrameRef.current);
           autoLoadSettleFrameRef.current = null;
-        }
-        if (reflowSettleFrameRef.current !== null) {
-          cancelAnimationFrame(reflowSettleFrameRef.current);
-          reflowSettleFrameRef.current = null;
         }
         historyAutoLoadRef.current = transitionThreadHistoryAutoLoad(historyAutoLoadRef.current, {
           type: "reset",
@@ -4957,6 +4985,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
       }
       if (reflowFrameRef.current !== null) cancelAnimationFrame(reflowFrameRef.current);
+      if (reflowTimerRef.current !== null) clearTimeout(reflowTimerRef.current);
     },
     [],
   );
@@ -4991,6 +5020,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   };
 
   const preserveDisclosurePosition = (anchorKey: string, pauseLiveFollow = false) => {
+    cancelReflow();
     const list = listRef.current;
     const working = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
     if (list && (pauseLiveFollow || !(working && list.getState().isFollowingEnd))) {
@@ -5032,23 +5062,48 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
   };
 
-  const handleItemSizeChanged = (info: { readonly itemKey: string; readonly size: number }) => {
+  const handleItemSizeChanged = () => {
     if (disclosureMotionRef.current && !disclosureMotionRef.current.playing) {
       settleDisclosureAfterLayout();
     }
     const reflowAnchor = reflowAnchorRef.current;
-    if (reflowAnchor?.key !== info.itemKey) return;
-    // Positions update after this callback; correct once the batch has settled.
+    if (!reflowAnchor) return;
+    // Rows above and around the anchor re-measure across layout passes; keep correcting on rAF
+    // until the reflow settles, and re-anchor LegendList after each scroll adjustment.
     if (reflowFrameRef.current !== null) cancelAnimationFrame(reflowFrameRef.current);
     reflowFrameRef.current = requestAnimationFrame(() => {
       reflowFrameRef.current = null;
       const list = listRef.current;
       if (reflowAnchorRef.current !== reflowAnchor || !list) return;
-      reflowAnchorRef.current = null;
       const state = list.getState();
+      if (state.isFollowingEnd) {
+        cancelReflow();
+        return;
+      }
       const position = state.positionByKey(reflowAnchor.key);
       const size = state.sizes.get(reflowAnchor.key);
       if (position === undefined || size === undefined) return;
+      const minOffset = -contentTopInsetOffset;
+      const maxOffset = Math.max(minOffset, state.contentLength - state.scrollLength);
+      const targetOffset = resolveThreadFeedReflowOffset({
+        position,
+        size,
+        anchor: reflowAnchor,
+        rowTopOffset: reflowAnchor.rowTopOffset,
+        previousScrollLength: reflowAnchor.scrollLength,
+        scrollLength: state.scrollLength,
+        contentLength: state.contentLength,
+        minOffset,
+      });
+      const landsAtEnd = maxOffset - targetOffset <= 1;
+      if (Math.abs(targetOffset - state.scroll) <= 1) {
+        if (landsAtEnd) {
+          list.cancelScroll();
+          cancelReflow();
+          dispatchHistoryAutoLoad("sync");
+        }
+        return;
+      }
       reflowScrollPendingRef.current = true;
       dispatchHistoryAutoLoad("sync");
       if (reflowSettleFrameRef.current !== null) {
@@ -5057,11 +5112,21 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       }
       void Promise.resolve(
         list.scrollToOffset({
-          offset:
-            position + reflowAnchor.rowTopOffset + reflowAnchor.ratio * (size - reflowAnchor.size),
+          offset: targetOffset,
           animated: false,
         }),
       ).finally(() => {
+        if (reflowAnchorRef.current === reflowAnchor && listRef.current === list) {
+          if (landsAtEnd || list.getState().isAtEnd) {
+            reflowAnchorRef.current = null;
+            if (reflowTimerRef.current !== null) {
+              clearTimeout(reflowTimerRef.current);
+              reflowTimerRef.current = null;
+            }
+          } else {
+            list.anchorVisibleContent({ key: reflowAnchor.key });
+          }
+        }
         if (!reflowScrollPendingRef.current) return;
         reflowSettleFrameRef.current = requestAnimationFrame(() => {
           reflowSettleFrameRef.current = null;
@@ -5240,14 +5305,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     // Rows re-wrap, so MVCP's hold on the first visible row's top would let a long message above
     // the reading line move the passage being read. Take the row under the line while the list
     // still has the old sizes, and put the same part of it back on the line once it re-measures.
-    reflowAnchorRef.current = null;
+    cancelReflowEvent();
     let reflowAnchor: ThreadFeedReflowAnchor | undefined;
     if (list && (previous.textSizeKey !== textSizeKey || previous.contentWidth !== contentWidth)) {
       const state = list.getState();
-      const first =
-        state.isFollowingEnd || state.isAtEnd || state.isAtStart
-          ? undefined
-          : list.anchorVisibleContent({ hold: false });
+      const atStickyEdge = state.isAtStart || state.isAtEnd || state.isFollowingEnd;
+      const first = atStickyEdge ? undefined : list.anchorVisibleContent({ hold: false });
       const firstPosition = first && state.positionByKey(first.key);
       if (first && firstPosition !== undefined) {
         const readingLine = anchorTopInset + (state.scrollLength - anchorTopInset) / 2;
@@ -5270,11 +5333,19 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       const state = list.getState();
       const position = state.positionByKey(reflowAnchor.key);
       if (position !== undefined) {
-        const anchor = { ...reflowAnchor, rowTopOffset: state.scroll - position };
+        const anchor = {
+          ...reflowAnchor,
+          rowTopOffset: state.scroll - position,
+          scrollLength: state.scrollLength,
+        };
         reflowAnchorRef.current = anchor;
-        // A row whose height did not change never reports; don't let a later change use this anchor.
-        setTimeout(() => {
-          if (reflowAnchorRef.current === anchor) reflowAnchorRef.current = null;
+        // Stop adjusting once the width-change re-measurement burst has settled.
+        reflowTimerRef.current = setTimeout(() => {
+          if (reflowAnchorRef.current === anchor) {
+            reflowAnchorRef.current = null;
+            reflowTimerRef.current = null;
+            dispatchHistoryAutoLoadEvent("sync");
+          }
         }, REFLOW_ANCHOR_TTL_MS);
       }
     }
@@ -5427,7 +5498,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             rows at their old offsets until their measurements came back. */}
         <View
           className="flex-1"
-          style={splitLayout && viewportWidth > 0 ? { width: viewportWidth } : undefined}
+          style={splitLayout && viewportWidth > 0 ? { width: viewportWidth } : { width: "100%" }}
         >
           {perfProbe && !settling && props.feed.length > 0 ? (
             <PerfContentMark key={feedThreadKey} probe={perfProbe} thread={feedThreadKey} />
@@ -5513,13 +5584,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 Platform.OS === "ios" && KeyboardController.isVisible()
                   ? event.nativeEvent.contentOffset.y
                   : null;
-              reflowAnchorRef.current = null;
+              cancelReflow();
               markReadAloudUserScroll();
-              reflowScrollPendingRef.current = false;
-              if (reflowSettleFrameRef.current !== null) {
-                cancelAnimationFrame(reflowSettleFrameRef.current);
-                reflowSettleFrameRef.current = null;
-              }
             }}
             onScrollEndDrag={() => {
               isDraggingRef.current = false;

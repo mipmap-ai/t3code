@@ -8,11 +8,14 @@ import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { HomeProjectSortOrder } from "./homeThreadList";
+import type { SupernovaThreadFilter } from "../supernova/supernovaWorkspace.logic";
 
 export interface HomeListOptions {
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
   readonly projectSortOrder: HomeProjectSortOrder;
+  readonly supernovaFilter: SupernovaThreadFilter;
+  readonly selectedTagKey: string | null;
 }
 
 export interface ResolvedHomeListOptions extends HomeListOptions {
@@ -27,6 +30,8 @@ function defaultHomeListOptions(filters?: ThreadListFilters): HomeListOptions {
       DEFAULT_SIDEBAR_PROJECT_SORT_ORDER === "manual"
         ? "updated_at"
         : DEFAULT_SIDEBAR_PROJECT_SORT_ORDER,
+    supernovaFilter: "all",
+    selectedTagKey: null,
   };
 }
 
@@ -102,10 +107,18 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
   const setProjectSortOrder = (value: HomeProjectSortOrder) => {
     updateOptions({ projectSortOrder: value });
   };
+  const setSupernovaFilter = (value: SupernovaThreadFilter) => {
+    updateOptions({ supernovaFilter: value });
+  };
+  const setSelectedTagKey = (value: string | null) => {
+    updateOptions({ selectedTagKey: value });
+  };
   return {
     options: resolvedOptions,
     setSelectedEnvironmentId,
     setSelectedProjectKey,
     setProjectSortOrder,
+    setSupernovaFilter,
+    setSelectedTagKey,
   } as const;
 }
