@@ -776,11 +776,12 @@ function makeClaudeDescendantTracker(cliPid: number, reader: ProcessIdentity.Pro
   const record = (table: ClaudeProcessTable, cliRunning: boolean) => {
     // An empty table means the read failed. Keep the previous observations for a later read.
     if (table.byPid.size === 0) return;
-    const roots: Array<number> = [...commands];
+    const roots: Array<number> = [];
     if (cliRunning && isCli()) {
       cliStartSeconds = table.byPid.get(cliPid)?.startTimeSeconds ?? cliStartSeconds;
       roots.push(cliPid);
     }
+    roots.push(...commands);
     for (const [pid, row] of tracked) {
       const current = table.byPid.get(pid);
       if (

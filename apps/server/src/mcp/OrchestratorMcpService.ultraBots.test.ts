@@ -700,6 +700,7 @@ it.effect(
         run: { id: RunId.make(`run:sent:${dispatched.length}`), status: "queued" },
         message: { id: input.messageId },
         delivery: "queued",
+        dispatch: { sequence: dispatched.length, storedEvents: [], replayed: false },
       } as never);
     });
 
