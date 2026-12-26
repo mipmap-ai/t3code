@@ -12,10 +12,13 @@ import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThr
  * Opens a thread that a link or chip in `viaEnvironmentId` points at: in place when this app is
  * connected to its environment, else read-only through `viaEnvironmentId`'s link to it.
  */
-export function useOpenThreadLink(viaEnvironmentId: EnvironmentId | null) {
+export function useOpenThreadLink(
+  viaEnvironmentId: EnvironmentId | null,
+  presentation: "adaptive" | "screen" = "adaptive",
+) {
   const registry = useContext(RegistryContext);
-  const openThread = useOpenLinkedThread();
-  const openLinkedRead = useOpenLinkedThreadRead();
+  const openThread = useOpenLinkedThread(presentation);
+  const openLinkedRead = useOpenLinkedThreadRead(presentation);
   const linkedName = useLinkedEnvironmentNameReader(viaEnvironmentId);
   return (thread: ScopedThreadRef, title: string | null = null) => {
     const label = linkedName(thread.environmentId);

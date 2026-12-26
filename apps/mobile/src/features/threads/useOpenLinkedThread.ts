@@ -10,19 +10,20 @@ import {
   useOpenThreadInspector,
 } from "./thread-inspector-navigation";
 
-export function useOpenLinkedThread() {
+export function useOpenLinkedThread(presentation: "adaptive" | "screen" = "adaptive") {
   const navigation = useNavigation();
   const route = useRoute<Route<string, { environmentId?: string; threadId?: string }>>();
   const openInspector = useOpenThreadInspector();
   const openInInspector = use(ThreadInspectorNavigationContext);
   return (target: { readonly environmentId: string; readonly threadId: string }) => {
-    if (openInInspector) {
+    if (presentation === "adaptive" && openInInspector) {
       openInInspector({ type: "thread", ...target });
       return;
     }
     const state = navigation.getState();
     const step = state ? linkedThreadStep(state, target) : "push";
     if (
+      presentation === "adaptive" &&
       step === "push" &&
       route.name === "Thread" &&
       route.params?.environmentId &&
@@ -43,7 +44,7 @@ export function useOpenLinkedThread() {
  * inspector where the layout has one, as subagents and side chats do, else as its own screen.
  * `source` is the thread it opens from when the caller is not that thread's own screen.
  */
-export function useOpenLinkedThreadRead() {
+export function useOpenLinkedThreadRead(presentation: "adaptive" | "screen" = "adaptive") {
   const navigation = useNavigation();
   const route = useRoute<Route<string, { environmentId?: string; threadId?: string }>>();
   const openInspector = useOpenThreadInspector();
@@ -72,7 +73,7 @@ export function useOpenLinkedThreadRead() {
         ...(params.title === undefined ? {} : { title: params.title }),
       },
     };
-    if (openInInspector) {
+    if (presentation === "adaptive" && openInInspector) {
       openInInspector(target);
       return;
     }
@@ -81,7 +82,7 @@ export function useOpenLinkedThreadRead() {
       (route.name === "Thread" && route.params?.environmentId && route.params.threadId
         ? { environmentId: route.params.environmentId, threadId: route.params.threadId }
         : null);
-    if (source !== null && openInspector(source, target)) return;
+    if (presentation === "adaptive" && source !== null && openInspector(source, target)) return;
     navigation.dispatch(
       options?.replace
         ? StackActions.replace("LinkedThread", params)

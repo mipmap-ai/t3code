@@ -114,6 +114,7 @@ import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./T
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
 import { GitOverviewSheet } from "./git/GitOverviewSheet";
+import { ThreadStatusInspector, ThreadStatusShortcut } from "./ThreadStatusMap";
 import { ThreadAgentsSheet, useThreadHasSubagents } from "./ThreadAgentsSheet";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -1174,7 +1175,7 @@ function ThreadRouteContent(
       : {
           active: inspectorMode,
           resetKeys: [routeThreadIdentity, selectedThreadCwd],
-          narrowColumn: inspectorMode === "bot",
+          narrowColumn: inspectorMode === "bot" || inspectorMode === "status",
           panes: [
             ...(inspectorMode === "preview"
               ? [
@@ -1187,6 +1188,20 @@ function ThreadRouteContent(
             { key: "files", render: renderFilesInspector, prewarm: true },
             { key: "git", render: renderGitInspector, prewarm: true },
             { key: "agents", render: renderAgentsInspector },
+            {
+              key: "status",
+              render: () =>
+                inspectorMode === "status" && selectedThread ? (
+                  <ThreadStatusInspector
+                    key={routeThreadIdentity}
+                    thread={{
+                      environmentId: selectedThread.environmentId,
+                      threadId: selectedThread.id,
+                    }}
+                    close={toggleAuxiliaryPane}
+                  />
+                ) : null,
+            },
             ...(botSettingsTarget ? [{ key: "bot", render: renderBotSettingsInspector }] : []),
             ...(props.renderInspector ? [{ key: "route", render: props.renderInspector }] : []),
           ],
@@ -1749,14 +1764,29 @@ function ThreadRouteContent(
           )
         }
         headerAccessory={
-          !props.inspectorPresentation && selectedThread.tags && selectedThread.tags.length > 0 ? (
-            <View className="border-b border-border/60 bg-header px-4 pb-2 pt-0.5">
-              <ThreadTagPills
-                maxVisible={6}
-                onPress={() => setTagsSheetOpen(true)}
-                tags={selectedThread.tags}
+          !props.inspectorPresentation ? (
+            <>
+              <ThreadStatusShortcut
+                thread={{
+                  environmentId: selectedThread.environmentId,
+                  threadId: selectedThread.id,
+                }}
+                onPress={() => {
+                  navigation.setParams({ inspector: undefined });
+                  setChosenInspectorMode("status");
+                  showInspector({ narrowColumn: true });
+                }}
               />
-            </View>
+              {selectedThread.tags && selectedThread.tags.length > 0 ? (
+                <View className="border-b border-border/60 bg-header px-4 pb-2 pt-0.5">
+                  <ThreadTagPills
+                    maxVisible={6}
+                    onPress={() => setTagsSheetOpen(true)}
+                    tags={selectedThread.tags}
+                  />
+                </View>
+              ) : null}
+            </>
           ) : null
         }
         canOperateThread={canOperateThread}
