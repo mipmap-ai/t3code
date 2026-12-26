@@ -378,7 +378,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           }),
       ),
     );
+  const reply = nativeGeneration.generateBotReply;
   const textGeneration: ProviderInstance["textGeneration"] = {
+    ...(reply && { generateBotReply: (value) => protect("generateBotReply", reply(value)) }),
     generateCommitMessage: (value) =>
       protect("generateCommitMessage", nativeGeneration.generateCommitMessage(value)),
     generatePrContent: (value) =>

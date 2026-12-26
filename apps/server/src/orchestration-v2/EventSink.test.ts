@@ -372,6 +372,113 @@ it.effect("skips a project command's pre-commit write when a thread command owns
   }).pipe(Effect.provide(layer)),
 );
 
+const responseEchoes = [
+  {
+    kind: "command",
+    response: { decision: "decline", feedback: "Keep the files." },
+    status: "resolved",
+  },
+  { kind: "permission", response: { decision: "decline" }, status: "cancelled" },
+  { kind: "permission", response: { decision: "decline" }, status: "expired" },
+  { kind: "permission", response: { decision: "accept" }, status: "resolved" },
+  { kind: "user_input", response: { decision: "cancel" }, status: "resolved" },
+  { kind: "user_input", response: { answers: { colour: "Green" } }, status: "resolved" },
+] as const;
+
+it.effect.each(
+  responseEchoes.flatMap((example) =>
+    [
+      { mode: "separate writes", priorWrites: 3 },
+      { mode: "batch on existing thread", priorWrites: 1 },
+      { mode: "batch creating thread", priorWrites: 0 },
+    ].map((scenario) => ({ ...example, ...scenario })),
+  ),
+)(
+  "preserves a live $kind response and its time across the $status echo ($mode)",
+  ({ kind, response, status, priorWrites }) =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:echo");
+      const request: OrchestrationV2RuntimeRequest = {
+        id: RuntimeRequestId.make("request:echo"),
+        nodeId: NodeId.make("node:echo"),
+        providerTurnId: ProviderTurnId.make("turn:echo"),
+        nativeRequestRef: null,
+        kind,
+        status: "pending",
+        responseCapability: {
+          type: "live",
+          providerSessionId: ProviderSessionId.make("session:echo"),
+          supportsFeedback: true,
+        },
+        createdAt: now,
+        resolvedAt: null,
+      };
+      const update = (
+        id: string,
+        payload: OrchestrationV2RuntimeRequest,
+      ): OrchestrationV2DomainEvent => ({
+        id: EventId.make(id),
+        type: "runtime-request.updated",
+        threadId,
+        occurredAt: payload.resolvedAt ?? now,
+        payload,
+      });
+      const recorded = {
+        ...request,
+        ...response,
+        status: "resolved" as const,
+        resolvedAt: DateTime.add(now, { seconds: 1 }),
+      };
+      // Pi and OpenCode emit their original pending snapshot after the response commits.
+      const echo = {
+        ...request,
+        status,
+        resolvedAt: DateTime.add(now, { seconds: 5 }),
+        ...(status === "expired" || (status === "resolved" && kind === "permission")
+          ? { responseCapability: { type: "not_resumable" as const, reason: "Session ended." } }
+          : {}),
+      };
+      const initial = [
+        threadCreatedEvent("thread", makeThread(threadId, now), now),
+        update("ask", request),
+        update("respond", recorded),
+      ];
+      for (const event of initial.slice(0, priorWrites)) {
+        yield* sink.write({ events: [event] });
+      }
+      const stored = yield* sink.write({
+        events: [...initial.slice(priorWrites), update("echo", echo)],
+      });
+      assert.deepEqual(stored.at(-1)?.event.payload, recorded);
+      assert.deepEqual(yield* projections.getRuntimeRequest(threadId, request.id), recorded);
+
+      // A different native request or live session must never inherit an earlier response.
+      const replacement = {
+        ...echo,
+        nativeRequestRef: {
+          driver: TEST_PROVIDER_DRIVER,
+          nativeId: "other",
+          strength: "strong" as const,
+        },
+      };
+      yield* sink.write({ events: [update("replacement", replacement)] });
+      assert.deepEqual(yield* projections.getRuntimeRequest(threadId, request.id), replacement);
+      yield* sink.write({ events: [update("restore", recorded)] });
+      const other = {
+        ...echo,
+        responseCapability: {
+          type: "live" as const,
+          providerSessionId: ProviderSessionId.make("session:other"),
+        },
+      };
+      yield* sink.write({ events: [update("other", other)] });
+      assert.deepEqual(yield* projections.getRuntimeRequest(threadId, request.id), other);
+    }).pipe(Effect.provide(layer)),
+);
+
 it.effect("drops a turn-end cancellation of a question answered after the terminal read it", () =>
   Effect.gen(function* () {
     const sink = yield* EventSink.EventSinkV2;
@@ -550,6 +657,125 @@ const {
   layerCommandReceiptStore,
   layerAll: layerTest,
 } = makePersistenceLayers();
+
+it.effect("persists Keep working lifecycle decisions without a live subscriber", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const until = DateTime.add(now, { hours: 12 });
+    const arm = Effect.fnUntraced(function* (name: string) {
+      const thread = makeThread(ThreadId.make(name), now);
+      yield* sink.write({ events: [threadCreatedEvent("create:" + name, thread)] });
+      yield* sql`INSERT INTO ultra_keep_working VALUES
+        (${thread.id}, 'original', NULL, 'waiting', '', ${DateTime.toEpochMillis(now)}, 0, '', 0, NULL)`;
+      return thread;
+    });
+    yield* arm("unrelated");
+    for (const type of ["thread.archived", "thread.settled", "thread.deleted"] as const) {
+      const thread = yield* arm(type);
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make(type),
+            threadId: thread.id,
+            type,
+            occurredAt: now,
+            payload: {
+              ...thread,
+              ...(type === "thread.archived"
+                ? { archivedAt: now }
+                : type === "thread.deleted"
+                  ? { deletedAt: now }
+                  : { settledOverride: "settled" as const, settledAt: now }),
+            },
+          },
+        ],
+      });
+    }
+    const rollback = yield* arm("rollback");
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("rollback"),
+          threadId: rollback.id,
+          type: "checkpoint.rollback-requested",
+          occurredAt: now,
+          payload: {
+            scopeId: CheckpointScopeId.make("scope"),
+            checkpointId: CheckpointId.make("checkpoint"),
+            requestedAt: now,
+          },
+        },
+      ],
+    });
+    const sleeping = yield* arm("sleeping");
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("snooze"),
+          threadId: sleeping.id,
+          type: "thread.snoozed",
+          occurredAt: now,
+          payload: { ...sleeping, snoozedUntil: until, snoozedAt: now },
+        },
+      ],
+    });
+    const snapshot = sql<{
+      thread_id: string;
+      generation: string;
+      due_ms: number;
+    }>`SELECT thread_id, generation, due_ms FROM ultra_keep_working ORDER BY thread_id`;
+    const rows = yield* snapshot;
+    assert.deepEqual(
+      rows.map((row) => row.thread_id),
+      ["sleeping", "unrelated"],
+    );
+    assert.equal(rows[1]?.generation, "original");
+    assert.notEqual(rows[0]?.generation, "original");
+    assert.equal(rows[0]?.due_ms, DateTime.toEpochMillis(now));
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("wake"),
+          threadId: sleeping.id,
+          type: "thread.unsnoozed",
+          occurredAt: now,
+          payload: sleeping,
+        },
+      ],
+    });
+    const [awake, other] = yield* snapshot;
+    assert.equal(awake?.due_ms, DateTime.toEpochMillis(now));
+    assert.equal(awake?.generation, rows[0]?.generation);
+    assert.deepEqual(other, rows[1]);
+    // A group can snooze a thread, and pinning it can end the snooze early.
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("group"),
+          threadId: sleeping.id,
+          type: "thread.tags-updated",
+          occurredAt: now,
+          payload: { ...sleeping, snoozedUntil: until, snoozedAt: now },
+        },
+      ],
+    });
+    assert.notEqual((yield* snapshot)[0]?.generation, awake?.generation);
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("pin"),
+          threadId: sleeping.id,
+          type: "thread.pinned",
+          occurredAt: now,
+          payload: { ...sleeping, pinnedAt: now, lastSnoozeWakeAt: now },
+        },
+      ],
+    });
+    assert.equal((yield* snapshot)[0]?.due_ms, DateTime.toEpochMillis(now));
+  }).pipe(Effect.provide(Layer.fresh(layerTest))),
+);
 
 describe("EventSinkV2 batching and isolation", () => {
   it.effect(

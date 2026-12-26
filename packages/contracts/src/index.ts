@@ -55,6 +55,7 @@ export * from "./threadSearch.ts";
 export * from "./tstackLoops.ts";
 export * from "./threadTags.ts";
 export * from "./threadTitle.ts";
+export * from "./keepWorking.ts";
 export * from "./turnBookmarks.ts";
 export * from "./t3ProjectFile.ts";
 export * from "./editor.ts";

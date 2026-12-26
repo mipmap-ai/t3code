@@ -1,3 +1,4 @@
+import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -6,11 +7,13 @@ import {
   ProjectId,
   ThreadId,
   type AuthSessionState,
+  type KeepWorkingSnapshot,
   type ScopedThreadRef,
   ThreadIssueLink,
   type ThreadPullRequestLink,
   type VcsRef,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -27,6 +30,8 @@ const state = vi.hoisted(() => ({
   issues: [] as unknown[],
   configLoaded: true,
   configAtom: null as unknown,
+  keepWorking: null as unknown,
+  recordChange: vi.fn(),
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
@@ -121,11 +126,27 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
 });
 vi.mock(import("~/state/server"), async (importOriginal) => {
   const actual = await importOriginal();
+  const allowed = Atom.make(true);
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: (() => state.configAtom) as never,
+      keepWorking: (() => state.keepWorking) as never,
+      setKeepWorking: {
+        ...actual.serverEnvironment.setKeepWorking,
+        permissionAtom: () => allowed,
+        run: (_registry, target) =>
+          Effect.sync(() => {
+            state.recordChange(target);
+            return {
+              ...target.input,
+              status: target.input.enabled ? "queued" : "off",
+              detail: "",
+              nextCheckAt: null,
+            } as const;
+          }),
+      },
     },
   };
 });
@@ -210,6 +231,7 @@ function setup(input: {
   pullRequests?: ThreadPullRequestLink[];
   issues?: ThreadIssueLink[];
   configLoaded?: boolean;
+  supportsKeepWorking?: boolean;
   hasServerThread?: boolean;
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
   workingTree?: { insertions: number; deletions: number };
@@ -225,6 +247,7 @@ function setup(input: {
       ? {
           scratchWorkspaceRoot: SCRATCH_ROOT,
           environment: { capabilities: { pullRequests: true } },
+          keepWorking: input.supportsKeepWorking,
           settings: {},
         }
       : undefined,
@@ -466,4 +489,57 @@ it("lists a linked issue when the project root is not a repository", async () =>
   await expect
     .element(page.getByRole("link", { name: "Issue PROJ-7: Linked from a plain folder" }))
     .toBeInTheDocument();
+});
+
+it("targets the current thread, follows host updates and can turn off during a wait", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/plain",
+    folder: "/work/plain",
+    supportsKeepWorking: true,
+  });
+  const initial: KeepWorkingSnapshot = {
+    threadId: threadRef.threadId,
+    enabled: false,
+    status: "off",
+    detail: "",
+    nextCheckAt: null,
+  };
+  const snapshot = Atom.make<AsyncResult.AsyncResult<KeepWorkingSnapshot, Error>>(
+    AsyncResult.success(initial),
+  );
+  state.keepWorking = snapshot;
+  await using _screen = await render(<Panel fixture={fixture} />);
+  const control = page.getByRole("checkbox", { name: "Keep working" });
+  await expect.element(control).not.toBeChecked();
+  await expect.element(control).toHaveAccessibleDescription(/Extra model calls/);
+  await control.click();
+  expect(state.recordChange).toHaveBeenCalledWith({
+    environmentId: threadRef.environmentId,
+    input: { threadId: threadRef.threadId, enabled: true },
+  });
+  appAtomRegistry.set(
+    snapshot,
+    AsyncResult.success<KeepWorkingSnapshot>({
+      ...initial,
+      enabled: true,
+      status: "waiting",
+      detail: "Build 42",
+      nextCheckAt: "2026-11-01T02:00:00Z",
+    }),
+  );
+  await expect.element(control).toBeChecked();
+  await expect.element(control).toHaveAccessibleDescription(/Waiting · Build 42 · Next check/);
+  await control.click();
+  expect(state.recordChange).toHaveBeenLastCalledWith({
+    environmentId: threadRef.environmentId,
+    input: { threadId: threadRef.threadId, enabled: false },
+  });
+  appAtomRegistry.set(snapshot, AsyncResult.initial(true));
+  await expect.element(control).not.toBeInTheDocument();
+  appAtomRegistry.set(snapshot, AsyncResult.failure(Cause.fail(new Error("Host unavailable"))));
+  await expect.element(page.getByText("Host unavailable")).toBeInTheDocument();
+  await expect.element(control).not.toBeInTheDocument();
+  appAtomRegistry.set(snapshot, AsyncResult.success(initial));
+  await expect.element(control).not.toBeChecked();
+  expect(state.recordChange).toHaveBeenCalledTimes(2);
 });

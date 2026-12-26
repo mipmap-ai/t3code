@@ -156,6 +156,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.scheduledTasksDelete]: "scheduledTasks",
   [WS_METHODS.scheduledTasksRunNow]: "scheduledTasks",
   [WS_METHODS.scheduledTasksRotateWebhookToken]: "scheduledTasks",
+  [WS_METHODS.keepWorkingGet]: "keepWorking",
+  [WS_METHODS.keepWorkingSet]: "keepWorking",
   [WS_METHODS.turnBookmarksSubscribe]: "turnBookmarks",
   [WS_METHODS.turnBookmarksUpsert]: "turnBookmarks",
   [WS_METHODS.turnBookmarksRemove]: "turnBookmarks",

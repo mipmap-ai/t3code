@@ -153,6 +153,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.scheduledTasksSubscribe]: AuthOrchestrationReadScope,
   // Counts, ids and closed codes only: the same audience that sees the Bot list.
   [WS_METHODS.botsFleet]: AuthOrchestrationReadScope,
+  [WS_METHODS.keepWorkingGet]: AuthOrchestrationReadScope,
   [WS_METHODS.turnBookmarksSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.homeWidgetsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,

@@ -146,6 +146,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
@@ -207,7 +208,7 @@ import {
   isBufferedProviderNotification,
   isUndeliveredMailboxSteer,
 } from "./NotificationMailbox.ts";
-import { EventSinkV2 } from "./EventSink.ts";
+import { EventSinkV2, type KeepWorkingProgress } from "./EventSink.ts";
 import {
   decideGuestMessageSend,
   guestShareAfterCancelledSend,
@@ -505,8 +506,15 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
 };
+// The server attaches the point at which it began reviewing the thread. This
+// precondition is internal and must not be accepted from wire commands.
+export type ServerDispatchCommand = OrchestrationV2ServerCommand & {
+  readonly keepWorkingReviewSequence?: number;
+  readonly keepWorkingGeneration?: string;
+  readonly keepWorkingProgress?: KeepWorkingProgress;
+};
 type DispatchCommand =
-  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
+  | Exclude<ServerDispatchCommand, { readonly type: "run.interrupt" }>
   | RunInterruptCommand;
 
 export interface OrchestratorV2DispatchResult {
@@ -517,6 +525,7 @@ export interface OrchestratorV2DispatchResult {
 }
 
 export interface OrchestratorV2Shape {
+  readonly disarmKeepWorking: EventSinkV2["Service"]["disarmKeepWorking"];
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
@@ -8599,7 +8608,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const directBot = isDirectUserInitiatedMessage(requested)
       ? yield* projectionStore.getBotMessageModel(requested).pipe(mapDispatchError(requested))
       : undefined;
-    const command =
+    let command =
       directBot === undefined
         ? requested
         : {
@@ -8610,6 +8619,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
+      command.keepWorkingAfterRunId,
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
@@ -8638,6 +8648,82 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    if (command.keepWorkingAfterRunId !== undefined) {
+      const shell = threadShellFromProjection(projection);
+      if (
+        command.creationSource !== "server" ||
+        !isBotJobContinuation(command) ||
+        command.dispatchMode.type !== "start_immediately" ||
+        command.notification !== undefined ||
+        command.idleCompaction !== undefined ||
+        command.delegatedCompletion !== undefined ||
+        shell.interactionMode === "plan" ||
+        shell.handoff?.state === "pending" ||
+        shell.latestRunId !== command.keepWorkingAfterRunId ||
+        (shell.status !== "completed" && shell.status !== "failed") ||
+        shell.activeRunId !== null ||
+        shell.archivedAt !== null ||
+        shell.deletedAt !== null ||
+        shell.settledOverride === "settled" ||
+        shell.goal?.status === "active" ||
+        shell.hasActionableProposedPlan ||
+        shell.latestRunStopRequested ||
+        shell.pendingRuntimeRequest !== null ||
+        (shell.snoozedUntil !== null &&
+          shell.snoozedUntil !== undefined &&
+          DateTime.toEpochMillis(shell.snoozedUntil) >
+            DateTime.toEpochMillis(yield* DateTime.now)) ||
+        projection.runs.some(
+          (run) => isLiveRun(run) || run.status === "queued" || run.status === "waiting",
+        ) ||
+        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        (yield* stopReachedRun(command, command.threadId, command.keepWorkingAfterRunId))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The thread changed before Keep working could continue.",
+        });
+      }
+      const owner = yield* projectionStore
+        .getBotMessageModel(command)
+        .pipe(mapDispatchError(command));
+      const bot = owner?.bot;
+      if (
+        (projection.thread.botId !== undefined && projection.thread.botId !== bot?.id) ||
+        (bot !== undefined &&
+          (!bot.enabled ||
+            bot.projectId !== shell.projectId ||
+            bot.runtimeMode !== shell.runtimeMode ||
+            bot.interactionMode !== shell.interactionMode)) ||
+        (bot === undefined &&
+          (command.threadId.startsWith("thread:bot-chat:") ||
+            (yield* projectionStore
+              .isBotConversation(command.threadId)
+              .pipe(mapDispatchError(command)))))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The Bot changed before Keep working could continue.",
+        });
+      }
+      if (owner) {
+        const { selection } = yield* botModels.choose(owner.bot, owner.workspaceRoot);
+        // Resolving the fallback can wait on a workspace scan while the Bot is edited or removed.
+        const latest = yield* projectionStore
+          .getThreadBot(command.threadId)
+          .pipe(mapDispatchError(command));
+        if (!Equal.equals(owner.bot, latest)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The Bot changed before Keep working could continue.",
+          });
+        }
+        command = { ...command, modelSelection: selection };
+      }
+    }
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -19324,6 +19410,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadProjectMove(command, events, effects);
         break;
       case "message.dispatch": {
+        if (
+          command.keepWorkingAfterRunId !== undefined &&
+          (command.keepWorkingGeneration === undefined ||
+            command.keepWorkingReviewSequence === undefined)
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Keep working requires an enabled thread and a review position.",
+          });
+        }
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
         const guestSend =
@@ -19770,6 +19867,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    const review =
+      command.type === "message.dispatch" &&
+      command.keepWorkingAfterRunId !== undefined &&
+      command.keepWorkingGeneration !== undefined &&
+      command.keepWorkingReviewSequence !== undefined
+        ? {
+            keepWorkingReviewSequence: command.keepWorkingReviewSequence,
+            keepWorkingGeneration: command.keepWorkingGeneration,
+          }
+        : {};
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
       Effect.filterOrFail(
@@ -19838,6 +19945,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               commandId: command.commandId,
               threadId: commandThreadId(command),
               commandType: command.type,
+              ...review,
               rejectedAt,
               error:
                 userFacingDispatchErrorMessage(cause) ??
@@ -19928,6 +20036,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: commandThreadId(command),
         commandType: command.type,
         acceptedAt,
+        ...review,
+        ...(command.type === "message.dispatch" && command.keepWorkingProgress
+          ? { keepWorkingProgress: command.keepWorkingProgress }
+          : {}),
         events:
           cancelledTask === undefined
             ? plan.events
@@ -20904,6 +21016,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   return OrchestratorV2.of({
+    disarmKeepWorking: eventSink.disarmKeepWorking,
     resumeQueuedRuns,
     recoverDelegatedTasks,
     recoverDelegatedTask,

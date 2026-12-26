@@ -10,6 +10,21 @@ interface MobileFeatureCatalogEntry {
 // loaders here so upstream translations/*.json stay unmodified.
 const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
   {
+    feature: "keep-working",
+    load: {
+      de: () => require("./features/keep-working/de.json"),
+      es: () => require("./features/keep-working/es.json"),
+      fr: () => require("./features/keep-working/fr.json"),
+      ja: () => require("./features/keep-working/ja.json"),
+      ko: () => require("./features/keep-working/ko.json"),
+      pl: () => require("./features/keep-working/pl.json"),
+      "pt-BR": () => require("./features/keep-working/pt-BR.json"),
+      ru: () => require("./features/keep-working/ru.json"),
+      sv: () => require("./features/keep-working/sv.json"),
+      zh: () => require("./features/keep-working/zh.json"),
+    },
+  },
+  {
     feature: "thread-status-map",
     load: {
       de: () => require("./features/thread-status-map/de.json"),

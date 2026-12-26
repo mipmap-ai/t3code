@@ -457,7 +457,7 @@ export interface ThreadManagementServiceShape {
     threadId: ThreadId,
   ) => Effect.Effect<void, LegacyV1ThreadImporter.LegacyV1ThreadImportError>;
   readonly dispatch: (
-    command: OrchestrationV2ServerCommand,
+    command: Orchestrator.ServerDispatchCommand,
   ) => Effect.Effect<
     Orchestrator.OrchestratorV2DispatchResult,
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -1926,7 +1926,7 @@ const make = Effect.gen(function* () {
     function* (input) {
       // Under the thread lock no new run can be created between the check and the kill. The
       // settlement below dispatches, which takes that lock itself, so it runs after release.
-      const { providerThreads, providerTurn, target, killed } = yield* threadDispatch.withLock(
+      const stopped = yield* threadDispatch.withLock(
         input.threadId,
         Effect.gen(function* () {
           const records = yield* orchestrator.getThreadRecords(
@@ -1953,7 +1953,7 @@ const make = Effect.gen(function* () {
           const target =
             latestActiveRun(records) ??
             records.runs
-              .filter((run) => run.status !== "queued")
+              .filter((run) => run.status !== "queued" && !cancelledBeforeStart(run))
               .reduce<OrchestrationV2Run | undefined>(
                 (current, run) =>
                   current === undefined || run.ordinal > current.ordinal ? run : current,
@@ -1973,11 +1973,22 @@ const make = Effect.gen(function* () {
                 })).providerTurns.findLast(
                   (turn) => !isActiveRun(target) || turn.status === "running",
                 );
+          // Teardown can race a natural finish and emit no interruption event.
+          // Disarm after validating the target and before releasing the thread lock.
+          // A storage failure must not prevent teardown. Report it after cleanup.
+          const disarmed = yield* Effect.result(orchestrator.disarmKeepWorking(input.threadId));
           // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
           const killed = yield* agentScope.kill(input.threadId);
-          return { providerThreads: records.providerThreads, providerTurn, target, killed };
+          return {
+            providerThreads: records.providerThreads,
+            providerTurn,
+            target,
+            killed,
+            disarmed,
+          };
         }),
       );
+      const { providerThreads, providerTurn, target, killed, disarmed } = stopped;
       const sessionIds = new Set(
         providerThreads.flatMap((providerThread) =>
           providerThread.appThreadId === input.threadId && providerThread.providerSessionId !== null
@@ -2100,6 +2111,7 @@ const make = Effect.gen(function* () {
           yield* detach(release.providerSessionId);
         }
       }
+      if (Result.isFailure(disarmed)) return yield* disarmed.failure;
       return {
         outcome: killed ? "killed" : shared ? "shared" : releasing ? "releasing" : "released",
         sharedWithThreadIds: [...sharedWith],

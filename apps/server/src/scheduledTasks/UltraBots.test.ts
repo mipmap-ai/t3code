@@ -655,6 +655,82 @@ it.effect.each(["subagent", "command", "approval"] as const)(
   },
 );
 
+it.effect.each(["queued", "working", "waiting", "blocked", "needsInput"] as const)(
+  "defers expiry and supersession while Keep working is %s",
+  (status) => {
+    const { layer, runIdByThread, expectedHeads, settledThreads } = makeSettlementFixture();
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      const bot = makeBot("bot-keep-working", { interactionMode: "default" });
+      yield* bots.command({ type: "save", create: true, bot }, () => Effect.void);
+      const run = () =>
+        bots.command({ type: "run", id: bot.id, assignment: "Check" }, () => Effect.void);
+      const threadId = (yield* run()).threadId!;
+      const runId = runIdByThread.get(threadId)!;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+        VALUES(${threadId},${PROJECT_ID},'t','codex','approval-required','default','2026-06-02','2026-06-02','{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+        VALUES (${runId},${threadId},1,'codex','completed','2026-06-02','{}')`;
+      yield* sql`INSERT INTO ultra_keep_working VALUES
+        (${threadId},'gen',${status === "queued" ? null : runId},${status},'',NULL,0,'',0,NULL)`;
+      yield* bots.expire();
+      yield* run();
+      yield* bots.expire();
+      expect(expectedHeads).toEqual([]);
+      if (status === "blocked") {
+        yield* sql`DELETE FROM ultra_keep_working WHERE thread_id=${threadId}`;
+      } else {
+        yield* sql`UPDATE ultra_keep_working SET status='complete',run_id=${runId} WHERE thread_id=${threadId}`;
+      }
+      yield* bots.expire();
+      yield* bots.expire();
+      expect(settledThreads).toEqual([threadId]);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect.each(["automatic", "human", "failed", "off"] as const)(
+  "auto-settles only a verified Keep working continuation after a later %s turn",
+  (kind) => {
+    const { layer, runIdByThread, expectedHeads } = makeSettlementFixture();
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      const bot = makeBot("bot-verified", { interactionMode: "default" });
+      yield* bots.command({ type: "save", create: true, bot }, () => Effect.void);
+      const result = yield* bots.command(
+        { type: "run", id: bot.id, assignment: "Check" },
+        () => Effect.void,
+      );
+      const threadId = result.threadId!;
+      const original = runIdByThread.get(threadId)!;
+      const next = RunId.make("run:next");
+      const messageId = "keep-working:gen:" + original;
+      const message =
+        kind === "human"
+          ? { createdBy: "user", creationSource: "web" }
+          : { createdBy: "agent", creationSource: "server" };
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+        VALUES (${original},${threadId},1,'codex','completed','2026-06-02','{}'),
+          (${next},${threadId},2,'codex',${kind === "failed" ? "failed" : "completed"},'2026-06-02',${JSON.stringify({ userMessageId: messageId })})`;
+      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+        VALUES (${messageId},${threadId},${next},'user',0,'2026-06-02','2026-06-02',${JSON.stringify(message)})`;
+      runIdByThread.set(threadId, next);
+      if (kind !== "off") {
+        // The visible run advanced before the earlier completion was reconciled.
+        yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId},'gen',${original},'complete','',NULL,0,'',0,NULL)`;
+        yield* bots.expire();
+        expect(expectedHeads).toEqual([]);
+        yield* sql`UPDATE ultra_keep_working SET run_id=${next} WHERE thread_id=${threadId}`;
+      }
+      yield* bots.expire();
+      yield* bots.expire();
+      expect(expectedHeads).toEqual(kind === "automatic" ? [next] : []);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
 it.effect(
   "settles through cancelled queued PR wakes and idle compaction after the head stabilizes",
   () => {

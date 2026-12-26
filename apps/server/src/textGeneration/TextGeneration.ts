@@ -13,10 +13,11 @@ import { readCustomModelEntries } from "@t3tools/shared/model";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
-import type {
-  ProviderTextGeneration,
-  ThreadTitleGenerationInput,
-  ThreadTitleGenerationResult,
+import {
+  botReplyUnsupported,
+  type ProviderTextGeneration,
+  type ThreadTitleGenerationInput,
+  type ThreadTitleGenerationResult,
 } from "@t3tools/provider-core/server/textGeneration";
 import { TextGenerationError } from "@t3tools/contracts";
 
@@ -100,9 +101,6 @@ const resolveInstance = (
 
 /** Seeded by ProviderInstanceRegistryHydration for dev servers. */
 const DEV_REPLAY_INSTANCE_ID = "devReplay";
-const BOT_REPLY_UNSUPPORTED = "This provider cannot answer Bot questions read-only.";
-const botReplyUnsupported = () =>
-  new TextGenerationError({ operation: "generateBotReply", detail: BOT_REPLY_UNSUPPORTED });
 
 /** @public */
 export const make = Effect.gen(function* () {

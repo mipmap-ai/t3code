@@ -87,5 +87,19 @@ const omitFeatureEnables = (args: ReadonlyArray<string>, features: ReadonlySet<s
 export const codexExecLaunchArgs = (launchArgs?: string) =>
   omitFeatureEnables(filterLaunchArgs(launchArgs, EXEC_FILTER), EXEC_DISABLED_FEATURES);
 
+const BOT_REPLY_DISABLED_FEATURES = new Set(["shell_tool", "multi_agent", "multi_agent_v2"]);
+
+// Only the working turn may run commands or start workers. As in managed Codex,
+// catalog models can enable subagents independently of the legacy feature flags.
+export const codexBotReplyLaunchArgs = (launchArgs?: string) => [
+  ...omitFeatureEnables(codexExecLaunchArgs(launchArgs), BOT_REPLY_DISABLED_FEATURES),
+  ...Array.from(BOT_REPLY_DISABLED_FEATURES).flatMap((name) => [
+    "--config",
+    `features.${name}=false`,
+  ]),
+  "--config",
+  "agents.enabled=false",
+];
+
 export const codexMcpListLaunchArgs = (launchArgs?: string) =>
   omitFeatureEnables(filterLaunchArgs(launchArgs, MCP_LIST_FILTER), MCP_LIST_DISABLED_FEATURES);

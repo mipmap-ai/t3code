@@ -1,6 +1,7 @@
 import type { OrchestrationV2ProviderCapabilities } from "@t3tools/contracts";
 import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/capabilities";
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/sessionConfig";
+import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -93,14 +94,11 @@ const Configuration = Schema.Record(Schema.String, Schema.Unknown);
 const decodeConfiguration = Schema.decodeEffect(Schema.fromJsonString(Configuration));
 const decodeConfigurationObject = Schema.decodeUnknownEffect(Configuration);
 
-/** Global hooks and MCP servers can run before a helper can deny a tool request. */
-export const isAntigravityTextGenerationAvailable = Effect.fn(
-  "isAntigravityTextGenerationAvailable",
-)(function* (profileDirectory: string) {
+const hasEmptyToolConfig = Effect.fn("hasEmptyToolConfig")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   for (const name of ["hooks.json", "mcp_config.json"]) {
-    const configurationPath = path.join(profileDirectory, "config", name);
+    const configurationPath = path.join(directory, name);
     if (!(yield* fs.exists(configurationPath))) {
       continue;
     }
@@ -125,6 +123,24 @@ export const isAntigravityTextGenerationAvailable = Effect.fn(
       Effect.orElseSucceed(() => false),
     );
     if (!empty) return false;
+  }
+  return true;
+});
+
+/** Hooks and MCP servers can run before a helper can deny a tool request. */
+export const isAntigravityTextGenerationAvailable = Effect.fn(
+  "isAntigravityTextGenerationAvailable",
+)(function* (profileDirectory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const config = path.join(profileDirectory, "config");
+  if (!(yield* hasEmptyToolConfig(config))) return false;
+
+  // Apply the same restriction to plugin configuration, regardless of enablement.
+  const plugins = path.join(config, "plugins");
+  if (!(yield* fs.exists(plugins))) return true;
+  for (const name of directoryCandidateNames(yield* fs.readDirectoryEntries(plugins))) {
+    if (!(yield* hasEmptyToolConfig(path.join(plugins, name)))) return false;
   }
   return true;
 });
