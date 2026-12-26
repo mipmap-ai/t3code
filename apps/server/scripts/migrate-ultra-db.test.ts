@@ -12,7 +12,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { BUILD_MIGRATION_HEAD, runMigrations } from "../src/persistence/Migrations.ts";
 import * as ServerOwnership from "../src/serverOwnership.ts";
-import { cjkIndexIsComplete } from "./migrate-ultra-db-rules.ts";
+import { checkKeepWorkingRevisions, cjkIndexIsComplete } from "./migrate-ultra-db-rules.ts";
 import {
   digestFile,
   partialBackup,
@@ -723,5 +723,56 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
       yield* setHidden(0);
       assert.strictEqual(yield* reasonOf(restore), "later-writes");
     }),
+  );
+
+  it.effect(
+    "backfills and verifies ultra_keep_working_revisions when upgrading a nonempty ultra_keep_working table",
+    () =>
+      Effect.gen(function* () {
+        const target = yield* makeHome;
+        yield* migrateTo(target, 178);
+        yield* edit(
+          target,
+          `INSERT INTO ultra_keep_working VALUES
+            ('bot-thread', 'gen-1', NULL, 'queued', '', 0, 0, '', 0, NULL),
+            ('second-thread', 'gen-2', NULL, 'waiting', 'Build 42', 1000, 0, 'WAIT', 0, 500)`,
+        );
+        const run = yield* applied(target);
+        const revisions = yield* withDatabase(
+          target.database,
+          Effect.flatMap(
+            SqlClient.SqlClient,
+            (sql) =>
+              sql`SELECT thread_id, revision FROM ultra_keep_working_revisions ORDER BY thread_id`,
+          ),
+        );
+        assert.deepStrictEqual(revisions, [
+          { thread_id: "bot-thread", revision: 1 },
+          { thread_id: "second-thread", revision: 1 },
+        ]);
+
+        const verify = withDatabase(target.database, checkKeepWorkingRevisions);
+        assert.isUndefined(yield* verify);
+
+        yield* edit(
+          target,
+          "UPDATE ultra_keep_working_revisions SET revision = 2 WHERE thread_id = 'bot-thread'",
+        );
+        assert.isDefined(yield* verify);
+        yield* edit(
+          target,
+          "UPDATE ultra_keep_working_revisions SET revision = 1 WHERE thread_id = 'bot-thread'",
+        );
+        yield* edit(target, "INSERT INTO ultra_keep_working_revisions VALUES ('stray-thread', 1)");
+        assert.isDefined(yield* verify);
+        yield* edit(
+          target,
+          "DELETE FROM ultra_keep_working_revisions WHERE thread_id IN ('stray-thread', 'second-thread')",
+        );
+        assert.isDefined(yield* verify);
+
+        yield* restoreUltraDatabase(target, { runDir: run.runDir, discardLaterWrites: true });
+        assert.strictEqual((yield* inspect(target)).head, 178);
+      }),
   );
 });
