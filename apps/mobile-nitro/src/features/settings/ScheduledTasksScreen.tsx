@@ -70,6 +70,7 @@ import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { m as mNow, type MessageResolver, useLocale, useMessages } from "../../i18n/messages.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
+import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentSession, serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
@@ -80,12 +81,13 @@ import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
+import { Switch } from "../../ui/Switch.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { copyText, pickDate, showAlert } from "../../ui/uikit.ts";
 import { openModelPickerForDraft, RUNTIME_MODE_CHOICES } from "../modelPicker/ModelPicker.tsx";
 import { buildModelOptions, findModelOption } from "../modelPicker/modelOptions.ts";
 import { selectAutomationPageData } from "./automationPages.ts";
-import { ActionRow, Note, SettingsPage, Switch, TextBlock, ValueRow } from "./controls.tsx";
+import { ActionRow, Note, SettingsPage, TextBlock, ValueRow } from "./controls.tsx";
 import { EllipsisMenu } from "./EllipsisMenu.tsx";
 import { type SettingsTarget, settingsTargetsAtom } from "./EnvironmentPicker.tsx";
 import {
@@ -853,6 +855,7 @@ function ScheduledTaskEditor(props: {
               ),
             );
 
+  const symbolOf = useEnvironmentSymbol();
   return (
     <SettingsPage lazy>
       {canOperate ? null : (
@@ -876,6 +879,7 @@ function ScheduledTaskEditor(props: {
                   items={targets.map((target) => ({
                     id: target.environmentId,
                     title: target.label,
+                    systemImage: symbolOf(target.environmentId),
                     group: "env",
                     on: target.environmentId === environmentId,
                   }))}
@@ -1432,6 +1436,7 @@ function ScheduledTaskEditor(props: {
           <Switch
             value={draft.enabled}
             disabled={disabled}
+            accessibilityTitle={m(msg({ context: "switch label, whether the task runs" })`Enabled`)}
             onChange={(enabled) => updateDraft((current) => ({ ...current, enabled }))}
           />
         </View>

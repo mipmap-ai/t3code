@@ -10,6 +10,7 @@ import { type ComponentProps, type ReactNode, useId, useRef, useState } from "re
 import { flushSync } from "react-dom";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { APP_BASE_NAME } from "../../branding";
+import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -221,9 +222,17 @@ export async function confirmAndInstallLocalUpdate(
   if (!version) return;
   const m = await getMessages();
   try {
-    const confirmed = await ensureLocalApi().dialogs.confirm(
+    const confirmed = await requestConfirmDialog(
       getDesktopUpdateInstallConfirmationMessage(state, m),
-      { initialFocus: "confirm" },
+      {
+        initialFocus: "confirm",
+        details:
+          state.releaseNotes.length > 0 ? (
+            <section aria-label={m(msg("Update release notes"))} className="border-t pt-3">
+              <SidebarUpdateReleaseNotes embedded shell={bridge} state={state} />
+            </section>
+          ) : null,
+      },
     );
     if (!confirmed) return;
   } catch (error) {

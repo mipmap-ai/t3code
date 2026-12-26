@@ -281,7 +281,6 @@
     ]
   ],
   "31d67745f32ff01e": "7 days",
-  "3245c3d5a462059a": ["Edit ", ["name"]],
   "32cb35b7d1ecae42": ["You do not have access to Bots on ", ["hosts"], "."],
   "33095c7ca3032ccf": "This trigger can no longer be edited here.",
   "33f0bfd11a9b7555": "Plan first",
@@ -669,7 +668,6 @@
   "7d0b77f5a0a6e80e": "Trigger",
   "7d10c03ad715acaa": "Switch to Local or pause to save",
   "7d244941d6f1de30": "Enter the signature header and secret.",
-  "7d8ffe2859155d11": "Custom",
   "7daa85d66d032496": [
     "Checking ",
     ["host"],
@@ -910,7 +908,6 @@
   ],
   "a6a6eb24380440c8": "Retry unsent steps",
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
-  "a7176246592abe76": "View only",
   "a722bae79b857b30": "Follows the conversation setting.",
   "a74eecd3b9a4f06b": "Fires once per episode with single-flight protection and this minimum cooldown between runs.",
   "a76ebf68533ef6ed": ["Linked with ", ["hosts"]],
@@ -1006,7 +1003,6 @@
   "b938c2ef3d5e9bf4": "The Bot changed on this environment after review. Nothing was written.",
   "b962835217c1c2e7": [["field"], " needs a value."],
   "ba1d9ed1bfe4ec10": "Review or discard staged changes to change which environments you edit.",
-  "ba30007427030d21": "None",
   "ba9422c89f54416c": [
     [
       "count",

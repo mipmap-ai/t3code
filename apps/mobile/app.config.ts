@@ -233,7 +233,7 @@ const appVersion = isUltraAndroidPlayBuild
   ? "1.0.0"
   : isUltraIosTestFlightBuild
     ? repoEnv.ULTRA_IOS_VERSION?.trim() || "1.0.0"
-    : (repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.2");
+    : (repoEnv.T3CODE_MOBILE_VERSION ?? "2.6.3");
 
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",

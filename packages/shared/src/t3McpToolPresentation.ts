@@ -643,13 +643,33 @@ export function resolveT3McpToolDefinition(
     if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
   }
   if (name === "t3_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
-  if (name === "t3_bots_manage" && fields?.action === "open_settings") return BOT_OPEN_SETTINGS;
+  if (name === "t3_bots_manage") {
+    const action = fields?.action;
+    if (action === "open_settings") return BOT_OPEN_SETTINGS;
+    const summaryAction =
+      action === "run"
+        ? "schedule-run"
+        : action === "create"
+          ? "schedule-create"
+          : action === "delete" || action === "delete_trigger"
+            ? "schedule-delete"
+            : action === "inspect" || action === "history"
+              ? "schedule-list"
+              : "schedule-update";
+    return { ...T3_MCP_TOOLS.t3_bots_manage!, summaryAction };
+  }
   if (
     name === "t3_thread_configure" &&
     fields &&
     (fields.modelSelection ?? asSummaryInput(fields.args)?.modelSelection) === undefined
   ) {
     return T3_MCP_TOOLS.t3_thread_configuration!;
+  }
+  if (
+    name === "schedule_task" &&
+    (fields?.scheduledTaskId ?? asSummaryInput(fields?.args)?.scheduledTaskId) != null
+  ) {
+    return T3_MCP_TOOLS.update_scheduled_task!;
   }
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
@@ -658,33 +678,11 @@ export function resolveT3McpToolDefinition(
     : T3_MCP_TOOLS[name]!;
 }
 
-/** Tools whose summary depends on which fields a call sets. */
-const ACTION_SUMMARIES: Readonly<
-  Record<string, (input: SummaryInput) => T3McpToolSummaryAction | undefined>
-> = {
-  schedule_task: ({ scheduledTaskId }) =>
-    scheduledTaskId === undefined ? "schedule-create" : "schedule-update",
-  t3_bots_manage: ({ action }) =>
-    action === "run"
-      ? "schedule-run"
-      : action === "create"
-        ? "schedule-create"
-        : action === "delete" || action === "delete_trigger"
-          ? "schedule-delete"
-          : action === "inspect" || action === "history" || action === "open_settings"
-            ? "schedule-list"
-            : "schedule-update",
-};
-
 export function resolveT3McpSummaryAction(
   toolName: string | null | undefined,
   input: unknown,
 ): T3McpToolSummaryAction | null {
-  const definition = resolveT3McpToolDefinition(toolName, input);
-  if (definition === null) return null;
-  const summarize = ACTION_SUMMARIES[resolveT3McpToolName(toolName!) ?? ""];
-  const fields = asSummaryInput(input);
-  return (fields && summarize?.(fields)) ?? definition.summaryAction;
+  return resolveT3McpToolDefinition(toolName, input)?.summaryAction ?? null;
 }
 
 export function resolveT3McpToolPresentation(

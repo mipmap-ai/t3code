@@ -652,7 +652,6 @@
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
   "a6ed44430f63c700": "Could not remove trigger",
   "a6f75cfc6a1bccf3": [["enabled"], " of ", ["count"], " enabled"],
-  "a7176246592abe76": "View only",
   "a74eecd3b9a4f06b": "Fires once per episode with single-flight protection and this minimum cooldown between runs.",
   "a76df78aea78955b": "Un autre appareil a activé la vérification de signature pour ce déclencheur. Ses paramètres de signature actuels seront conservés à moins que vous ne le rouvriez.",
   "a76ebf68533ef6ed": ["Linked with ", ["hosts"]],

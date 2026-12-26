@@ -198,9 +198,9 @@ const handlers = {
     ),
     (input, environmentId, listed) =>
       Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
         let resolved = listed;
         if (input.clientRequestId !== undefined && listed.threads.length === 0) {
-          const scope = yield* McpInvocationContext.McpInvocationContext;
           const stableIdentity = McpInvocationContext.stableRequestCallerIdentity(scope);
           const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
           if (stableIdentity !== scope.requestNamespace && Option.isSome(forwarding)) {
@@ -213,9 +213,13 @@ const handlers = {
             );
           }
         }
-        return (yield* groupsHidden)
-          ? { ...resolved, threads: resolved.threads.map(withoutGroup) }
-          : resolved;
+        return {
+          ...resolved,
+          threads: resolved.threads.map((thread) => {
+            const row = OrchestratorMcpService.threadListRowFor(scope, resolved.projectId, thread);
+            return scope.threadGroups === true ? row : withoutGroup(row);
+          }),
+        };
       }),
   ),
   t3_thread_read: McpToolAccess.afterForwarding(

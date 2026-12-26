@@ -34,6 +34,16 @@ describe("resolveT3McpToolPresentation", () => {
 });
 
 describe("resolveT3McpSummaryAction", () => {
+  it("keeps Bot operations distinct when resolving a shared tool name", () => {
+    const tool = "mcp__t3_code__t3_bots_manage";
+    expect(resolveT3McpSummaryAction(tool, { action: "create" })).toBe("schedule-create");
+    expect(resolveT3McpSummaryAction(tool, { action: "run" })).toBe("schedule-run");
+    expect(resolveT3McpSummaryAction(tool, { action: "inspect" })).toBe("schedule-list");
+    expect(resolveT3McpSummaryAction(tool, { action: "open_settings" })).toBe("schedule-list");
+    expect(resolveT3McpSummaryAction(tool, { action: "delete_trigger" })).toBe("schedule-delete");
+    expect(resolveT3McpSummaryAction(tool, { action: "upsert_trigger" })).toBe("schedule-update");
+  });
+
   it("summarizes an action tool by the action each call ran", () => {
     expect(resolveT3McpSummaryAction("mcp__t3-code__t3_queue", { action: "list" })).toBe(
       "queue-list",

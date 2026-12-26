@@ -21,7 +21,7 @@ import {
   isUsableBotChoice,
   preferredBotPicker,
 } from "@t3tools/client-runtime/bot-preferences";
-import { SwitchGlyph } from "../settings/controls.tsx";
+import { Switch } from "../../ui/Switch.tsx";
 import { randomUUID } from "../../platform/native.ts";
 import { openBotSettingsTarget } from "../../navigation/rootNavigation.ts";
 import { useBotPreferences } from "../../state/botPreferences.ts";
@@ -2300,7 +2300,14 @@ export const Composer = memo(function Composer(props: {
                       msg`Remember ${{ host: selected.environment }} for ${{ name: selected.bot.name }}`,
                     )}
                   </Text>
-                  <SwitchGlyph on={botHostRemembered} disabled={false} />
+                  <Switch
+                    inRow
+                    value={botHostRemembered}
+                    accessibilityTitle={m(
+                      msg`Remember ${{ host: selected.environment }} for ${{ name: selected.bot.name }}`,
+                    )}
+                    onChange={(remember) => botPreferences.setHostRemembered(selected, remember)}
+                  />
                 </Pressable>
               )}
               <Text fontSize={13} color={theme.secondary}>

@@ -67,6 +67,7 @@ export const AGENT_SETTINGS_ROWS: ReadonlyArray<AgentSettingsRowDescriptor> = [
       msg({ context: "settings search keyword" })`environment variables`,
       msg({ context: "settings search keyword" })`API key`,
       msg({ context: "settings search keyword" })`binary path`,
+      msg({ context: "settings search keyword" })`models`,
     ],
     destination: { kind: "page", screen: "Providers" },
   },
@@ -128,7 +129,7 @@ export function selectedSettingsRowId(
     case "AddEnvironment":
       return "environments";
     case "Access":
-    case "AccessEnvironment":
+    case "AccessPermissions":
     case "AccessClient":
     case "PairingLink":
       return "access";
@@ -154,6 +155,19 @@ export function selectedSettingsRowId(
     case "Providers":
     case "ProviderEnvironments":
     case "Provider":
+    case "ProviderModels":
+    case "CustomModel":
+    case "CustomModelOption":
+    case "CustomModelChoice":
+    case "CustomModelCopy":
+    case "ProviderSecret":
+    case "ProviderSessions":
+    case "ProviderVariable":
+    case "UsageSource":
+    case "AddUsageSource":
+    case "TextGenerator":
+    case "TextGeneratorForm":
+    case "TextGeneratorModels":
     case "AddProvider":
     case "AddProviderEnvironments":
     case "AddProviderAgent":
@@ -161,9 +175,6 @@ export function selectedSettingsRowId(
     case "AddProviderVariable":
     case "AddProviderSecret":
     case "AddProviderSignIn":
-    case "ProviderSecret":
-    case "ProviderVariable":
-    case "ClaudeAccount":
       return "providers";
     case "ServerSettings":
       return typeof detail.params.page === "string" ? detail.params.page : null;

@@ -65,7 +65,8 @@ import {
   removeBotTriggerEdit,
   type BotTriggerEditConflict,
 } from "./botFormHelpers.ts";
-import { ActionRow, Note, SettingsPage, Switch } from "./controls.tsx";
+import { Switch } from "../../ui/Switch.tsx";
+import { ActionRow, Note, SettingsPage } from "./controls.tsx";
 import {
   readScheduledTaskEditorSession,
   scheduledTaskEditorSessionsAtom,
@@ -1134,6 +1135,9 @@ export function BotTriggerForm(props: {
             </Text>
             <Switch
               value={working.enabled}
+              accessibilityTitle={m(
+                msg({ context: "switch label, whether the trigger runs" })`Trigger enabled`,
+              )}
               disabled={props.disabled}
               onChange={(enabled) => setWorking((current) => ({ ...current, enabled }))}
             />

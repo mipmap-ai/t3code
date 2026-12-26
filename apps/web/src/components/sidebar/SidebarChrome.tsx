@@ -361,9 +361,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       ) : null}
       {isOnUtilityPage ? <SidebarTstackLoopsPill /> : null}
       <SidebarThreadUndoNotice />
-      <SidebarUpdatePill />
       {modelEvalsSidebarPillEnabled ? <SidebarModelEvalsPill /> : null}
       <SidebarHostPressureWarning />
+      <SidebarUpdatePill />
     </SidebarMenu>
   );
 });

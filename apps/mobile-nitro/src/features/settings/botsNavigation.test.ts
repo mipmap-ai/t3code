@@ -76,6 +76,9 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
       ),
     ).toEqual(["bots", "scheduled-tasks"]);
 
+    expect(selectedSettingsRowId({ name: "AccessPermissions", params: {} })).toBe("access");
+    expect(selectedSettingsRowId({ name: "TextGeneratorModels", params: {} })).toBe("providers");
+    expect(selectedSettingsRowId({ name: "CustomModel", params: {} })).toBe("providers");
     expect(selectedSettingsRowId({ name: "AccessClient", params: {} })).toBe("access");
     expect(selectedSettingsRowId({ name: "PairingLink", params: {} })).toBe("access");
     expect(selectedSettingsRowId({ name: "ToolsServer", params: {} })).toBe("tools");

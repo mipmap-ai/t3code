@@ -96,7 +96,8 @@ import {
   toggleBotSkill,
 } from "../botFormHelpers.ts";
 import { BotTriggerForm } from "../BotTriggerScreen.tsx";
-import { ActionRow, Note, SettingsPage, Switch, ValueRow } from "../controls.tsx";
+import { Switch } from "../../../ui/Switch.tsx";
+import { ActionRow, Note, SettingsPage, ValueRow } from "../controls.tsx";
 import { settingsTargetsAtom } from "../EnvironmentPicker.tsx";
 import {
   changeDraftProject,
@@ -1204,6 +1205,7 @@ function BotEditor(props: {
           </Text>
           <Switch
             value={draft.enabled}
+            accessibilityTitle={m(msg({ context: "switch label, whether the Bot runs" })`Enabled`)}
             disabled={disabled}
             onChange={(enabled) => updateDraft((current) => ({ ...current, enabled }))}
           />
@@ -1732,6 +1734,7 @@ function BotEditor(props: {
               </Text>
               <Switch
                 value={draft.autoSettle ?? draft.threadMode === "new_thread"}
+                accessibilityTitle={m(msg("Auto-settle after run"))}
                 disabled={disabled}
                 onChange={(autoSettle) => updateDraft((current) => ({ ...current, autoSettle }))}
               />
@@ -1791,6 +1794,7 @@ function BotEditor(props: {
                 </Text>
                 <Switch
                   value={draft.mcpToolEnabled === true}
+                  accessibilityTitle={m(msg("Expose as MCP tool"))}
                   disabled={disabled}
                   onChange={(mcpToolEnabled) =>
                     updateDraft((current) => ({ ...current, mcpToolEnabled }))

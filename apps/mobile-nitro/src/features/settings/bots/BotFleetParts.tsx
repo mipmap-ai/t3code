@@ -1,3 +1,4 @@
+import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import type { BotFleetWindow } from "@t3tools/contracts/botFleet";
 import { msg } from "gt-i18n";
@@ -10,7 +11,6 @@ import { MenuOverlay, type MenuItem } from "../../../ui/MenuButton.tsx";
 import { Pressable } from "../../../ui/Pressable.tsx";
 import { SegmentedControl } from "../../../ui/SegmentedControl.tsx";
 import { type Theme, useTheme } from "../../../ui/theme.ts";
-import { MACHINE_SYMBOLS } from "../EnvironmentRows.tsx";
 import {
   BOT_FLEET_WINDOWS,
   botFleetWindowLabel,
