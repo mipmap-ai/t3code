@@ -372,7 +372,7 @@ it.effect("skips a project command's pre-commit write when a thread command owns
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect.each([
+const responseEchoes = [
   {
     kind: "command",
     response: { decision: "decline", feedback: "Keep the files." },
@@ -383,9 +383,19 @@ it.effect.each([
   { kind: "permission", response: { decision: "accept" }, status: "resolved" },
   { kind: "user_input", response: { decision: "cancel" }, status: "resolved" },
   { kind: "user_input", response: { answers: { colour: "Green" } }, status: "resolved" },
-] as const)(
-  "preserves a live $kind response and its time across a $status echo",
-  ({ kind, response, status }) =>
+] as const;
+
+it.effect.each(
+  responseEchoes.flatMap((example) =>
+    [
+      { mode: "separate writes", priorWrites: 3 },
+      { mode: "batch on existing thread", priorWrites: 1 },
+      { mode: "batch creating thread", priorWrites: 0 },
+    ].map((scenario) => ({ ...example, ...scenario })),
+  ),
+)(
+  "preserves a live $kind response and its time across the $status echo ($mode)",
+  ({ kind, response, status, priorWrites }) =>
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -416,19 +426,12 @@ it.effect.each([
         occurredAt: payload.resolvedAt ?? now,
         payload,
       });
-      yield* sink.write({
-        events: [
-          threadCreatedEvent("thread", makeThread(threadId, now), now),
-          update("ask", request),
-        ],
-      });
       const recorded = {
         ...request,
         ...response,
         status: "resolved" as const,
         resolvedAt: DateTime.add(now, { seconds: 1 }),
       };
-      yield* sink.write({ events: [update("respond", recorded)] });
       // Pi and OpenCode emit their original pending snapshot after the response commits.
       const echo = {
         ...request,
@@ -438,8 +441,18 @@ it.effect.each([
           ? { responseCapability: { type: "not_resumable" as const, reason: "Session ended." } }
           : {}),
       };
-      const [stored] = yield* sink.write({ events: [update("echo", echo)] });
-      assert.deepEqual(stored?.event.payload, recorded);
+      const initial = [
+        threadCreatedEvent("thread", makeThread(threadId, now), now),
+        update("ask", request),
+        update("respond", recorded),
+      ];
+      for (const event of initial.slice(0, priorWrites)) {
+        yield* sink.write({ events: [event] });
+      }
+      const stored = yield* sink.write({
+        events: [...initial.slice(priorWrites), update("echo", echo)],
+      });
+      assert.deepEqual(stored.at(-1)?.event.payload, recorded);
       assert.deepEqual(yield* projections.getRuntimeRequest(threadId, request.id), recorded);
 
       // A different native request or live session must never inherit an earlier response.
