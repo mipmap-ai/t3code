@@ -25,7 +25,12 @@ const terminalMethod = {
   name: "Terminal",
   type: "terminal" as const,
   args: ["login"],
-  env: { LOGIN: "yes", OVERRIDE: "method" },
+  env: {
+    LOGIN: "yes",
+    OVERRIDE: "method",
+    t3code_completion_policy: "method",
+    T3CODE_COMPLETION_POLICY_VERSION: "2",
+  },
 };
 const resolved: AcpRegistrySupport.ResolvedAcpRegistryAgent = {
   agent: {

@@ -37,7 +37,14 @@ it.layer(NodeServices.layer)("replaceOutdatedService", (it) => {
         };
         yield* fileSystem.writeFileString(
           path.join(home, "service.json"),
-          JSON.stringify({ env: { PATH: "/nowhere", XDG_STATE_HOME: "/elsewhere" } }),
+          JSON.stringify({
+            env: {
+              PATH: "/nowhere",
+              XDG_STATE_HOME: "/elsewhere",
+              T3CODE_COMPLETION_POLICY: "service",
+              t3code_completion_policy_version: "2",
+            },
+          }),
         );
         const file = path.join(home, ".local", "state", "opencode", "service.json");
         const run = (binary: string, serverUrl = "http://127.0.0.1:49374") =>

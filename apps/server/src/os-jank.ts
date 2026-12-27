@@ -1,4 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isCompletionPolicyVariable } from "@t3tools/shared/completionPolicyEnvironment";
 import {
   buildEnvironmentCaptureCommand,
   extractEnvironmentValues,
@@ -285,8 +286,9 @@ export const refreshPathFromLoginShell = Effect.fn("refreshPathFromLoginShell")(
  * Gives nothing on Windows or when the shell can't be read.
  */
 export const readLoginShellVariables = Effect.fn("readLoginShellVariables")(function* (
-  names: ReadonlyArray<string>,
+  requested: ReadonlyArray<string>,
 ) {
+  const names = requested.filter((name) => !isCompletionPolicyVariable(name));
   const platform = yield* HostProcess.Platform;
   if (names.length === 0 || (platform !== "darwin" && platform !== "linux")) return {};
   const [shell] = listLoginShellCandidates(platform, (yield* HostProcess.Environment).SHELL);
