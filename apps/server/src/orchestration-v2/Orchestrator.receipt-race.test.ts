@@ -13,6 +13,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as EventSink from "./EventSink.ts";
 import {
@@ -33,6 +34,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { makeCompletionTask } from "./completionContext.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -198,6 +200,7 @@ it.effect.each([
   "thread.model-selection-updated",
   "missing generation",
   "missing review",
+  "previous reminder",
   "unchanged",
 ] as const)("checks Keep working authorization at commit with %s", (decision) =>
   Effect.gen(function* () {
@@ -206,21 +209,46 @@ it.effect.each([
     const threadId = ThreadId.make("thread:late-decision");
     const now = yield* DateTime.now;
     const rootNodeId = NodeId.make("node:finished");
-    const run = makeRun(threadId, RunId.make("run:finished"), now, { rootNodeId });
+    const original = makeRun(threadId, RunId.make("run:finished"), now, { rootNodeId });
+    const run =
+      decision === "previous reminder"
+        ? makeRun(threadId, RunId.make("run:reminder"), DateTime.add(now, { seconds: 1 }), {
+            ordinal: 2,
+            workStartedAt: now,
+            rootNodeId: NodeId.make("node:reminder"),
+          })
+        : original;
     yield* sink.write({
       events: [
         threadCreatedEvent("thread", makeThread(threadId, now)),
-        runEvent("run", "run.created", run),
+        runEvent("run", "run.created", original),
         messageUpdatedEvent(
           "message",
-          makeMessage(threadId, run.userMessageId, now, {
+          makeMessage(threadId, original.userMessageId, now, {
             role: "user",
-            runId: run.id,
+            runId: original.id,
             text: "Check the export.",
           }),
         ),
       ],
     });
+    if (decision === "previous reminder") {
+      yield* sink.write({
+        events: [
+          runEvent("reminder", "run.created", run),
+          messageUpdatedEvent(
+            "reminder-input",
+            makeMessage(threadId, run.userMessageId, run.requestedAt, {
+              role: "user",
+              runId: run.id,
+              createdBy: "agent",
+              creationSource: "server",
+              text: "Check again.",
+            }),
+          ),
+        ],
+      });
+    }
     const sql = yield* SqlClient.SqlClient;
     yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, 'old', ${run.id}, 'working', '', NULL, 0, '', 0, NULL)`;
     const dispatch = orchestrator.dispatch({
@@ -244,10 +272,20 @@ it.effect.each([
       assert.equal((yield* orchestrator.getThreadProjection(threadId)).runs.length, 1);
       return;
     }
-    if (decision === "unchanged") {
+    if (decision === "unchanged" || decision === "previous reminder") {
       assert.isUndefined((yield* dispatch).replayed);
       assert.isTrue((yield* dispatch).replayed);
-      assert.equal((yield* orchestrator.getThreadProjection(threadId)).runs.length, 2);
+      const { runs } = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(runs.length, run.ordinal + 1);
+      const wake = runs.find((r) => r.ordinal > run.ordinal)!;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const context = yield* store.getTurnStartContext(threadId, wake.id);
+      const forRun = yield* makeCompletionTask.pipe(
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      const task = forRun(wake, context.runs);
+      assert.equal(yield* task.loadCompletionTask(), "Check the export.");
+      assert.deepEqual(task.completionStartedAt, original.startedAt);
       return;
     }
     const commit = sink.commitCommand;

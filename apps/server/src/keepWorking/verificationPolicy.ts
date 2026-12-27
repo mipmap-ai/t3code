@@ -150,7 +150,8 @@ function capturedReports(output: string) {
     } else if (
       start >= 0 &&
       (bun
-        ? /^\(pass\) /u.test(line) && /^Ran \d+ tests? across /u.test(previous)
+        ? /^\(pass\) /u.test(line) &&
+          /^(?:Ran \d+ tests? across |Bailed out after [1-9]\d* failures?$)/u.test(previous)
         : /^[ \t]*✓ /u.test(line) && /^[ \t]*Duration[ \t]/u.test(previous))
     ) {
       lines.fill("", start, i);

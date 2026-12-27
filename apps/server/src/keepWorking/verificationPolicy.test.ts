@@ -393,7 +393,23 @@ it("blocks Bun bailouts at the runner boundary even alongside a later pass", () 
   const bail = "Bailed out after 1 failure";
   const failed = "(fail) b\nRan 2 tests across 1 file. [6.00ms]\n" + bail;
   const passed = "(pass) marker\n\n 1 pass\n 0 fail\nRan 1 test across 1 file. [4.00ms]";
-  for (const text of [failed, failed + "\n" + passed, passed + "\n" + failed]) {
+  const nested = [
+    "bun test v1.3.10",
+    "outer.test.ts:",
+    "bun test v1.3.10",
+    "child.test.ts:",
+    failed,
+    passed,
+  ].join("\n");
+  assert.isFalse(failedTestSummary(nested));
+  assert.isTrue(confirmedClaudeTest(nested));
+  for (const text of [
+    failed,
+    failed + "\n" + passed,
+    passed + "\n" + failed,
+    failed + "\n" + nested,
+    nested + "\n" + failed,
+  ]) {
     assert.isTrue(failedTestSummary(text), text);
     assert.isFalse(confirmedClaudeTest(text), text);
   }

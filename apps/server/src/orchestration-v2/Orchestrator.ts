@@ -736,9 +736,18 @@ function wakeWorkStartedAt(
     readonly notification?: unknown;
     readonly delegatedCompletion?: unknown;
     readonly restartContinuationOfRunId?: RunId | undefined;
+    readonly keepWorkingAfterRunId?: RunId | undefined;
   },
   delivery: "immediate" | "automatic-queue" | "explicit-queue" = "immediate",
 ): Pick<OrchestrationV2Run, "workStartedAt"> {
+  // Keep working dispatch validates this exact predecessor. Its reminder
+  // continues the user's assignment and must not reset the evidence window.
+  if (trigger.keepWorkingAfterRunId !== undefined) {
+    const source = projection.runs.find((run) => run.id === trigger.keepWorkingAfterRunId);
+    return source?.startedAt == null
+      ? {}
+      : { workStartedAt: orchestrationV2RunWorkStartedAt(source) };
+  }
   if (
     trigger.notification === undefined &&
     trigger.delegatedCompletion === undefined &&
