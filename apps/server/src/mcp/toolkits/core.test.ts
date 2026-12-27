@@ -27,6 +27,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { formatAssistantCitationHref } from "@t3tools/shared/assistantCitations";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -581,6 +582,20 @@ it.effect(
       expect(yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: "" })).toEqual({
         isError: true,
       });
+      for (const name of ["send_to_user", "t3_bots_notify"]) {
+        const blocked = yield* server
+          .callTool({ name, arguments: { message: draft } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+            Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }),
+          );
+        expect(declaredFailure(blocked)).toMatchObject({ code: "invalid_request" });
+        expect(JSON.stringify(blocked)).not.toContain("All checks passed");
+        expect(yield* mcpSessions.takeToolResult(threadId, name, { message: draft })).toEqual({
+          isError: true,
+        });
+      }
     }).pipe(
       Effect.provide(
         McpHttpServer.layerMessageToolkit.pipe(
@@ -591,7 +606,7 @@ it.effect(
               watch: (id) => Effect.succeed(id === threadId),
               recheck: () => Effect.succeed(false),
               botAction: () => Effect.succeed(false),
-              notifyBot: () => Effect.succeed({ delivered: true }),
+              notifyBot: () => Effect.die("A withheld message must never reach push delivery"),
               register: () => Effect.void,
               unregister: () => Effect.void,
             }),

@@ -3,11 +3,43 @@ import { ChatAttachmentId, ChatFileAttachment } from "@t3tools/contracts/chatAtt
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Quiescence from "@t3tools/shared/Quiescence";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CodexAppServerRequestError } from "effect-codex-app-server/errors";
 import { vi } from "vite-plus/test";
+import * as CompletionPolicy from "../src/provider/completionPolicy.ts";
 import * as McpAppModelContext from "../src/mcpApps/McpAppModelContext.ts";
+
+const withPolicy = Effect.fn("RunExecution.withPolicy")(
+  function* <A, E>(run: Effect.Effect<A, E>) {
+    const fs = yield* FileSystem.FileSystem;
+    // A runner's TMPDIR can have writable ancestors that disqualify the policy.
+    const dir = yield* fs.makeTempDirectoryScoped({ directory: "/tmp" });
+    const command = `${dir}/policy`;
+    yield* fs.writeFileString(
+      command,
+      `#!/bin/sh
+if grep -q 'Unverified result'; then
+  echo '{"decision":"withhold"}'
+else
+  echo '{"decision":"allow"}'
+fi
+`,
+      { mode: 0o700 },
+    );
+    yield* run.pipe(
+      Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: command }),
+    );
+  },
+  Effect.scoped,
+  Effect.provide(NodeServices.layer),
+);
 
 const messageText = (projection: OrchestrationV2ThreadProjection, id: string) =>
   projection.messages.find((message) => message.id === id)?.text;
@@ -48,45 +80,393 @@ describe("Spec: Run Execution", () => {
     );
   });
 
-  it.effect("keeps ingesting an owned native child after the root turn completes", () => {
-    const parent = Thread.ref("native-child-parent");
-    const child = Thread.ref("native-child");
-    return story(
-      Story.runningTurn(parent, "spawn a reviewer"),
-      Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
-      Story.emit(Provider.nativeChildTurn(parent, { child, ordinal: 1, status: "running" })),
-      Story.browserFocus(parent, true),
+  it.effect.each(HostProcess.Platform.defaultValue() === "win32" ? [false] : [false, true])(
+    "keeps ingesting an owned native child after the root turn completes (policy %s)",
+    (enabled) => {
+      const parent = Thread.ref("native-child-parent");
+      const child = Thread.ref("native-child");
+      const run = story(
+        Story.runningTurn(parent, "spawn a reviewer"),
+        Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+        Story.emit(Provider.nativeChildTurn(parent, { child, ordinal: 1, status: "running" })),
+        Story.browserFocus(parent, true),
 
-      // The root finishes while its child keeps working.
-      Story.emit(Provider.turnCompleted(parent)),
-      Story.runs(parent, ["completed"]),
-      Story.browserFocus(parent, true),
+        // The root finishes while its child keeps working.
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.runs(parent, ["completed"]),
+        Story.browserFocus(parent, true),
 
-      // The child's later output still lands on its own thread.
-      Story.emit(
-        Provider.assistantSnapshot(parent, {
-          id: "native-child-reply",
-          child,
-          text: "REVIEW_DONE",
-          streaming: false,
+        // The child's later output still lands on its own thread.
+        Story.emit(
+          Provider.assistantSnapshot(parent, {
+            id: "native-child-reply",
+            child,
+            text: "REVIEW_DONE",
+            streaming: false,
+          }),
+        ),
+        Story.emit(Provider.nativeChildTurn(parent, { child, ordinal: 1, status: "completed" })),
+        Story.emit(
+          Provider.nativeChild(parent, { child, status: "completed", result: "REVIEW_DONE" }),
+        ),
+        Story.browserFocus(parent, false),
+        Story.projection(child, (p) => {
+          assert.include(
+            p.messages.map((message) => message.text),
+            "REVIEW_DONE",
+          );
         }),
-      ),
-      Story.emit(Provider.nativeChildTurn(parent, { child, ordinal: 1, status: "completed" })),
-      Story.emit(
-        Provider.nativeChild(parent, { child, status: "completed", result: "REVIEW_DONE" }),
-      ),
-      Story.browserFocus(parent, false),
-      Story.projection(child, (p) => {
-        assert.include(
-          p.messages.map((message) => message.text),
-          "REVIEW_DONE",
-        );
-      }),
-      Story.projection(parent, (p) => {
-        assert.equal(p.subagents[0]?.status, "completed");
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.status, "completed");
+        }),
+      );
+      if (!enabled) return run;
+      return withPolicy(run);
+    },
+  );
+
+  it.effect.each(["stop", "restart"] as const)(
+    "keeps the child status without publishing a late result during %s",
+    (action) => {
+      const parent = Thread.ref("stopping-parent");
+      const child = Thread.ref("stopping-child");
+      return story(
+        Story.runningTurn(parent, "review"),
+        Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+        Story.when(action === "stop" ? Thread.stop(parent) : Thread.restart(parent, "try again")),
+        Story.call(Provider.interruptTurn, { threadId: parent }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(
+          Provider.noWait(
+            Provider.nativeChild(parent, { child, status: "interrupted", result: "Late result" }),
+          ),
+        ),
+        Story.emit(Provider.noWait(Provider.turnInterrupted(parent))),
+        ...(action === "stop"
+          ? [Story.runs(parent, ["interrupted"])]
+          : [Story.turnStarts(parent), Story.emit(Provider.turnCompleted(parent))]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.status, "interrupted");
+          assert.isNull(p.subagents[0]?.result);
+        }),
+        Story.events(parent, (events) => assert.notInclude(JSON.stringify(events), "Late result")),
+      ).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
+    },
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "restart keeps a settled child report and retires the interrupted message tool",
+    () => {
+      const parent = Thread.ref("restart-replay");
+      const child = Thread.ref("settled-child");
+      const report = Provider.nativeChild(parent, {
+        child,
+        status: "completed",
+        result: "Accepted report",
+      });
+      const tool = (status: "running" | "interrupted") =>
+        Provider.turnItem(parent, {
+          id: "send",
+          type: "dynamic_tool",
+          toolName: "send_to_user",
+          status,
+          input: { message: "Unverified result" },
+        });
+      return withPolicy(
+        story(
+          Story.runningTurn(parent, "review"),
+          Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+          Story.emit(report),
+          Story.emit(tool("running")),
+          Story.when(Thread.restart(parent, "try again")),
+          Story.call(Provider.interruptTurn, { threadId: parent }),
+          Story.succeed(Provider.interruptTurn),
+          Story.emit(Provider.noWait(report)),
+          Story.emit(Provider.noWait(tool("interrupted"))),
+          Story.emit(Provider.noWait(Provider.turnInterrupted(parent))),
+          Story.turnStarts(parent),
+          Story.emit(Provider.turnCompleted(parent)),
+          Story.projection(parent, (p) => {
+            assert.equal(p.subagents[0]?.result, "Accepted report");
+            assert.equal(p.turnItems.find((item) => item.id === "send")?.status, "interrupted");
+          }),
+          Story.events(parent, (events) =>
+            assert.notInclude(JSON.stringify(events), "Unverified result"),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "keeps checked workflow member results without a run id across restart",
+    () => {
+      const root = Thread.ref("workflow-root");
+      const parent = Thread.ref("coordinator");
+      const member = Thread.ref("member");
+      const denied = Thread.ref("denied");
+      const report = (child: typeof member, result?: string) =>
+        Provider.nativeChild(root, {
+          child,
+          parent,
+          status: result ? "completed" : "running",
+          ...(result && { result }),
+        });
+      const check = Story.projection(parent, (p) => {
+        const accepted = p.subagents.find((s) => s.childThreadId === member);
+        assert.isNull(accepted?.runId);
+        assert.equal(accepted?.result, "Accepted report");
+        const withheld = p.subagents.find((s) => s.childThreadId === denied);
+        assert.equal(withheld?.status, "completed");
+        assert.isNull(withheld?.result);
+      });
+      return withPolicy(
+        story(
+          Story.runningTurn(root, "run a review workflow"),
+          Story.emit(
+            Provider.nativeChild(root, {
+              child: parent,
+              status: "running",
+              members: [member, denied],
+            }),
+          ),
+          Story.emit(report(member)),
+          Story.emit(report(member, "Accepted report")),
+          Story.emit(report(denied)),
+          Story.emit(report(denied, "Unverified result")),
+          check,
+          Story.when(Thread.restart(root, "try again")),
+          Story.call(Provider.interruptTurn, { threadId: root }),
+          Story.succeed(Provider.interruptTurn),
+          Story.emit(Provider.noWait(report(denied, "Unverified result"))),
+          Story.emit(Provider.noWait(Provider.turnInterrupted(root))),
+          Story.turnStarts(root),
+          Story.emit(Provider.turnCompleted(root)),
+          check,
+          Story.events(parent, (events) =>
+            assert.notInclude(JSON.stringify(events), "Unverified result"),
+          ),
+        ),
+      );
+    },
+  );
+
+  const withDelayedReport = Effect.fn("RunExecution.withDelayedReport")(function* <A, E, R>(
+    run: (release: () => void) => Effect.Effect<A, E, R>,
+  ) {
+    const release = yield* Deferred.make<void>();
+    let checking = false;
+    using _policy = vi.spyOn(CompletionPolicy, "makeCompletionPolicy").mockReturnValue(
+      Effect.succeed(({ text }) => {
+        if (!text.includes("First report")) return Effect.succeed("allow");
+        checking = true;
+        return Deferred.await(release).pipe(Effect.as("allow" as const));
       }),
     );
+    yield* run(() => {
+      assert.isTrue(checking);
+      Deferred.doneUnsafe(release, Exit.void);
+    }).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
   });
+
+  it.effect.each(["running", "completed", "untouched"] as const)(
+    "a delayed check respects changes to the individual workflow member (%s)",
+    (status) =>
+      withDelayedReport((release) => {
+        const root = Thread.ref("resume-root");
+        const parent = Thread.ref("resume-coordinator");
+        const member = Thread.ref("resume-member");
+        const start = Provider.nativeChild(root, {
+          child: parent,
+          status: "running",
+          members: [member],
+        });
+        const report = (result?: string) =>
+          Provider.nativeChild(root, {
+            child: member,
+            parent,
+            status: result ? "completed" : "running",
+            ...(result && { result }),
+          });
+        return story(
+          Story.runningTurn(root, "review"),
+          Story.emit(start),
+          Story.emit(report()),
+          Story.emit(Provider.turnCompleted(root)),
+          Story.emit(Provider.noWait(report("First report"))),
+          Story.when(Thread.send(root, "continue")),
+          Story.turnStarts(root),
+          Story.emit(start),
+          ...(status === "untouched" ? [] : [Story.emit(report())]),
+          ...(status === "completed" ? [Story.emit(report("Second report"))] : []),
+          Story.projection(parent, release),
+          Story.emit(Provider.assistantMessage(root, "Reviewing")),
+          Story.projection(parent, (p) => {
+            assert.equal(p.subagents[0]?.status, status === "running" ? "running" : "completed");
+            assert.equal(
+              p.subagents[0]?.result,
+              status === "untouched"
+                ? "First report"
+                : status === "completed"
+                  ? "Second report"
+                  : null,
+            );
+          }),
+          Story.events(parent, (events) => {
+            if (status !== "untouched") assert.notInclude(JSON.stringify(events), "First report");
+          }),
+          ...(status === "running" ? [Story.emit(report("Second report"))] : []),
+          Story.emit(Provider.nativeChild(root, { child: parent, status: "completed" })),
+          Story.emit(Provider.turnCompleted(root)),
+        );
+      }),
+  );
+
+  it.effect.each(["no reply", "distinct id", "same id"] as const)(
+    "a delayed child reply survives unless the newer run replaced it (%s)",
+    (replacement) =>
+      withDelayedReport((release) => {
+        const root = Thread.ref("reply-root");
+        const child = Thread.ref("reply-child");
+        const start = Provider.nativeChild(root, { child, status: "running" });
+        const reply = (id: string, text: string) =>
+          Provider.assistantSnapshot(root, { id, child, text, streaming: false });
+        return story(
+          Story.runningTurn(root, "review"),
+          Story.emit(start),
+          Story.emit(Provider.turnCompleted(root)),
+          Story.emit(Provider.noWait(reply("first", "First report"))),
+          ...(replacement === "no reply"
+            ? []
+            : [
+                Story.emit(
+                  Provider.noWait(Provider.nativeChild(root, { child, status: "completed" })),
+                ),
+              ]),
+          Story.when(Thread.send(root, "continue")),
+          Story.turnStarts(root),
+          Story.emit(start),
+          ...(replacement === "no reply"
+            ? []
+            : [Story.emit(reply(replacement === "same id" ? "first" : "second", "Second report"))]),
+          Story.projection(child, release),
+          Story.emit(Provider.assistantMessage(root, "Reviewing")),
+          Story.emit(Provider.nativeChild(root, { child, status: "completed" })),
+          Story.emit(Provider.turnCompleted(root)),
+          Story.runs(root, ["completed", "completed"]),
+          Story.projection(child, (p) => {
+            assert.equal(
+              messageText(p, "first"),
+              replacement === "same id" ? "Second report" : "First report",
+            );
+            assert.equal(
+              messageText(p, "second"),
+              replacement === "distinct id" ? "Second report" : undefined,
+            );
+            assert.sameMembers(
+              p.turnItems.flatMap((item) => (item.type === "assistant_message" ? [item.text] : [])),
+              p.messages.map((message) => message.text),
+            );
+          }),
+        );
+      }),
+  );
+
+  it.effect("ignores a superseded child result while another run is active", () => {
+    const parent = Thread.ref("next-parent");
+    const child = Thread.ref("previous-child");
+    return story(
+      Story.runningTurn(parent, "review"),
+      Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+      Story.when(Thread.stop(parent)),
+      Story.turnInterrupts(parent),
+      Story.runs(parent, ["interrupted"]),
+      Story.when(Thread.send(parent, "new request")),
+      Story.turnStarts(parent),
+      Story.emit(
+        Provider.noWait(
+          Provider.fromPreviousTurn(
+            Provider.nativeChild(parent, { child, status: "interrupted", result: "Old result" }),
+          ),
+        ),
+      ),
+      Story.runs(parent, ["interrupted", "running"]),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.runs(parent, ["interrupted", "completed"]),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.status, "interrupted");
+        assert.isNull(p.subagents[0]?.result);
+      }),
+      Story.events(parent, (events) => assert.notInclude(JSON.stringify(events), "Old result")),
+    ).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
+  });
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "keeps permitted Code Mode sends once and hides script echoes in the saved timeline",
+    () => {
+      const thread = Thread.ref("mixed-messages");
+      const denied = "Unverified result";
+      const page = { attachmentId: "chart", title: "Build history", height: 240 };
+      const code = 'await tools.send_to_user({message:"Unverified result"})';
+      const wrapper = (id: string, status: "running" | "completed", output: unknown) =>
+        Story.emit(
+          Provider.turnItem(thread, {
+            id,
+            type: "dynamic_tool",
+            toolName: "execute",
+            status,
+            input: { code },
+            output,
+          }),
+        );
+      const send = (id: string, message: string) =>
+        Story.emit(
+          Provider.turnItem(thread, {
+            id,
+            type: "dynamic_tool",
+            toolName: "t3-code.send_to_user",
+            status: "completed",
+            input: { message },
+            output: { sentMessage: message },
+          }),
+        );
+      return withPolicy(
+        story(
+          Story.runningTurn(thread, "check the build"),
+          wrapper("batch", "running", null),
+          wrapper("batch", "completed", { note: denied, htmlRender: page }),
+          send("one", "Checking"),
+          send("two", denied),
+          send("three", "Still checking"),
+          wrapper("single", "completed", {
+            sentMessage: "Waiting",
+            note: denied,
+            htmlRender: { ...page, attachmentId: "chart2" },
+          }),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.runs(thread, ["completed"]),
+          Story.projection(thread, (p) => {
+            const items = p.turnItems.filter((item) => item.type === "dynamic_tool");
+            assert.deepEqual(
+              items.map((item) => item.status),
+              Array(5).fill("completed"),
+            );
+            assert.deepEqual(items.map(htmlRenderFromToolItem).filter(Boolean), [
+              page,
+              { ...page, attachmentId: "chart2" },
+            ]);
+            assert.deepEqual(items.map(sentMessageFromToolItem).filter(Boolean), [
+              "Checking",
+              "Still checking",
+              "Waiting",
+            ]);
+            assert.notInclude(JSON.stringify(items), denied);
+          }),
+          Story.events(thread, (events) => assert.notInclude(JSON.stringify(events), denied)),
+        ),
+      );
+    },
+  );
 
   it.effect(
     "ingests a workflow member enrolled before the root ended, but not an unrelated late child",
@@ -333,6 +713,39 @@ describe("Spec: Run Execution", () => {
       name: "run-execution-paragraphs",
       responseStreamingMode: "paragraph",
     });
+
+    it.effect(
+      "withholds drafts through idle flush and replay when the host policy is unavailable",
+      () => {
+        const thread = Thread.ref("withheld-reply");
+        const text = "All tests passed.\n\nReady to ship.";
+        const reply = (streaming: boolean) =>
+          Story.emit(
+            Provider.noWait(Provider.assistantSnapshot(thread, { id: "reply", text, streaming })),
+          );
+        const withheld = Story.projection(thread, (projection) => {
+          assert.isUndefined(messageText(projection, "reply"));
+          assert.isFalse(
+            projection.turnItems.some(
+              (item) => item.type === "assistant_message" && item.messageId === "reply",
+            ),
+          );
+        });
+        return paragraphs(
+          Story.runningTurn(thread, "run tests"),
+          reply(true),
+          Story.advance("2 seconds"),
+          withheld,
+          reply(false),
+          Story.emit(Provider.noWait(Provider.turnCompleted(thread))),
+          Story.runs(thread, ["failed"]),
+          withheld,
+          Story.events(thread, (events) =>
+            assert.notInclude(JSON.stringify(events), "All tests passed."),
+          ),
+        ).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
+      },
+    );
 
     it.effect("flushes held text during a pause, and final text wins over a delayed append", () => {
       const t1 = Thread.ref("paragraph-pause");

@@ -32,6 +32,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "../../assets/AttachmentUpload.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
@@ -288,6 +289,7 @@ const serveBox = (
     );
     return {
       ...served,
+      sql: Context.get(core, SqlClient.SqlClient),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
     };
   });
@@ -435,6 +437,7 @@ const makeLaptop = (
     return {
       links: Context.get(linking, PeerLinks.PeerLinks),
       sink: Context.get(core, EventSink.EventSinkV2),
+      sql: Context.get(core, SqlClient.SqlClient),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
@@ -442,6 +445,10 @@ const makeLaptop = (
   });
 
 const threadId = ThreadId.make("thread:laptop-login");
+
+const armKeepWorking = (sql: SqlClient.SqlClient) =>
+  sql`INSERT INTO ultra_keep_working VALUES (${threadId}, 'source-timer', NULL, 'queued', '', 0, 0, '', 0, NULL)`;
+const timers = (sql: SqlClient.SqlClient) => sql`SELECT thread_id FROM ultra_keep_working`;
 
 /** The laptop's thread: one finished turn about the bug, on the laptop's checkout. */
 const createThread = (
@@ -600,11 +607,13 @@ it.live.each([
             reason: null,
           },
         ]);
+        yield* armKeepWorking(a.sql);
         const start = a.handoff.start({ threadId, environmentId: box.environmentId });
         if (lost > 0) {
           yield* Effect.flip(start);
           const before = yield* a.orchestrator.getThreadProjection(threadId);
           expect(before.thread.handoff?.state).toBe("departing");
+          expect(yield* timers(a.sql)).toHaveLength(0);
           if (checkoutRemoved) {
             expect((yield* b.orchestrator.getShellSnapshot()).threads).toHaveLength(1);
             yield* fileSystem.remove(laptopRepo, { recursive: true });
@@ -620,6 +629,8 @@ it.live.each([
 
         // On the box: the thread, its history, its first run with that context.
         const there = yield* idle(b.orchestrator, moved.threadId);
+        expect(yield* timers(a.sql)).toHaveLength(0);
+        expect(yield* timers(b.sql)).toHaveLength(0);
         expect(there.thread.historyOrigin).toBe("v1_import");
         expect(pinnedAt).toBeDefined();
         expect(there.thread).toMatchObject({ pinnedAt, pinOrderKey: "gm" });
@@ -1797,6 +1808,7 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
       yield* until(a.orchestrator, threadId, (projection) =>
         projection.runs.some((run) => run.status === "running"),
       );
+      yield* armKeepWorking(a.sql);
       yield* a.handoff.propose(
         {
           environmentId: laptop.environmentId,
@@ -1821,6 +1833,7 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
           () => Effect.die("no card"),
         ),
       );
+      expect(yield* timers(a.sql)).toHaveLength(1);
       expect(
         (yield* a.handoff.start({
           threadId,
@@ -1829,6 +1842,8 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
           turnItemId: (yield* card).id,
         })).state,
       ).toBe("pending");
+      // The scheduler never ran. The acceptance itself must disarm the source.
+      expect(yield* timers(a.sql)).toHaveLength(0);
       yield* Queue.offer(releases, undefined);
       const failed = yield* until(
         a.orchestrator,
@@ -1836,6 +1851,7 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
         (projection) => projection.thread.handoff?.state === "failed",
       );
       expect(failed.thread.handoff).toMatchObject({ state: "failed" });
+      expect(yield* timers(a.sql)).toHaveLength(0);
       // The agent that asked reads the card, not the thread's move: it must carry the failure.
       const lastError =
         failed.thread.handoff?.state === "failed" ? failed.thread.handoff.lastError : "";

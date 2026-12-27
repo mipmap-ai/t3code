@@ -1,6 +1,6 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
-import type { TextGenerationError } from "@t3tools/contracts/git";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
 import type { BranchNamingOptions } from "@t3tools/contracts/settings";
@@ -122,6 +122,12 @@ export interface TranscriptionPostProcessingInput {
 export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
+
+export const botReplyUnsupported = () =>
+  new TextGenerationError({
+    operation: "generateBotReply",
+    detail: "This provider cannot answer Bot questions read-only.",
+  });
 
 export interface ProviderTextGeneration {
   /** Available only on runners that can answer without granting write or job execution tools. */

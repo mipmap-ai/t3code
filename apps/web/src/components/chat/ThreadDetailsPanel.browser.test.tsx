@@ -7,7 +7,9 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { VcsRef } from "@t3tools/contracts/git";
 import { ThreadIssueLink } from "@t3tools/contracts/issue";
+import { KeepWorkingError, type KeepWorkingSnapshot } from "@t3tools/contracts/keepWorking";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -25,6 +27,9 @@ const state = vi.hoisted(() => ({
   issues: [] as unknown[],
   configLoaded: true,
   configAtom: null as unknown,
+  keepWorking: null as unknown,
+  recordChange: vi.fn(),
+  setKeepWorkingFailure: null as KeepWorkingError | null,
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
@@ -122,11 +127,31 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
 });
 vi.mock(import("~/state/server"), async (importOriginal) => {
   const actual = await importOriginal();
+  const allowed = Atom.make(true);
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: (() => state.configAtom) as never,
+      keepWorking: (() => state.keepWorking) as never,
+      setKeepWorking: {
+        ...actual.serverEnvironment.setKeepWorking,
+        permissionAtom: () => allowed,
+        run: (_registry, target) =>
+          Effect.suspend(() => {
+            state.recordChange(target);
+            if (state.setKeepWorkingFailure) {
+              return Effect.fail(state.setKeepWorkingFailure);
+            }
+            return Effect.succeed({
+              threadId: target.input.threadId,
+              enabled: target.input.enabled,
+              status: target.input.enabled ? "queued" : "off",
+              detail: "",
+              nextCheckAt: null,
+            } as const);
+          }),
+      },
     },
   };
 });
@@ -240,12 +265,15 @@ function setup(input: {
   pullRequests?: ThreadPullRequestLink[];
   issues?: ThreadIssueLink[];
   configLoaded?: boolean;
+  supportsKeepWorking?: boolean;
   hasServerThread?: boolean;
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
   workingTree?: { insertions: number; deletions: number; files?: readonly string[] };
   draftId?: DraftId;
 }) {
   state.configLoaded = input.configLoaded ?? true;
+  state.recordChange.mockReset();
+  state.setKeepWorkingFailure = null;
   if (state.configAtom === null) {
     state.configAtom = Atom.make<unknown>(undefined);
   }
@@ -255,6 +283,7 @@ function setup(input: {
       ? {
           scratchWorkspaceRoot: SCRATCH_ROOT,
           environment: { capabilities: { pullRequests: true } },
+          keepWorking: input.supportsKeepWorking,
           settings: {},
         }
       : undefined,
@@ -575,4 +604,116 @@ it("gives screen readers the context row's details in its name, on an element wi
   // NVDA browse mode ignores the name of an element without a role.
   await expect.element(row).toHaveAttribute("role");
   await expect.element(row).toHaveAccessibleName(/cached.*output.*compact/i);
+});
+
+it("targets the current thread, follows host updates and can turn off during a wait", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/plain",
+    folder: "/work/plain",
+    supportsKeepWorking: true,
+  });
+  const initial: KeepWorkingSnapshot = {
+    threadId: threadRef.threadId,
+    enabled: false,
+    status: "off",
+    detail: "",
+    nextCheckAt: null,
+  };
+  const snapshot = Atom.make<AsyncResult.AsyncResult<KeepWorkingSnapshot, Error>>(
+    AsyncResult.success(initial),
+  );
+  state.keepWorking = snapshot;
+  await using _screen = await render(<Panel fixture={fixture} />);
+  const control = page.getByRole("checkbox", { name: "Keep working" });
+  await expect.element(control).not.toBeChecked();
+  await expect.element(control).toHaveAccessibleDescription(/Extra model calls/);
+  await control.click();
+  expect(state.recordChange).toHaveBeenCalledWith({
+    environmentId: threadRef.environmentId,
+    input: { threadId: threadRef.threadId, enabled: true },
+  });
+  appAtomRegistry.set(
+    snapshot,
+    AsyncResult.success<KeepWorkingSnapshot>({
+      ...initial,
+      enabled: true,
+      status: "waiting",
+      detail: "Build 42",
+      nextCheckAt: "2026-11-01T02:00:00Z",
+    }),
+  );
+  await expect.element(control).toBeChecked();
+  await expect.element(control).toHaveAccessibleDescription(/Waiting · Build 42 · Next check/);
+  await control.click();
+  expect(state.recordChange).toHaveBeenLastCalledWith({
+    environmentId: threadRef.environmentId,
+    input: { threadId: threadRef.threadId, enabled: false },
+  });
+  appAtomRegistry.set(snapshot, AsyncResult.initial(true));
+  await expect.element(control).not.toBeInTheDocument();
+  appAtomRegistry.set(snapshot, AsyncResult.failure(Cause.fail(new Error("Host unavailable"))));
+  await expect.element(page.getByText("Host unavailable")).toBeInTheDocument();
+  await expect.element(control).not.toBeInTheDocument();
+  appAtomRegistry.set(snapshot, AsyncResult.success(initial));
+  await expect.element(control).not.toBeChecked();
+  expect(state.recordChange).toHaveBeenCalledTimes(2);
+});
+
+it("sends the off snapshot revision when enabling, omits it on disable, and does not silently retry stale failures", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/plain",
+    folder: "/work/plain",
+    supportsKeepWorking: true,
+  });
+  const offSnapshot: KeepWorkingSnapshot = {
+    threadId: threadRef.threadId,
+    enabled: false,
+    status: "off",
+    detail: "",
+    nextCheckAt: null,
+    revision: "2",
+  };
+  const snapshot = Atom.make<AsyncResult.AsyncResult<KeepWorkingSnapshot, Error>>(
+    AsyncResult.success(offSnapshot),
+  );
+  state.keepWorking = snapshot;
+  await using _screen = await render(<Panel fixture={fixture} />);
+  const control = page.getByRole("checkbox", { name: "Keep working" });
+
+  state.setKeepWorkingFailure = new KeepWorkingError({
+    message: "Keep working changed before this request arrived.",
+  });
+  await control.click();
+  expect(state.recordChange).toHaveBeenCalledTimes(1);
+  expect(state.recordChange).toHaveBeenLastCalledWith({
+    environmentId: threadRef.environmentId,
+    input: { threadId: threadRef.threadId, enabled: true, expectedRevision: "2" },
+  });
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Could not update Keep working.");
+
+  state.setKeepWorkingFailure = null;
+  appAtomRegistry.set(snapshot, AsyncResult.success({ ...offSnapshot, revision: "4" }));
+  await control.click();
+  expect(state.recordChange).toHaveBeenCalledTimes(2);
+  expect(state.recordChange).toHaveBeenLastCalledWith({
+    environmentId: threadRef.environmentId,
+    input: { threadId: threadRef.threadId, enabled: true, expectedRevision: "4" },
+  });
+
+  appAtomRegistry.set(
+    snapshot,
+    AsyncResult.success({
+      ...offSnapshot,
+      enabled: true,
+      status: "queued",
+      revision: "5",
+    }),
+  );
+  await expect.element(control).toBeChecked();
+  await control.click();
+  expect(state.recordChange).toHaveBeenCalledTimes(3);
+  expect(state.recordChange).toHaveBeenLastCalledWith({
+    environmentId: threadRef.environmentId,
+    input: { threadId: threadRef.threadId, enabled: false },
+  });
 });

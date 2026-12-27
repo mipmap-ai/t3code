@@ -1,3 +1,4 @@
+import { cancelCompletionCheck } from "./completionGate.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
@@ -306,6 +307,7 @@ export const layer: Layer.Layer<
                 : { requestedAt: input.subagent.requestedAt }),
             });
           }
+          yield* cancelCompletionCheck(input.threadId, loaded.providerTurn.runAttemptId);
           // Settled turns still reach adapters, which alone know whether background work remains.
           yield* session.value
             .interruptTurn({
@@ -369,6 +371,7 @@ export const layer: Layer.Layer<
             return;
           }
 
+          yield* cancelCompletionCheck(input.threadId, input.interruptedAttemptId);
           yield* loaded.session.value.interruptTurn({
             providerThread: loaded.providerThread,
             providerTurnId: loaded.providerTurn.id,

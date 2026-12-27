@@ -92,6 +92,7 @@ function makeExecutorLayer(input: {
     }),
   ).pipe(Layer.provide(baseRuntime));
   const overrides = Layer.mergeAll(
+    layerDatabase,
     decoratedThreads,
     ServerSettings.layerTest(
       input.continueAfterRestart === true ? { continueThreadsAfterServerUpdate: true } : {},

@@ -18,7 +18,7 @@ import type {
   ProviderSelectionTransitionInput,
   ProviderSelectionTransitionPlan,
 } from "./selectionTransition.ts";
-import type { ProviderTextGeneration } from "./textGeneration.ts";
+import { botReplyUnsupported, type ProviderTextGeneration } from "./textGeneration.ts";
 
 const isTextGenerationError = Schema.is(TextGenerationError);
 
@@ -164,6 +164,8 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
 
 export interface LazyProviderTextGenerationOptions<E, R> {
   readonly driver: ProviderDriverKind;
+  /** Expose the optional method only for runners that already support read-only Bot chat. */
+  readonly readOnlyBotChat?: true;
   readonly load: Effect.Effect<ProviderTextGeneration, E, R | Scope.Scope>;
 }
 
@@ -207,6 +209,13 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
       );
 
     return {
+      ...(options.readOnlyBotChat && {
+        generateBotReply: (input) =>
+          Effect.flatMap(
+            resolve("generateBotReply"),
+            (service) => service.generateBotReply?.(input) ?? Effect.fail(botReplyUnsupported()),
+          ),
+      }),
       generateTranscriptionPostProcessing: (input) =>
         Effect.flatMap(resolve("generateTranscriptionPostProcessing"), (service) =>
           service.generateTranscriptionPostProcessing(input),

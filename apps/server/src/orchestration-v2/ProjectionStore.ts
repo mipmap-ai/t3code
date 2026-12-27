@@ -144,6 +144,8 @@ import {
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { directAssignmentMessage, outsideAssignment } from "../keepWorking/assignment.ts";
+import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -681,6 +683,8 @@ export interface ProjectionRecordFilter {
   readonly supersededAttemptsOnly?: boolean;
   readonly checkpointIds?: ReadonlyArray<CheckpointId>;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
+  /** Apply the limit to direct user prompts in the current context, excluding scheduled deliveries. */
+  readonly assignmentMessagesOnly?: true;
   readonly recentMessageLimit?: number;
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
@@ -2028,7 +2032,7 @@ const encodeRowIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Sch
 const ORDINAL_FINE_BUCKET_SIZE = 1024;
 const ORDINAL_FINE_BUCKETS_PER_COARSE = 65_536;
 
-// Must match orchestration_v2_projection_provider_turns_usage_idx (178_ProviderTurnUsageIndex.ts).
+// Must match orchestration_v2_projection_provider_turns_usage_idx (180_ProviderTurnUsageIndex.ts).
 // An index rejects julianday('now'), so that value sorts as NULL.
 const PROVIDER_TURN_USAGE_UPDATED_AT = `(CASE
   WHEN lower(json_extract(payload_json, '$.tokenUsage.updatedAt')) = 'now' THEN NULL
@@ -5588,7 +5592,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
       `.pipe(Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)));
 
-    // Must match migration 181. Even a completed run can carry work owed to the next prompt.
+    // Must match migration 183. Even a completed run can carry work owed to the next prompt.
     const turnStartExceptions = sql`(status <> 'completed' OR (json_valid(payload_json) AND (
       json_extract(payload_json, '$.freshContext') = 1
       OR json_extract(payload_json, '$.restartCancelledBackgroundWork') IS NOT NULL
@@ -5838,6 +5842,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         (left, right) =>
           left.ordinal - right.ordinal || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
       );
+    });
+
+    const assignmentMessages = Effect.fnUntraced(function* (threadId: ThreadId) {
+      // A scheduled fresh session doesn't clear the main conversation. Its first prompt
+      // identifies it even after a steering restart changes the run's userMessageId.
+      const runs = yield* sql<PayloadRow>`
+        SELECT payload_json FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId} AND json_valid(payload_json)
+          AND json_extract(payload_json, '$.freshContext') = 1
+      `.pipe(Effect.flatMap(decodeRows(decodeRunPayload, threadId)));
+      const turnItems =
+        runs.length === 0
+          ? []
+          : yield* readCommandPrompts(
+              threadId,
+              runs.map((run) => run.id),
+            );
+      const boundary = contextBoundaryOrdinal({ runs, turnItems });
+      return sql`
+        AND ${directAssignmentMessage(sql)}
+        AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs AS run
+          WHERE run.run_id = orchestration_v2_projection_messages.run_id
+            AND run.thread_id = ${threadId} AND run.ordinal >= ${boundary}
+            AND run.status NOT IN ('queued', 'rolled_back', 'cancelled')
+            AND json_extract(run.payload_json, '$.startedAt') IS NOT NULL
+            AND NOT ${outsideAssignment(sql, threadId, sql`run.run_id`, "instruction")}
+        )
+      `;
     });
 
     const readCanonicalProjection = Effect.fn("ProjectionStore.readCanonicalProjection")(
@@ -6921,6 +6954,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${inRecentRuns("run_id")}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
+                  ${filter?.assignmentMessagesOnly === true ? yield* assignmentMessages(threadId) : sql``}
                   ${filter?.monitorNotificationsOnly === true ? sql`AND json_extract(payload_json, '$.notification.source.kind') = 'monitor'` : sql``}
                   ${filter?.delegatedTaskMessagesOnly === true ? sql`AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}` : sql``}
                   ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
@@ -7326,6 +7360,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           const loadedMessageIds =
             filter?.messageIds === undefined &&
             filter?.messageRunIds === undefined &&
+            filter?.assignmentMessagesOnly !== true &&
             (filter?.messageRoles === undefined ||
               (filter.messageRoles.includes("user") && filter.messageRoles.includes("assistant")))
               ? undefined
@@ -13216,42 +13251,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
-    const { trimmedMessageText, isIdleCompactionMessage, isSilentShellRun } =
+    const { trimmedMessageText, isIdleCompactionMessage, isSilentShellRun, presentedShellRunId } =
       makeCompactionSql(sql);
-    // The newest run not held or outlived before it started, matching latestUnheldRun.
-    const presentedShellRunId = (threadId: Statement.Fragment) => sql`(
-      SELECT candidate.run_id
-      FROM orchestration_v2_projection_runs candidate
-      WHERE candidate.thread_id = ${threadId}
-        AND NOT (
-          candidate.status = 'queued'
-          AND json_extract(candidate.payload_json, '$.queueHeld') IS 1
-        )
-        AND NOT (
-          candidate.status = 'cancelled'
-          AND json_extract(candidate.payload_json, '$.startedAt') IS NULL
-          AND candidate.completed_at IS NOT NULL
-          -- A scalar subquery keeps ORDER BY, so the walk starts at the nearest earlier run,
-          -- which usually settles it; EXISTS would scan from the oldest.
-          AND (
-            SELECT 1 FROM orchestration_v2_projection_runs earlier
-            WHERE earlier.thread_id = candidate.thread_id
-              AND earlier.ordinal < candidate.ordinal
-              AND earlier.status <> 'queued'
-              AND NOT ${isSilentShellRun("earlier")}
-              AND (
-                earlier.completed_at IS NULL
-                OR julianday(earlier.completed_at) >= julianday(candidate.completed_at)
-              )
-            ORDER BY earlier.ordinal DESC
-            LIMIT 1
-          ) IS NOT NULL
-        )
-        AND NOT ${isSilentShellRun("candidate")}
-      ORDER BY candidate.ordinal DESC, candidate.run_id DESC
-      LIMIT 1
-    )`;
-
     // Mirrors isBackgroundWakeRunForShell. Stored sources keep the legacy encoding, where a
     // command is background_command and a subagent is background_task with work "subagent".
     const isBackgroundWakeShellRun = (alias: string) => {

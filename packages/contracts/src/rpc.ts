@@ -1,4 +1,4 @@
-import { ThreadStatusMap } from "./statusMap.ts";
+import { StatusAppInput, StatusAppResult, ThreadStatusMap } from "./statusMap.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -172,6 +172,12 @@ import {
   WorktreeSetupStreamEvent,
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
+import {
+  KeepWorkingError,
+  KeepWorkingGetInput,
+  KeepWorkingSetInput,
+  KeepWorkingSnapshot,
+} from "./keepWorking.ts";
 import {
   TurnBookmarksClearThreadInput,
   TurnBookmarksError,
@@ -695,6 +701,7 @@ export const WS_METHODS = {
   serverRefreshProviders: "server.refreshProviders",
   toolsList: "tools.list",
   threadStatusMap: "tools.threadStatusMap",
+  threadStatusApp: "tools.threadStatusApp",
   toolsAgentMcpServers: "tools.agentMcpServers",
   serverGetProviderRuntimeModeLimits: "server.getProviderRuntimeModeLimits",
   serverUpdateProvider: "server.updateProvider",
@@ -791,6 +798,8 @@ export const WS_METHODS = {
   scheduledTasksDelete: "scheduledTasks.delete",
   scheduledTasksRunNow: "scheduledTasks.runNow",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
+  keepWorkingGet: "keepWorking.get",
+  keepWorkingSet: "keepWorking.set",
   turnBookmarksSubscribe: "turnBookmarks.subscribe",
   turnBookmarksUpsert: "turnBookmarks.upsert",
   turnBookmarksRemove: "turnBookmarks.remove",
@@ -1093,6 +1102,12 @@ const WsServerCommitDesktopUpdateRpc = Rpc.make(WS_METHODS.serverCommitDesktopUp
   payload: DesktopUpdateCommitInput,
   success: ServerSelfUpdateResult,
   error: Schema.Union([ServerSelfUpdateError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadStatusAppRpc = Rpc.make(WS_METHODS.threadStatusApp, {
+  payload: StatusAppInput,
+  success: Schema.NullOr(StatusAppResult),
+  error: EnvironmentAuthorizationError,
 });
 
 const WsThreadStatusMapRpc = Rpc.make(WS_METHODS.threadStatusMap, {
@@ -2900,6 +2915,18 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+const WsKeepWorkingGetRpc = Rpc.make(WS_METHODS.keepWorkingGet, {
+  payload: KeepWorkingGetInput,
+  success: KeepWorkingSnapshot,
+  error: Schema.Union([KeepWorkingError, EnvironmentAuthorizationError]),
+});
+
+const WsKeepWorkingSetRpc = Rpc.make(WS_METHODS.keepWorkingSet, {
+  payload: KeepWorkingSetInput,
+  success: KeepWorkingSnapshot,
+  error: Schema.Union([KeepWorkingError, EnvironmentAuthorizationError]),
+});
+
 const WsTurnBookmarksSubscribeRpc = Rpc.make(WS_METHODS.turnBookmarksSubscribe, {
   payload: TurnBookmarksSubscribeInput,
   success: TurnBookmarksSnapshot,
@@ -3025,6 +3052,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
   WsThreadStatusMapRpc,
+  WsThreadStatusAppRpc,
   WsToolsAgentMcpServersRpc,
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,
@@ -3284,6 +3312,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  WsKeepWorkingGetRpc,
+  WsKeepWorkingSetRpc,
   WsTurnBookmarksSubscribeRpc,
   WsTurnBookmarksUpsertRpc,
   WsTurnBookmarksRemoveRpc,

@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -26,6 +27,7 @@ import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { withTurnStartLease } from "../workspace/workspaceLease.ts";
+import { captureCompletionContext } from "./completionContext.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
@@ -113,6 +115,32 @@ const fixture = Effect.gen(function* () {
   };
   return { fs, path, baseDir, worktreesDir, workspaceRoot, worktreePath, git, restore, thread };
 });
+
+it.effect(
+  "captures the working checkout before edits and never rebases a retry onto its own work",
+  () =>
+    Effect.gen(function* () {
+      const { workspaceRoot, worktreePath, git } = yield* fixture;
+      yield* git(workspaceRoot, ["worktree", "add", "-b", "feature/verify", worktreePath]);
+      yield* git(worktreePath, ["commit", "--allow-empty", "-m", "feature"]);
+      const head = yield* git(worktreePath, ["rev-parse", "HEAD"]);
+      const input = {
+        run: { startedAt: DateTime.makeUnsafe(123) },
+        attempt: { attemptOrdinal: 1 },
+        runtimePolicy: { cwd: worktreePath },
+      };
+      const captured = yield* captureCompletionContext(input);
+      yield* git(worktreePath, ["commit", "--allow-empty", "-m", "work"]);
+      assert.deepEqual(captured, { cwd: worktreePath, startedAtMs: 123, startRevision: head });
+      const retry = yield* captureCompletionContext({ ...input, attempt: { attemptOrdinal: 2 } });
+      assert.isNull(retry?.startRevision);
+      const continuation = yield* captureCompletionContext({
+        ...input,
+        completionStartedAt: DateTime.makeUnsafe(42),
+      });
+      assert.deepEqual(continuation, { cwd: worktreePath, startedAtMs: 42, startRevision: null });
+    }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect(
   "recovers the local or newest pushed thread tip, else the current branch, remote default, or detached HEAD",

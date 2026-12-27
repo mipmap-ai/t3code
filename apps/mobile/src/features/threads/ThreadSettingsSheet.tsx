@@ -103,6 +103,7 @@ import {
 } from "./provider-catalog-refresh";
 import { useBarOverlap, useSearchToolbarInset } from "../../components/ui/useBarInset";
 import type { AppBarSearch } from "../../components/ui/AppBar";
+import { KeepWorkingRow } from "./KeepWorkingRow";
 import { ModelRow } from "./ThreadSettingsRows";
 import {
   compatibleRuntimeModeForChoices,
@@ -287,6 +288,7 @@ function SwitchRow(props: {
 }
 
 type ThreadSettingsSessionProps = {
+  readonly keepWorkingThread?: ThreadId;
   readonly environmentId: EnvironmentId | null;
   readonly projectId: ProjectId | null;
   readonly cwd: string | null;
@@ -312,6 +314,7 @@ export type ExistingThreadSettingsRouteParams = {
 };
 
 type ThreadSettingsSessionValue = {
+  readonly keepWorkingThread: ThreadId | null;
   readonly environmentId: EnvironmentId | null;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
@@ -581,6 +584,7 @@ function ThreadSettingsSessionProvider(
     environmentId,
     ...(providerInstanceId ? { providerInstanceId } : {}),
     providerGroups,
+    keepWorkingThread: props.keepWorkingThread ?? null,
     runtimeMode: compatibleRuntimeMode,
     runtimeModeChoices,
     onUpdateRuntimeMode: props.onUpdateRuntimeMode,
@@ -909,6 +913,12 @@ function ThreadSettingsOptionsItem(props: {
             </Animated.View>
           );
         })}
+        {session.environmentId && session.keepWorkingThread ? (
+          <KeepWorkingRow
+            environmentId={session.environmentId}
+            threadId={session.keepWorkingThread}
+          />
+        ) : null}
         <Animated.View layout={THREAD_SETTINGS_OPTIONS_LAYOUT_TRANSITION}>
           <OptionMenu
             isLast
@@ -1087,7 +1097,12 @@ function ThreadSettingsMainContent(props: {
   const [height, setHeight] = useState(0);
   const searching = session.searchQuery.trim().length > 0;
   const pinsOptions =
-    !searching && height >= Math.max(400, 200 + session.displayedDescriptors.length * 50);
+    !searching &&
+    height >=
+      Math.max(
+        400,
+        200 + session.displayedDescriptors.length * 50 + (session.keepWorkingThread ? 86 : 0),
+      );
   const showModel = !catalogItems.some(
     (item) => item.kind === "model" && session.isApplied(item.option),
   );
@@ -1323,6 +1338,9 @@ export function ExistingThreadSettingsRouteScreen({
   return (
     <ThreadSettingsPickerScreen
       key={draftKey}
+      {...(serverConfig?.keepWorking && selectedThreadDetailRef && draftKey === threadKey
+        ? { keepWorkingThread: selectedThreadDetailRef.threadId }
+        : {})}
       environmentId={selectedThread.environmentId}
       projectId={selectedThread.projectId}
       cwd={selectedThreadCwd}

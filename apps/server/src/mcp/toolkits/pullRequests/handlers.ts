@@ -1526,8 +1526,9 @@ const make = Effect.gen(function* () {
             GitManager.GitManager["Service"]["createPullRequest"]
           >[0]["pushHooks"],
         ) =>
-          git
-            .createPullRequest({
+          Effect.andThen(
+            McpToolAccess.markForgeWrite,
+            git.createPullRequest({
               cwd,
               headBranch: input.head,
               projectId: project.id,
@@ -1538,16 +1539,16 @@ const make = Effect.gen(function* () {
               private: input.private,
               labels: input.labels,
               pushHooks,
-            })
-            .pipe(
-              Effect.mapError((error) =>
-                isPushHooksUnapproved(error)
-                  ? error
-                  : isPullRequestNotOpened(error)
-                    ? createFailure(error, `${error.message} ${error.cause.message}`)
-                    : createFailure(error),
-              ),
-            );
+            }),
+          ).pipe(
+            Effect.mapError((error) =>
+              isPushHooksUnapproved(error)
+                ? error
+                : isPullRequestNotOpened(error)
+                  ? createFailure(error, `${error.message} ${error.cause.message}`)
+                  : createFailure(error),
+            ),
+          );
         // The repository's push hooks are its owner's code. Below Full access the agent's own
         // commands wait for a person, so these do too: by the rule a worktree's commands follow.
         const fullAccess =
@@ -1677,6 +1678,7 @@ const make = Effect.gen(function* () {
         }
         const { target, ref } = yield* locate(input);
         if (input.title !== undefined || input.body !== undefined) {
+          yield* McpToolAccess.markForgeWrite;
           yield* pullRequests
             .update({
               ...ref,
@@ -1690,6 +1692,7 @@ const make = Effect.gen(function* () {
           [input.removeLabels, false],
         ] as const) {
           if (labels !== undefined) {
+            yield* McpToolAccess.markForgeWrite;
             yield* pullRequests
               .setLabels({ ...ref, labels, applied })
               .pipe(Effect.mapError(forgeFailure));
@@ -1699,16 +1702,19 @@ const make = Effect.gen(function* () {
           const reviewers = yield* Effect.forEach(input.requestReviewers, (name) =>
             reviewerNamed(ref, name),
           );
+          yield* McpToolAccess.markForgeWrite;
           yield* pullRequests
             .requestReviewers({ ...ref, reviewers, requested: true })
             .pipe(Effect.mapError(forgeFailure));
         }
         if (input.ready !== undefined) {
+          yield* McpToolAccess.markForgeWrite;
           yield* pullRequests
             .runAction({ ...ref, action: input.ready ? "ready" : "draft" })
             .pipe(Effect.mapError(forgeFailure));
         }
         if (input.state !== undefined) {
+          yield* McpToolAccess.markForgeWrite;
           yield* pullRequests
             .runAction({ ...ref, action: input.state === "closed" ? "close" : "reopen" })
             .pipe(Effect.mapError(forgeFailure));
@@ -1732,6 +1738,7 @@ const make = Effect.gen(function* () {
           });
         }
         const { target, ref } = yield* locate(input);
+        yield* McpToolAccess.markForgeWrite;
         const { body, resolved, reviewThreadId } = input;
         if (reviewThreadId !== undefined) {
           const { resolutionError } = yield* pullRequests
@@ -1770,6 +1777,7 @@ const make = Effect.gen(function* () {
         }
         const { target, ref } = yield* locate(input);
         const comments = yield* reviewComments(ref, input.comments ?? []);
+        yield* McpToolAccess.markForgeWrite;
         yield* pullRequests
           .submitReview({
             ...ref,
@@ -1792,6 +1800,7 @@ const make = Effect.gen(function* () {
           input.stack === true && !(yield* pullRequests.mergeLandsStack(ref))
             ? yield* stackMergeScope(ref, input)
             : {};
+        yield* McpToolAccess.markForgeWrite;
         const summary = yield* pullRequests
           .runAction({
             replyWithSummary: true,
@@ -1838,6 +1847,7 @@ const make = Effect.gen(function* () {
     ci_rerun: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const { thread, target, ref } = yield* locate(input);
+        yield* McpToolAccess.markForgeWrite;
         const checks = yield* pullRequests
           .rerunChecks({ ...ref, ...(input.check === undefined ? {} : { check: input.check }) })
           .pipe(Effect.mapError(forgeFailure));

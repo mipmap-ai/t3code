@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type { ServerSecretStore } from "../auth/ServerSecretStore.ts";
+import { completionPolicyEnabled } from "../provider/completionPolicy.ts";
 
 const revision = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/));
 export const WatchInput = Schema.Struct({
@@ -79,7 +80,8 @@ export const resolveOutcome = Effect.fnUntraced(function* (
   watch: Watch,
   items: readonly Evidence[],
   hash: (command: string) => Effect.Effect<string>,
-): Generator<Effect.Effect<string>, Outcome> {
+  runStatus: "completed" | "failed",
+): Effect.fn.Return<Outcome> {
   for (const item of items.toReversed()) {
     if (
       item.threadId !== watch.threadId ||
@@ -94,6 +96,10 @@ export const resolveOutcome = Effect.fnUntraced(function* (
     const match = line && /^ULTRA_OUTCOME ([a-f0-9]+) (passed|failed) (.+)$/u.exec(line);
     if (!match || match[1] !== watch.revision) break;
     const status = match[2];
+    // A watched command can pass even when the host withheld the reply.
+    if (status === "passed" && runStatus === "failed" && (yield* completionPolicyEnabled)) {
+      return { status: "blocked", check: watch.check, detail: "The run failed." };
+    }
     if (
       (status === "passed" &&
         item.status === "completed" &&

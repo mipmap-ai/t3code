@@ -1,4 +1,6 @@
 import * as NodeUtil from "node:util";
+import { completionPolicyEnabled } from "../provider/completionPolicy.ts";
+import { carriesReply, withoutReply } from "./completionGate.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -660,6 +662,7 @@ export const layerWithOptions = (
       >(new Map());
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const requireCompletionCheck = yield* completionPolicyEnabled;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const threadViewers = yield* ThreadViewers.ThreadViewers;
@@ -3990,12 +3993,16 @@ export const layerWithOptions = (
                           !current.attachedThreadIds.has(threadId))
                       )
                         return;
+                      // Session-only replay has no active task against which to check a reply.
+                      const safeEvent =
+                        requireCompletionCheck && carriesReply(event) ? withoutReply(event) : event;
+                      if (!safeEvent) return;
                       yield* providerEventIngestor
                         .ingestNormalized({
                           providerSessionId: entry.runtime.providerSessionId,
                           providerInstanceId: entry.runtime.instanceId,
                           threadId,
-                          event,
+                          event: safeEvent,
                         })
                         .pipe(
                           Effect.mapError(

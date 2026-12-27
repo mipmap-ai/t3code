@@ -5,7 +5,12 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
@@ -279,6 +284,16 @@ it.layer(layerTest)("CodexDriver", (it) => {
         const runtimeScan = yield* instance.snapshotForCwd!(serverConfig.stateDir).pipe(
           Effect.exit,
         );
+        const failure = yield* Effect.flip(
+          instance.textGeneration.generateBotReply!({
+            cwd: serverConfig.stateDir,
+            projectId: ProjectId.make("project:bot"),
+            prompt: "Review the result.",
+            modelSelection: { instanceId, model: "gpt-5.4" },
+          }),
+        );
+        expect(failure.operation).toBe("generateBotReply");
+        expect(failure.detail).toBe("Set up managed Codex before starting a session.");
         failAcquire = false;
         expect(Exit.isFailure(runtimeScan)).toBe(true);
         yield* Deferred.await(observedAccount);

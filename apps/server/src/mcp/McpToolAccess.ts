@@ -24,6 +24,7 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { recordCompletionMutation } from "../orchestration-v2/completionGate.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -516,6 +517,26 @@ const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenWithoutBackgroundWait,
 ]);
 
+// A remote write can take effect even if its response never reaches this host.
+const forgeWrites = new Set([
+  "pull_request_create",
+  "pull_request_update",
+  "pull_request_merge",
+  "pull_request_review",
+  "pull_request_respond",
+  "ci_rerun",
+  "create_issue",
+  "comment_on_issue",
+  "set_issue_state",
+]);
+export const markForgeWrite = Effect.flatMap(
+  McpInvocationContext.McpInvocationContext,
+  ({ thread }) =>
+    thread === undefined
+      ? Effect.void
+      : recordCompletionMutation(thread.threadId, thread.providerSessionId),
+);
+
 /**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
@@ -568,6 +589,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         const preflight = yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
+        if (forgeWrites.has(name)) yield* markForgeWrite;
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...params,
           environmentId,

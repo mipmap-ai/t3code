@@ -239,11 +239,15 @@ export interface ProviderEventIngestorV2Shape {
     input: ProviderEventIngestInput & {
       /** The event may be stale: drop it if it would reopen work that ended after its snapshot. */
       readonly keepLaterEnd?: boolean;
-      readonly writeIfRunCurrent?: {
-        readonly runId: RunId;
-        readonly activeAttemptId: RunAttemptId;
-        readonly expectedStatus: OrchestrationV2Run["status"];
-      };
+      readonly settleActiveWork?: EventSink.ProviderWorkOwner;
+      readonly writeIfRunCurrent?: Pick<
+        Parameters<EventSink.EventSinkV2Shape["writeIfRunCurrent"]>[0],
+        | "runId"
+        | "activeAttemptId"
+        | "expectedStatus"
+        | "unlessInterruptRequested"
+        | "guardProviderWork"
+      >;
       readonly writeIfProviderThreadOwner?: {
         readonly providerThreadId: ProviderThreadId;
         readonly runId: RunId;
@@ -1056,6 +1060,54 @@ export const layer: Layer.Layer<
                 eventCount: events.length,
                 cause,
               });
+            // A restart already owns the run. Only retire the matching
+            // old work item if it is still active and unchanged at commit.
+            if (input.settleActiveWork) {
+              const event = events[0];
+              if (events.length !== 1 || !event) return [];
+              if (event.type === "subagent.updated") {
+                const next = event.payload;
+                const {
+                  subagents: [expected],
+                } = yield* projections
+                  .getThreadRecords(next.threadId, ["subagents"], { subagentIds: [next.id] })
+                  .pipe(Effect.mapError(mapWriteError));
+                if (
+                  !expected ||
+                  !isOrchestrationV2WorkActive(expected.status) ||
+                  expected.runId !== next.runId ||
+                  expected.parentNodeId !== next.parentNodeId
+                )
+                  return [];
+                return (yield* eventSink
+                  .writeIfSubagentUnchanged({
+                    expected,
+                    events,
+                    guardProviderWork: input.settleActiveWork,
+                  })
+                  .pipe(retryLockTimeout, Effect.mapError(mapWriteError))).storedEvents;
+              }
+              if (event.type !== "turn-item.updated") return [];
+              const next = event.payload;
+              const expected = yield* projections
+                .getTurnItem({ threadId: next.threadId, itemId: next.id })
+                .pipe(Effect.mapError(mapWriteError));
+              if (
+                !expected ||
+                !isOrchestrationV2WorkActive(expected.status) ||
+                expected.runId !== next.runId ||
+                expected.nodeId !== next.nodeId ||
+                expected.providerTurnId !== next.providerTurnId
+              )
+                return [];
+              return (yield* eventSink
+                .writeIfTurnItemUnchanged({
+                  expected,
+                  events,
+                  guardProviderWork: input.settleActiveWork,
+                })
+                .pipe(retryLockTimeout, Effect.mapError(mapWriteError))).storedEvents;
+            }
             if (input.writeIfProviderThreadOwner !== undefined) {
               const ownerResult = yield* eventSink
                 .writeIfProviderThreadOwner({
@@ -1067,17 +1119,18 @@ export const layer: Layer.Layer<
                 .pipe(retryLockTimeout, Effect.mapError(mapWriteError));
               return ownerResult.storedEvents;
             }
+            const keepLaterEnd = input.keepLaterEnd === true && {
+              onlyIf: endedAfterSnapshot(input).pipe(
+                Effect.map((ended) => !ended),
+                Effect.orDie,
+              ),
+            };
             if (input.writeIfRunCurrent === undefined) {
               const update = events[0];
               return yield* eventSink
                 .write({
                   ...(compareAtCommit && { skipUnchangedNode: true }),
-                  ...(input.keepLaterEnd === true && {
-                    onlyIf: endedAfterSnapshot(input).pipe(
-                      Effect.map((ended) => !ended),
-                      Effect.orDie,
-                    ),
-                  }),
+                  ...keepLaterEnd,
                   ...(events.every((event) => decodedEvents.has(event)) && { decoded: true }),
                   guardPendingRequestCancellations,
                   ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
@@ -1098,6 +1151,7 @@ export const layer: Layer.Layer<
                 ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                 threadId: input.threadId,
                 ...input.writeIfRunCurrent,
+                ...keepLaterEnd,
                 events,
               })
               .pipe(retryLockTimeout, Effect.mapError(mapWriteError));

@@ -15,6 +15,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettings as ServerSettingsContract } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -23,6 +24,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+
+import {
+  evaluateUnclaimedKeepWorkingRecovery,
+  keepWorkingResendCommandId,
+} from "../keepWorking/recovery.ts";
 
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -277,6 +283,7 @@ export const make = Effect.gen(function* () {
       stored: ProjectionStore.ProjectionRuntimeRecoveryState,
       trigger: "startup" | "shutdown",
       continueAfterRestart: boolean,
+      currentSettings: ServerSettingsContract | null,
       stoppedThisPass: ReadonlyMap<string, RecoverySession> = new Map(),
     ) {
       const now = yield* DateTime.now;
@@ -583,6 +590,49 @@ export const make = Effect.gen(function* () {
           request: { type: "provider-turn.start", runId: run.id },
         });
       }
+      const retryableRuns = unstartedRuns.filter(
+        (run) => retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run),
+      );
+      const keepWorkingResentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
+      if (continueAfterRestart && currentSettings !== null) {
+        const alreadyHandledRunIds = new Set([
+          ...retryableRuns.map((run) => run.id),
+          ...resendCandidates.map((run) => run.id),
+        ]);
+        for (const run of unstartedRuns) {
+          if (alreadyHandledRunIds.has(run.id)) continue;
+          const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
+          if (message === undefined) continue;
+          const decision = yield* evaluateUnclaimedKeepWorkingRecovery({
+            stored,
+            run,
+            message,
+            now,
+            currentSettings,
+            managedPolicy: settings.managedPolicy,
+            maxResends: MAX_RESENDS,
+            projections,
+            sql,
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderRuntimeRecoveryError({
+                  operation: "reconcile",
+                  threadId: projection.thread.id,
+                  cause,
+                }),
+            ),
+          );
+          if (!decision.eligible) continue;
+          keepWorkingResentRuns.push(run);
+          resends.push({
+            id: `effect:keep-working-resend:${run.id}:${commandId}:${decision.priorResendCount}`,
+            commandId: keepWorkingResendCommandId(run.id),
+            threadId: projection.thread.id,
+            request: { type: "provider-turn.start", runId: run.id },
+          });
+        }
+      }
       for (const run of resentRuns) {
         events.push({
           id: yield* allocateEventId(),
@@ -594,10 +644,7 @@ export const make = Effect.gen(function* () {
           payload: run,
         });
       }
-      const retryableRuns = unstartedRuns.filter(
-        (run) => retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run),
-      );
-      const keptRuns = [...retryableRuns, ...resentRuns];
+      const keptRuns = [...retryableRuns, ...resentRuns, ...keepWorkingResentRuns];
       for (const run of keptRuns) {
         for (const attempt of projection.attempts.filter(
           (candidate) => candidate.id === run.activeAttemptId && candidate.status === "running",
@@ -1337,7 +1384,13 @@ export const make = Effect.gen(function* () {
             continueAfterRestart !== null &&
             resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
               .continueThreadsAfterServerUpdate;
-          const result = yield* reconcileProjection(projection, trigger, enabled, stoppedThisPass);
+          const result = yield* reconcileProjection(
+            projection,
+            trigger,
+            enabled,
+            continueAfterRestart,
+            stoppedThisPass,
+          );
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);
@@ -1374,7 +1427,9 @@ export const make = Effect.gen(function* () {
         (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
       ),
     );
-    // The drain cancels every unsettled provider start, including resends prepared at shutdown.
+    // After the drain, which cancels every unsettled provider start, including resends prepared at
+    // shutdown. If we crash before this write, the next recovery still refuses an ambiguous
+    // cancelled Keep working start.
     if (resends.length > 0) {
       yield* eventSink
         .writeWithEffects({ events: [], effects: resends })

@@ -5,6 +5,7 @@ import {
   type OrchestrationMessageContext,
 } from "@t3tools/contracts/composerContext";
 import * as Arr from "effect/Array";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -82,6 +83,42 @@ const seedLegacyThreads = Effect.gen(function* () {
     `;
   }
 });
+
+it.effect("a gated legacy import excludes replies from both previews and transcript batches", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:first");
+    yield* seedLegacyThreads;
+    yield* sql`
+      INSERT INTO projection_thread_messages (
+        message_id, thread_id, role, text, is_streaming, created_at, updated_at
+      ) VALUES
+        ('response', ${threadId}, 'assistant', 'All fixed', 0,
+          '2026-01-03T01:00:00.000Z', '2026-01-03T01:00:00.000Z')
+    `;
+    yield* importer.reconcileShells;
+    const shell = yield* projections.getThreadProjection(threadId);
+    assert.deepEqual(
+      shell.messages.map((message) => message.text),
+      ["Latest question"],
+    );
+    yield* importer.ensureTranscript(threadId);
+    const full = yield* projections.getThreadProjection(threadId);
+    assert.deepEqual(
+      full.messages.map((message) => message.text),
+      ["Old question", "Latest question"],
+    );
+    assert.deepEqual(
+      full.turnItems.map((item) => item.type),
+      ["user_message", "user_message"],
+    );
+  }).pipe(
+    Effect.provide(layerTest),
+    Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }),
+  ),
+);
 
 it.effect("resumes interrupted transcript batches after pruning removes their message events", () =>
   Effect.gen(function* () {

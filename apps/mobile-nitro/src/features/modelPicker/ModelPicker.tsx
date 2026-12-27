@@ -86,6 +86,8 @@ import {
   optionDescriptors,
   withOption,
 } from "./modelOptions.ts";
+import { useAppForeground } from "../../lib/screenState.ts";
+import { KeepWorkingRow } from "./KeepWorkingRow.tsx";
 import { ProviderIcon } from "./ProviderIcon.tsx";
 
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
@@ -151,6 +153,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
   const current = findModelOption(config, options, selection);
   return {
     config,
+    hasThread: shell !== null,
     projectId,
     options,
     selection,
@@ -226,6 +229,7 @@ type PickerActions = {
 };
 
 type OptionsState = {
+  readonly keepWorking: ThreadRef | null;
   readonly descriptors: ReadonlyArray<ProviderOptionDescriptor>;
   readonly selection: ModelSelection | null;
   readonly runtimeMode: RuntimeMode;
@@ -583,6 +587,12 @@ function OptionsCardView(props: { readonly state: OptionsState; readonly bottomI
       });
     }
   }
+  if (state.keepWorking) {
+    rows.push({
+      key: "keep-working",
+      node: <KeepWorkingRow {...state.keepWorking} />,
+    });
+  }
   rows.push({
     key: "runtime",
     node: (
@@ -880,7 +890,12 @@ function ModelPickerContent() {
   const showProviderOnRow = searching || rail === "favorites";
   const currentInVisibleRail =
     current !== null && visible.some((option) => option.key === current.key);
+  const foreground = useAppForeground();
+  const keepWorking =
+    foreground && config?.keepWorking && threadPicks.hasThread ? threadTarget : null;
   const optionsSignature = [
+    keepWorking?.threadId ?? "",
+    keepWorking?.environmentId ?? "",
     current?.key ?? "",
     currentInVisibleRail ? "1" : "0",
     runtimeMode,
@@ -890,9 +905,12 @@ function ModelPickerContent() {
       .join("|"),
   ].join("\0");
   const pinsOptions =
-    !searching && sheetSize.height - insets.top - bottomInset >= PINNED_OPTIONS_MIN_HEIGHT;
+    !searching &&
+    sheetSize.height - insets.top - bottomInset >=
+      PINNED_OPTIONS_MIN_HEIGHT + (keepWorking ? 86 : 0);
 
   const optionsState: OptionsState = {
+    keepWorking,
     descriptors,
     selection,
     runtimeMode,
@@ -1143,7 +1161,11 @@ function presentModelSheet(target: PickerTarget): void {
     "",
     mNow(msg("Find a model")),
     (text) => appAtomRegistry.set(queryAtom, text),
-    () => appAtomRegistry.set(queryAtom, ""),
+    () => {
+      if (appAtomRegistry.get(targetAtom) !== target) return;
+      appAtomRegistry.set(queryAtom, "");
+      appAtomRegistry.set(targetAtom, null);
+    },
   );
 }
 

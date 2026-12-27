@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ClaudeSettings } from "@t3tools/contracts/settings";
 import { DEFAULT_SPEECH_POST_PROCESSING_PROMPT } from "@t3tools/contracts/speech";
@@ -59,6 +60,7 @@ function withFakeClaudeEnv<A, E, R>(
     stderr?: string;
     argsMustContain?: string;
     expectedTools?: string;
+    managedMcp?: boolean;
     argsMustNotContain?: string;
     stdinMustContain?: string;
     stdinMustNotContain?: string;
@@ -75,10 +77,14 @@ function withFakeClaudeEnv<A, E, R>(
     const fs = yield* FileSystem.FileSystem;
     const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-text-" });
     const binDir = yield* makeFakeClaudeBinary(tempDir);
-    const pathDelimiter = (yield* HostProcess.isWindows) ? ";" : ":";
+    const isWindows = yield* HostProcess.isWindows;
+    const pathDelimiter = isWindows ? ";" : ":";
     const hostEnv = yield* HostProcess.Environment;
     const fakeClaudeEnv: Record<string, string | undefined> = {
       T3_FAKE_CLAUDE_OUTPUT: input.output,
+      T3_FAKE_CLAUDE_CHECK_MODE: isWindows ? undefined : "1",
+      T3_FAKE_CLAUDE_MANAGED_MCP: input.managedMcp?.toString(),
+      ...(input.managedMcp !== undefined ? { ENABLE_CLAUDEAI_MCP_SERVERS: "true" } : {}),
       T3_FAKE_CLAUDE_EXIT_CODE: input.exitCode === undefined ? undefined : String(input.exitCode),
       T3_FAKE_CLAUDE_STDERR: input.stderr,
       T3_FAKE_CLAUDE_EXPECTED_TOOLS: input.expectedTools,
@@ -126,48 +132,102 @@ const reviewGuideInput = {
 };
 
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
-  it.effect("gives a review guide the user's settings without their pre-approved tools", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-guide-" });
-      const home = path.join(root, "home");
-      yield* fs.makeDirectory(home);
-      yield* fs.writeFileString(
-        path.join(home, "settings.json"),
-        JSON.stringify({
-          env: { ENDPOINT: "user", SHARED: "user" },
-          permissions: { allow: ["Bash(touch:*)"], deny: ["Read(./private/**)"] },
-        }),
-      );
-      const settingsLog = path.join(root, "settings.json");
-      const launchSettings = JSON.stringify({
-        env: { SHARED: "launch" },
-        permissions: { allow: ["Bash(npm test:*)"], deny: ["Read(./keys/**)"] },
-      });
-      yield* withFakeClaudeEnv(
-        {
-          output: JSON.stringify({ structured_output: { stops: [] } }),
-          // The CLI loads no settings file of its own.
-          argsMustContain: "--setting-sources  --disable-slash-commands",
-          argsMustNotContain: "ENDPOINT",
-          expectedTools: "Read,Grep,Glob,Bash",
-          settingsLog,
-          claudeConfig: { homePath: home, launchArgs: `--settings '${launchSettings}'` },
-        },
-        (textGeneration) =>
-          textGeneration.generateReviewGuide({
-            ...reviewGuideInput,
-            cwd: process.cwd(),
-            projectCwd: process.cwd(),
+  it.effect.each([false, true])(
+    "excludes cloud MCP from Bot replies with managed MCP %s",
+    (managedMcp) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-reply-" });
+        yield* withFakeClaudeEnv(
+          {
+            claudeConfig: { homePath: home },
+            configDirMustBe: home,
+            output: JSON.stringify({ structured_output: { answer: "VERIFY Check the result." } }),
+            managedMcp,
+            cwdMustNotBe: process.cwd(),
+          },
+          (textGeneration) =>
+            Effect.gen(function* () {
+              const reply = yield* textGeneration.generateBotReply!({
+                cwd: process.cwd(),
+                projectId: ProjectId.make("project"),
+                prompt: "Review the existing result.",
+                modelSelection: reviewGuideInput.modelSelection,
+              });
+              expect(reply.answer).toBe("VERIFY Check the result.");
+            }),
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            exists: (file) =>
+              file.endsWith("managed-mcp.json") ? Effect.succeed(managedMcp) : fs.exists(file),
           }),
-      );
-      expect(JSON.parse(yield* fs.readFileString(settingsLog))).toEqual({
-        env: { ENDPOINT: "user", SHARED: "launch" },
-        permissions: { deny: ["Read(./private/**)", "Read(./keys/**)"] },
-        disableAllHooks: true,
-      });
-    }),
+        );
+      }),
+  );
+
+  it.effect.each(["guide", "reply"] as const)(
+    "gives a %s the user's settings without their pre-approved tools",
+    (kind) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-claude-guide-" });
+        const home = path.join(root, "home");
+        yield* fs.makeDirectory(home);
+        yield* fs.writeFileString(
+          path.join(home, "settings.json"),
+          JSON.stringify({
+            env: { ENDPOINT: "user", SHARED: "user" },
+            permissions: { allow: ["Bash(touch:*)"], deny: ["Read(./private/**)"] },
+          }),
+        );
+        const settingsLog = path.join(root, "settings.json");
+        const launchSettings = JSON.stringify({
+          env: { SHARED: "launch", ENABLE_CLAUDEAI_MCP_SERVERS: "true" },
+          permissions: { allow: ["Bash(npm test:*)"], deny: ["Read(./keys/**)"] },
+        });
+        yield* withFakeClaudeEnv(
+          {
+            output: JSON.stringify({
+              structured_output:
+                kind === "guide" ? { stops: [] } : { answer: "VERIFY Check the result." },
+            }),
+            // The CLI loads no settings file of its own.
+            argsMustContain: "--setting-sources  --disable-slash-commands",
+            argsMustNotContain: "ENDPOINT",
+            expectedTools: kind === "guide" ? "Read,Grep,Glob,Bash" : "",
+            settingsLog,
+            claudeConfig: { homePath: home, launchArgs: `--settings '${launchSettings}'` },
+          },
+          (textGeneration) =>
+            Effect.gen(function* () {
+              if (kind === "reply") {
+                yield* textGeneration.generateBotReply!({
+                  cwd: process.cwd(),
+                  projectId: ProjectId.make("project"),
+                  prompt: "Review the existing result.",
+                  modelSelection: reviewGuideInput.modelSelection,
+                });
+                return;
+              }
+              yield* textGeneration.generateReviewGuide({
+                ...reviewGuideInput,
+                cwd: process.cwd(),
+                projectCwd: process.cwd(),
+              });
+            }),
+        );
+        expect(JSON.parse(yield* fs.readFileString(settingsLog))).toEqual({
+          env: {
+            ENDPOINT: "user",
+            SHARED: "launch",
+            ENABLE_CLAUDEAI_MCP_SERVERS: kind === "guide" ? "true" : "false",
+          },
+          permissions: { deny: ["Read(./private/**)", "Read(./keys/**)"] },
+          disableAllHooks: true,
+        });
+      }),
   );
 
   it.effect(

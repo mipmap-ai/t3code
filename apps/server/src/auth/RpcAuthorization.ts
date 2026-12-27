@@ -110,6 +110,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.toolsList]: AuthOrchestrationReadScope,
   // Other agents' configs can name private URLs and commands; only someone who manages agents sees them.
   [WS_METHODS.threadStatusMap]: AuthEnvironmentMaintainScope,
+  [WS_METHODS.threadStatusApp]: AuthEnvironmentMaintainScope,
   [WS_METHODS.toolsAgentMcpServers]: AuthProvidersManageScope,
   [WS_METHODS.peerLinksList]: AuthAccessReadScope,
   // Names only, so a client that reads threads can open a linked environment's.
@@ -158,6 +159,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.scheduledTasksSubscribe]: AuthOrchestrationReadScope,
   // Counts, ids and closed codes only: the same audience that sees the Bot list.
   [WS_METHODS.botsFleet]: AuthOrchestrationReadScope,
+  [WS_METHODS.keepWorkingGet]: AuthOrchestrationReadScope,
   [WS_METHODS.turnBookmarksSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.homeWidgetsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,

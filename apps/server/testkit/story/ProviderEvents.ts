@@ -681,6 +681,7 @@ export const ProviderEvents = {
     threadId: ThreadId,
     input: {
       readonly child: ThreadId;
+      readonly parent?: ThreadId;
       readonly status: "running" | "completed" | "failed" | "interrupted";
       readonly nativeTaskId?: string;
       readonly members?: ReadonlyArray<ThreadId>;
@@ -694,7 +695,8 @@ export const ProviderEvents = {
       threadId,
       `native child ${input.child} (${input.status})`,
       Effect.fn("Story.Provider.nativeChild")(function* (turn, ctx) {
-        const { thread } = yield* projectionOf(ctx.orchestrator, turn.threadId);
+        const parent = input.parent ?? turn.threadId;
+        const { thread } = yield* projectionOf(ctx.orchestrator, parent);
         const now = yield* DateTime.now;
         const subagentId = childSubagentId(input.child);
         const settled = input.status !== "running";
@@ -711,7 +713,7 @@ export const ProviderEvents = {
                 title: `native ${input.child}`,
                 activeProviderThreadId: null,
                 lineage: {
-                  parentThreadId: turn.threadId,
+                  parentThreadId: parent,
                   relationshipToParent: "subagent",
                   rootThreadId: thread.lineage.rootThreadId,
                 },
@@ -727,9 +729,11 @@ export const ProviderEvents = {
               driver: turn.driver,
               subagent: {
                 id: subagentId,
-                threadId: turn.threadId,
-                runId: turn.runId,
-                parentNodeId: turn.rootNodeId,
+                threadId: parent,
+                runId: input.parent ? null : turn.runId,
+                parentNodeId: input.parent
+                  ? NodeId.make(`node:native:${parent}:root`)
+                  : turn.rootNodeId,
                 origin: "provider_native",
                 createdBy: "agent",
                 driver: turn.driver,

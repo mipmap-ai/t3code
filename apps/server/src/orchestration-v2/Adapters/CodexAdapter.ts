@@ -5,6 +5,7 @@ import {
   type CodexSteerUpdate,
 } from "./CodexSteerReceipts.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { completionPolicyEnabled } from "../../provider/completionPolicy.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import {
   revertCodexThread,
@@ -2621,6 +2622,7 @@ export interface CodexAdapterOptions {
 export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   adapterOptions: CodexAdapterOptions,
 ) {
+  const requireCompletionCheck = yield* completionPolicyEnabled;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   // The elicitation handler shows T3 Code's own requests and passes on the person's answer to each.
@@ -6021,6 +6023,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           emit:
             /* Provider events include streaming deltas; avoid a span for each update. */
             Effect.fnUntraced(function* (update) {
+              // Codex marks even partial proposals active, with no streaming flag on plan.updated.
+              if (requireCompletionCheck && !update.completed) return;
               const resolved = yield* resolveItemEventContext(update.turnId);
               if (resolved === undefined) return;
               const interrupted = (yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(

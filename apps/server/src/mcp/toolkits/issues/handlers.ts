@@ -261,6 +261,7 @@ const make = Effect.gen(function* () {
     create_issue: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const scope = yield* requireProjectScope(input.projectId, { scope: input.scope });
+        yield* McpToolAccess.markForgeWrite;
         const created = yield* issues.create({
           ...scope,
           title: input.title,
@@ -279,6 +280,7 @@ const make = Effect.gen(function* () {
     comment_on_issue: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
+        yield* McpToolAccess.markForgeWrite;
         yield* issues.comment({ ...refOf(target), body: input.body, audience: input.audience });
         return identityOf(target);
       }),
@@ -286,6 +288,7 @@ const make = Effect.gen(function* () {
     set_issue_state: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
+        yield* McpToolAccess.markForgeWrite;
         yield* issues.setState({
           ...refOf(target),
           state: input.state,

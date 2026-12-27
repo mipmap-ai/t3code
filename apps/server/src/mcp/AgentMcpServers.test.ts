@@ -1,5 +1,5 @@
 import * as TestClock from "effect/testing/TestClock";
-import { makeStatusReader } from "./ThreadStatusMap.ts";
+import { makeStatusReader, readStatusApp } from "./ThreadStatusMap.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -425,6 +425,55 @@ it.effect("expands ~/ in an instance CLAUDE_CONFIG_DIR as Claude's launch does",
     );
     assert.deepStrictEqual(names, ["custom-home"]);
   }),
+);
+
+it.effect(
+  "opens the bot resource with its full interactive data and forwards its refresh cursor",
+  () =>
+    Effect.gen(function* () {
+      const snapshot = {
+        id: "map",
+        at: "2026-01-01",
+        macs: [],
+        nodes: [],
+        answers: ["Summary"],
+        revision: 7,
+      };
+      const calls: unknown[] = [];
+      const request: typeof fetch = async (_, options) => {
+        const { method, params } = JSON.parse(String(options?.body));
+        calls.push(params);
+        return Response.json({
+          result:
+            method === "resources/read"
+              ? {
+                  contents: [
+                    {
+                      uri: params.uri,
+                      mimeType: "text/html;profile=mcp-app",
+                      text: "<main>Map</main>",
+                    },
+                  ],
+                }
+              : { structuredContent: snapshot },
+        });
+      };
+      const url = "https://status.example/mcp";
+      assert.isNull(yield* readStatusApp(undefined, { action: "open" }, request));
+      assert.deepStrictEqual(yield* readStatusApp(url, { action: "open" }, request), {
+        html: "<main>Map</main>",
+        structuredContent: snapshot,
+      });
+      assert.deepStrictEqual(
+        yield* readStatusApp(url, { action: "refresh", map: "map", since: 7 }, request),
+        { structuredContent: snapshot },
+      );
+      assert.deepStrictEqual(calls, [
+        { name: "live_status", arguments: {} },
+        { uri: "ui://status-bot/map.html" },
+        { name: "refresh_status", arguments: { map: "map", since: 7 } },
+      ]);
+    }),
 );
 
 it.effect("shares live reads, keeps action IDs private and reconnects after expiration", () =>
