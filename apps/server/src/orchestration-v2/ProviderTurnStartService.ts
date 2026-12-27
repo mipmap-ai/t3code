@@ -45,7 +45,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import * as EffectAcpErrors from "effect-acp/errors";
 
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as BotConversation from "../bots/BotConversation.ts";
 import type { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as ServerConfig from "../config.ts";
@@ -60,7 +60,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { isRestoredKeepWorkingLaunchAllowed } from "../keepWorking/recovery.ts";
+import { verifyRestoredKeepWorkingLaunch } from "../keepWorking/recovery.ts";
 import {
   makeFindRemovedWorktree,
   makeRestoreMissingWorktree,
@@ -515,6 +515,7 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const sql = yield* SqlClient.SqlClient;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -3234,6 +3235,47 @@ export const layer: Layer.Layer<
           }
         }
       }
+      // Re-verify recovered Keep working launches after session/worktree waits and before
+      // transitioning to `running` so refusal atomically terminalizes the starting run.
+      if (input.verifyRestoredKeepWorking === true) {
+        const freshThread = yield* projectionStore.findThread(projection.thread.id);
+        const currentSettings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        const launchNow = yield* DateTime.now;
+        const allowed =
+          freshThread !== null &&
+          (yield* verifyRestoredKeepWorkingLaunch({
+            thread: freshThread,
+            run,
+            currentSettings,
+            managedPolicy: serverSettings.managedPolicy,
+            now: launchNow,
+            sql,
+          }));
+        if (!allowed) {
+          yield* writeBeforeStart({
+            run,
+            rootNode,
+            attempt,
+            turnItems: projection.turnItems,
+            signal: "provider-turn-start-failure",
+            status: "failed",
+            now: launchNow,
+            providerInstanceId: run.providerInstanceId,
+            itemProviderThreadId: run.providerThreadId,
+            item: {
+              type: "error",
+              title: "Turn failed to start",
+              failure: makeProviderFailure({
+                message:
+                  "Keep working restart skipped because the thread, consent, or provider is no longer eligible.",
+              }),
+            },
+          });
+          return;
+        }
+      }
       const runningWrite = yield* eventSink.writeIfRunCurrent({
         threadId: projection.thread.id,
         runId: run.id,
@@ -3559,41 +3601,6 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      if (input.verifyRestoredKeepWorking === true) {
-        const currentSettings = yield* serverSettings.getSettings.pipe(
-          Effect.orElseSucceed(() => null),
-        );
-        if (
-          !isRestoredKeepWorkingLaunchAllowed({
-            currentSettings,
-            managedPolicy: serverSettings.managedPolicy,
-            projectId: projection.thread.projectId,
-            providerInstanceId: run.providerInstanceId,
-            runtimeMode: projection.thread.runtimeMode,
-          })
-        ) {
-          yield* writeBeforeStart({
-            run,
-            rootNode,
-            attempt,
-            turnItems: projection.turnItems,
-            signal: "provider-turn-start-failure",
-            status: "failed",
-            now: yield* DateTime.now,
-            providerInstanceId: run.providerInstanceId,
-            itemProviderThreadId: run.providerThreadId,
-            item: {
-              type: "error",
-              title: "Turn failed to start",
-              failure: makeProviderFailure({
-                message:
-                  "Keep working restart skipped because the provider is no longer enabled for this project.",
-              }),
-            },
-          });
-          return;
-        }
-      }
       const deliverySession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)
         : session;

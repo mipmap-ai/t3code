@@ -3,6 +3,7 @@ import {
   isRuntimeModeAbove,
   resolveProjectProviderInstanceEnabled,
   type ManagedPolicySummary,
+  type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type ProjectId,
@@ -12,6 +13,7 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -39,6 +41,12 @@ export function isRestoredKeepWorkingLaunchAllowed(input: {
 }): boolean {
   if (input.currentSettings === null) return false;
   if (
+    !resolveProjectSettings(input.currentSettings, input.projectId).settings
+      .continueThreadsAfterServerUpdate
+  ) {
+    return false;
+  }
+  if (
     !resolveProjectProviderInstanceEnabled(
       input.currentSettings,
       input.projectId,
@@ -50,6 +58,110 @@ export function isRestoredKeepWorkingLaunchAllowed(input: {
   const maxRuntimeMode = input.managedPolicy?.limits?.maxRuntimeMode;
   return maxRuntimeMode === undefined || !isRuntimeModeAbove(input.runtimeMode, maxRuntimeMode);
 }
+
+const KEEP_WORKING_PREFIX = "keep-working:";
+
+function parseKeepWorkingMessageId(messageId: string): {
+  readonly generation: string;
+  readonly sourceRunId: string;
+} | null {
+  if (!messageId.startsWith(KEEP_WORKING_PREFIX)) return null;
+  const rest = messageId.slice(KEEP_WORKING_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) return null;
+  const generation = rest.slice(0, sep);
+  const sourceRunId = rest.slice(sep + 1);
+  return sourceRunId.length > 0 ? { generation, sourceRunId } : null;
+}
+
+/**
+ * Re-verifies Keep working consent, generation, continuation policy, provider enablement,
+ * and thread eligibility right before launching a recovered resend. Fails closed on errors.
+ */
+export const verifyRestoredKeepWorkingLaunch = Effect.fn(
+  "KeepWorkingRecovery.verifyRestoredKeepWorkingLaunch",
+)(function* (input: {
+  readonly thread: OrchestrationV2AppThread;
+  readonly run: OrchestrationV2Run;
+  readonly currentSettings: ServerSettings | null;
+  readonly managedPolicy: ManagedPolicySummary | undefined;
+  readonly now: DateTime.Utc;
+  readonly sql: SqlClient.SqlClient;
+}) {
+  const { thread, run, currentSettings, managedPolicy, now, sql } = input;
+  if (
+    !isRestoredKeepWorkingLaunchAllowed({
+      currentSettings,
+      managedPolicy,
+      projectId: thread.projectId,
+      providerInstanceId: run.providerInstanceId,
+      runtimeMode: thread.runtimeMode,
+    })
+  ) {
+    return false;
+  }
+  if (
+    thread.archivedAt != null ||
+    thread.deletedAt != null ||
+    thread.settledOverride === "settled" ||
+    (thread.handoff != null && thread.handoff.state !== "failed") ||
+    thread.delegatedFrom != null ||
+    thread.lineage.relationshipToParent === "subagent" ||
+    thread.workflowRun != null ||
+    thread.interactionMode === "plan" ||
+    (thread.snoozedUntil != null && DateTime.isGreaterThan(thread.snoozedUntil, now)) ||
+    thread.providerInstanceId !== run.providerInstanceId ||
+    !modelSelectionsEqual(thread.modelSelection, run.modelSelection) ||
+    thread.botId != null ||
+    thread.id.startsWith("thread:bot-chat:")
+  ) {
+    return false;
+  }
+  const parsed = parseKeepWorkingMessageId(run.userMessageId);
+  if (parsed === null) return false;
+  return yield* Effect.gen(function* () {
+    const [kwRow] = yield* sql<{
+      readonly generation: string;
+      readonly run_id: string | null;
+      readonly status: string;
+    }>`
+      SELECT generation, run_id, status
+      FROM ultra_keep_working
+      WHERE thread_id = ${thread.id}
+      LIMIT 1
+    `;
+    if (
+      kwRow === undefined ||
+      kwRow.status !== "working" ||
+      kwRow.generation !== parsed.generation ||
+      (kwRow.run_id !== parsed.sourceRunId && kwRow.run_id !== run.id)
+    ) {
+      return false;
+    }
+    const [projectRow] = yield* sql<{
+      readonly deleted_at: string | null;
+      readonly archived_at: string | null;
+    }>`
+      SELECT deleted_at, archived_at
+      FROM projection_projects
+      WHERE project_id = ${thread.projectId}
+      LIMIT 1
+    `;
+    if (
+      projectRow !== undefined &&
+      (projectRow.deleted_at !== null || projectRow.archived_at !== null)
+    ) {
+      return false;
+    }
+    const [botLink] = yield* sql<{ readonly hit: number }>`
+      SELECT 1 AS hit WHERE
+        EXISTS (SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1)
+        OR EXISTS (SELECT 1 FROM ultra_bot_chats WHERE thread_id = ${thread.id} LIMIT 1)
+        OR EXISTS (SELECT 1 FROM ultra_bots WHERE thread_id = ${thread.id} LIMIT 1)
+    `;
+    return botLink === undefined;
+  }).pipe(Effect.orElseSucceed(() => false));
+});
 
 const HARMLESS_POST_DISPATCH_EVENTS = new Set<string>([
   "thread.visited",

@@ -23,6 +23,7 @@ import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
 import {
@@ -46,8 +47,8 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
-  isRestoredKeepWorkingLaunchAllowed,
   keepWorkingResendCommandId,
+  verifyRestoredKeepWorkingLaunch,
 } from "../keepWorking/recovery.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 
@@ -123,6 +124,7 @@ export const layerExecutor: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | ServerSettings.ServerSettingsService
+  | SqlClient.SqlClient
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
@@ -139,6 +141,7 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const sql = yield* SqlClient.SqlClient;
     const host = Option.getOrUndefined(yield* Effect.serviceOption(HostResources));
     const pilot = host?.autopilot;
     const sample = host ? Effect.asVoid(host.read) : Effect.void;
@@ -234,15 +237,15 @@ export const layerExecutor: Layer.Layer<
           const currentSettings = yield* settings.getSettings.pipe(
             Effect.orElseSucceed(() => null),
           );
-          if (
-            !isRestoredKeepWorkingLaunchAllowed({
-              currentSettings,
-              managedPolicy: settings.managedPolicy,
-              projectId: thread.projectId,
-              providerInstanceId: run.providerInstanceId,
-              runtimeMode: thread.runtimeMode,
-            })
-          ) {
+          const allowed = yield* verifyRestoredKeepWorkingLaunch({
+            thread,
+            run,
+            currentSettings,
+            managedPolicy: settings.managedPolicy,
+            now: yield* DateTime.now,
+            sql,
+          });
+          if (!allowed) {
             if (run.activeAttemptId !== null && run.rootNodeId !== null) {
               yield* providerTurnStart.failStartingRun({
                 threadId: effect.threadId,
@@ -250,7 +253,7 @@ export const layerExecutor: Layer.Layer<
                 attemptId: run.activeAttemptId,
                 rootNodeId: run.rootNodeId,
                 message:
-                  "Keep working restart skipped because the provider is no longer enabled for this project.",
+                  "Keep working restart skipped because the thread, consent, or provider is no longer eligible.",
               });
             }
             return;

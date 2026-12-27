@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  CALM_HOST_PRESSURE,
   CommandId,
   EventId,
   type ManagedPolicyDocument,
@@ -20,6 +21,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -46,7 +48,10 @@ import * as ProviderRuntimeRecoveryService from "../orchestration-v2/ProviderRun
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { Autopilot } from "../resourceTelemetry/Autopilot.ts";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as KeepWorking from "./KeepWorking.ts";
 import { isRestoredKeepWorkingLaunchAllowed } from "./recovery.ts";
 
@@ -57,9 +62,11 @@ const at = "2026-10-15T12:00:00.000Z";
 interface HarnessOptions {
   readonly continueThreadsAfterServerUpdate?: boolean;
   readonly settings?: ProviderReplayHarness.ProviderReplayLayerOptions["settings"];
+  readonly serverSettingsLayer?: Layer.Layer<ServerSettings.ServerSettingsService>;
   readonly managedPolicy?: ManagedPolicyDocument;
   readonly reviewAnswer?: string;
   readonly databaseLayer?: Layer.Layer<SqlClient.SqlClient>;
+  readonly onOpenSession?: () => Effect.Effect<void>;
 }
 
 function makeHarness(
@@ -68,24 +75,34 @@ function makeHarness(
 ) {
   const databaseLayer = options.databaseLayer ?? SqlitePersistence.layerMemory;
   const answer = options.reviewAnswer ?? "CONTINUE Finish the parser tests and verify output.";
+  const baseAdapter = McpToolkitSupport.makeScriptedProviderAdapter({
+    ...TEST_MODEL_SELECTION,
+    driver: TEST_PROVIDER_DRIVER,
+    cwd: process.cwd(),
+    capabilities: CodexProviderCapabilities,
+    turns,
+  });
+  const adapter =
+    options.onOpenSession === undefined
+      ? baseAdapter
+      : {
+          ...baseAdapter,
+          openSession: (input: Parameters<typeof baseAdapter.openSession>[0]) =>
+            options.onOpenSession!().pipe(Effect.andThen(baseAdapter.openSession(input))),
+        };
   return Layer.mergeAll(
     databaseLayer,
     ProviderReplayHarness.layerWithRegistry(
       { name: "keep-working-recovery" },
-      ProviderAdapterRegistry.layerSingle(
-        McpToolkitSupport.makeScriptedProviderAdapter({
-          ...TEST_MODEL_SELECTION,
-          driver: TEST_PROVIDER_DRIVER,
-          cwd: process.cwd(),
-          capabilities: CodexProviderCapabilities,
-          turns,
-        }),
-      ),
+      ProviderAdapterRegistry.layerSingle(adapter),
       {
         databaseLayer,
         runEffectWorker: false,
         continueThreadsAfterServerUpdate: options.continueThreadsAfterServerUpdate ?? true,
         ...(options.settings === undefined ? {} : { settings: options.settings }),
+        ...(options.serverSettingsLayer === undefined
+          ? {}
+          : { serverSettingsLayer: options.serverSettingsLayer }),
         ...(options.managedPolicy === undefined ? {} : { managedPolicy: options.managedPolicy }),
         textGeneration: {
           generateBotReply: () => Effect.succeed({ answer }),
@@ -1325,3 +1342,340 @@ it.effect("preserves human held-queue and scheduled-task unattended recovery", (
     assert.equal(turns[0]!.turn.threadId, scheduledThreadId);
   }).pipe(Effect.provide(makeHarness(turns)));
 });
+
+it.effect(
+  "fails and terminalizes a restored Keep working run and releases its Autopilot slot if the provider is disabled during openSession",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const databaseLayer = Layer.succeed(SqlClient.SqlClient, sql);
+      const settingsService = yield* ServerSettings.ServerSettingsService;
+      const serverSettingsLayer = Layer.succeed(
+        ServerSettings.ServerSettingsService,
+        settingsService,
+      );
+      const pilot = new Autopilot();
+      let observedRunningInOpenSession = 0;
+      const hostResourcesLayer = Layer.succeed(
+        HostResources,
+        HostResources.of({
+          autopilot: pilot,
+          pressure: Stream.never,
+          readPressure: Effect.succeed(CALM_HOST_PRESSURE),
+          read: Effect.succeed({
+            sampledAt: Date.parse(at),
+            cpuCount: 8,
+            cpuUtilization: 0.2,
+            totalMemoryBytes: 16 * 2 ** 30,
+            availableMemoryBytes: 8 * 2 ** 30,
+            diskFreeBytes: null,
+            diskTotalBytes: null,
+          }),
+        }),
+      );
+
+      const seeded = yield* Effect.gen(function* () {
+        const result = yield* seedAcceptedKeepWorkingStart();
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        return result;
+      }).pipe(Effect.provide(makeHarness(turns, { databaseLayer, serverSettingsLayer })));
+
+      yield* Effect.gen(function* () {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* worker.drain();
+        const projection = yield* projections.getThreadProjection(threadId);
+        const run = projection.runs.find((candidate) => candidate.id === seeded.acceptedRun.id);
+        const attempt = projection.attempts.find(
+          (candidate) => candidate.id === seeded.acceptedRun.activeAttemptId,
+        );
+        const rootNode = projection.nodes.find(
+          (candidate) => candidate.id === seeded.acceptedRun.rootNodeId,
+        );
+        assert.equal(observedRunningInOpenSession, 1);
+        assert.equal(run?.status, "failed");
+        assert.equal(attempt?.status, "failed");
+        assert.equal(rootNode?.status, "failed");
+        assert.equal(pilot.snapshot.running, 0);
+        assert.equal(pilot.snapshot.parked, 0);
+      }).pipe(
+        Effect.provide(
+          makeHarness(turns, {
+            databaseLayer,
+            serverSettingsLayer,
+            onOpenSession: () =>
+              Effect.sync(() => {
+                observedRunningInOpenSession = pilot.snapshot.running;
+              }).pipe(
+                Effect.andThen(
+                  settingsService
+                    .updateSettings({
+                      providerInstances: {
+                        [TEST_MODEL_SELECTION.instanceId]: {
+                          driver: TEST_PROVIDER_DRIVER,
+                          enabled: false,
+                        },
+                      },
+                    })
+                    .pipe(Effect.orDie, Effect.asVoid),
+                ),
+              ),
+          }).pipe(Layer.provide(hostResourcesLayer)),
+        ),
+      );
+
+      assert.equal(turns.length, 0);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          SqlitePersistence.layerMemory,
+          ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "fails and terminalizes a restored Keep working run if Keep working is disabled during openSession",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const databaseLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+      const seeded = yield* Effect.gen(function* () {
+        const result = yield* seedAcceptedKeepWorkingStart();
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        return result;
+      }).pipe(Effect.provide(makeHarness(turns, { databaseLayer })));
+
+      yield* Effect.gen(function* () {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* worker.drain();
+        const projection = yield* projections.getThreadProjection(threadId);
+        const run = projection.runs.find((candidate) => candidate.id === seeded.acceptedRun.id);
+        const attempt = projection.attempts.find(
+          (candidate) => candidate.id === seeded.acceptedRun.activeAttemptId,
+        );
+        const rootNode = projection.nodes.find(
+          (candidate) => candidate.id === seeded.acceptedRun.rootNodeId,
+        );
+        assert.equal(run?.status, "failed");
+        assert.equal(attempt?.status, "failed");
+        assert.equal(rootNode?.status, "failed");
+      }).pipe(
+        Effect.provide(
+          makeHarness(turns, {
+            databaseLayer,
+            onOpenSession: () =>
+              sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`.pipe(
+                Effect.orDie,
+                Effect.asVoid,
+              ),
+          }),
+        ),
+      );
+
+      assert.equal(turns.length, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect(
+  "does not launch a recovered Keep working resend when Keep working is disabled after recovery",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const seeded = yield* seedAcceptedKeepWorkingStart();
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+      yield* recovery.reconcile("startup");
+      yield* seeded.control.set({ threadId, enabled: false });
+      yield* worker.drain();
+
+      assert.equal(turns.length, 0);
+      assert.equal(
+        (yield* projections.getThreadProjection(threadId)).runs.find(
+          (candidate) => candidate.id === seeded.acceptedRun.id,
+        )?.status,
+        "failed",
+      );
+    }).pipe(Effect.provide(makeHarness(turns)));
+  },
+);
+
+it.effect(
+  "does not launch a recovered Keep working resend when Keep working generation changes after recovery",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const seeded = yield* seedAcceptedKeepWorkingStart();
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* recovery.reconcile("startup");
+      yield* sql`UPDATE ultra_keep_working SET generation = 'rotated-after-recovery' WHERE thread_id = ${threadId}`;
+      yield* worker.drain();
+
+      assert.equal(turns.length, 0);
+      assert.equal(
+        (yield* projections.getThreadProjection(threadId)).runs.find(
+          (candidate) => candidate.id === seeded.acceptedRun.id,
+        )?.status,
+        "failed",
+      );
+    }).pipe(Effect.provide(makeHarness(turns)));
+  },
+);
+
+it.effect(
+  "does not launch a recovered Keep working resend when the thread is snoozed after recovery",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const seeded = yield* seedAcceptedKeepWorkingStart();
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+
+      yield* recovery.reconcile("startup");
+      const currentThread = (yield* projections.getThreadProjection(threadId)).thread;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:snooze-after-recovery"),
+            type: "thread.metadata-updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...currentThread,
+              snoozedUntil: DateTime.makeUnsafe(DateTime.toEpochMillis(now) + 3_600_000),
+              updatedAt: now,
+            },
+          },
+        ],
+      });
+      yield* worker.drain();
+
+      assert.equal(turns.length, 0);
+      assert.equal(
+        (yield* projections.getThreadProjection(threadId)).runs.find(
+          (candidate) => candidate.id === seeded.acceptedRun.id,
+        )?.status,
+        "failed",
+      );
+    }).pipe(Effect.provide(makeHarness(turns)));
+  },
+);
+
+it.effect(
+  "does not launch a recovered Keep working resend when continueThreadsAfterServerUpdate is disabled globally after recovery",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const databaseLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+      const seeded = yield* Effect.gen(function* () {
+        const result = yield* seedAcceptedKeepWorkingStart();
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        return result;
+      }).pipe(Effect.provide(makeHarness(turns, { databaseLayer })));
+
+      yield* Effect.gen(function* () {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* worker.drain();
+        assert.equal(
+          (yield* projections.getThreadProjection(threadId)).runs.find(
+            (candidate) => candidate.id === seeded.acceptedRun.id,
+          )?.status,
+          "failed",
+        );
+      }).pipe(
+        Effect.provide(
+          makeHarness(turns, {
+            databaseLayer,
+            continueThreadsAfterServerUpdate: false,
+          }),
+        ),
+      );
+
+      assert.equal(turns.length, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect(
+  "does not launch a recovered Keep working resend when continueThreadsAfterServerUpdate is disabled for the project after recovery",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const databaseLayer = Layer.succeed(SqlClient.SqlClient, sql);
+
+      const seeded = yield* Effect.gen(function* () {
+        const result = yield* seedAcceptedKeepWorkingStart();
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        return result;
+      }).pipe(Effect.provide(makeHarness(turns, { databaseLayer })));
+
+      yield* Effect.gen(function* () {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* worker.drain();
+        assert.equal(
+          (yield* projections.getThreadProjection(threadId)).runs.find(
+            (candidate) => candidate.id === seeded.acceptedRun.id,
+          )?.status,
+          "failed",
+        );
+      }).pipe(
+        Effect.provide(
+          makeHarness(turns, {
+            databaseLayer,
+            continueThreadsAfterServerUpdate: true,
+            settings: {
+              projectSettingsOverrides: {
+                [seeded.projectId]: { continueThreadsAfterServerUpdate: false },
+              },
+            },
+          }),
+        ),
+      );
+
+      assert.equal(turns.length, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect(
+  "preserves ordinary non-recovered Keep working starts without extra launch refusal",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const seeded = yield* seedAcceptedKeepWorkingStart();
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+
+      // Without restart recovery, the original Keep working effect runs as an ordinary start.
+      yield* worker.drain();
+
+      assert.equal(turns.length, 1);
+      assert.equal(turns[0]!.turn.runId, seeded.acceptedRun.id);
+      assert.equal(turns[0]!.turn.message.messageId, seeded.acceptedMessage.id);
+    }).pipe(Effect.provide(makeHarness(turns, { continueThreadsAfterServerUpdate: false })));
+  },
+);
