@@ -42,11 +42,20 @@ export type ReviewInput = {
 const intendedUse =
   "Use the request and latest corrections to identify what the requester needs to accomplish. Include what ordinary use requires in context, grounded in real callers, nearby patterns or familiar conventions. Accept equivalent ways to succeed. Explicit constraints win. Do not invent features, exact design choices or implementation details.";
 
+const repairEvidence = [
+  "Report out-of-scope defects without acting. Stop at the requested outcome, which may be only a report, handoff or PR.",
+  "For authorized repairs only, follow through after delegation. A capable recipient accepts the handoff with a live claim for the exact incident and selected Bot. An offer is pending. Neither acceptance nor a PR proves a fix.",
+  "Where feasible confirm the same failing case and a working control on the final version. Check disputed expectations against the request and callers. For requested delivery verify behavior on each requested target.",
+].join(" ");
+
 export const outcomeBrief = [
   "Ultra Keep working guidance for this assignment only. Answer questions directly. This grants no permissions.",
   "For requested work, before implementing, briefly describe each observable outcome and what evidence would reasonably convince the requester. Reuse the plan on continuations and update it for corrections. Share relevant checks with workers.",
   intendedUse,
-  "Exercise the integrated result from a realistic starting point. For a fix, try a case that exposes the defect and one that should still work. For visual changes, inspect the rendered result at relevant sizes for visible, reachable controls and layout defects. In each final reply briefly include the current proof for every outcome, even from earlier turns. Say what you tried, what happened and any gaps. Recheck evidence invalidated by later changes. Respect the requested response format and limits on checks.",
+  repairEvidence,
+  "If a Bot transfer is authorized and needed, use the repair-handoff skill if available. Check the project, host, tools and permissions. Share only the minimum safe brief, reproducer and proof needed. Retain responsibility when unconfirmed and avoid duplicate work.",
+  "On repairs, reproduce before editing when possible. Keep earlier failing examples and passing controls through every attempt. Reject regressions and retain appropriate tests. Give the actual input, expected behavior and observed result before and after, including remaining failures. Test totals alone can hide a missing behavior.",
+  "Exercise the integrated result from a realistic starting point. For visual changes, inspect the rendered result at relevant sizes for visible, reachable controls and layout defects. In each final reply briefly include the current proof for every outcome, even from earlier turns. Say what you tried, what happened and any gaps. Recheck evidence invalidated by later changes. Respect the requested response format and limits on checks.",
 ].join(" ");
 
 export function reviewPrompt(input: ReviewInput) {
@@ -64,6 +73,7 @@ export function reviewPrompt(input: ReviewInput) {
     "Return a single line in the answer field, consisting of a code, a space, and a short concrete reason or step (at most 300 characters). Use the user's language for that text.",
     "CONTINUE for a specific outstanding authorized action. PARALLEL for independent pieces with distinct ownership. VERIFY when evidence is missing or a test needs to run. WAIT only for an existing external dependency, naming the exact check to run in two minutes. INPUT when the human must decide. BLOCKED when no authorized path remains or progress repeats. DONE only for a fully answered question or a finished assignment with supporting evidence.",
     "A status question does not cancel earlier work. Never convert a request for advice into implementation. A finite finished assignment needs no additional improvement. Use prior results to avoid repeated work. A failing check requires a fix if authorized.",
+    repairEvidence,
     ...(input.specialist
       ? [intendedUse]
       : [

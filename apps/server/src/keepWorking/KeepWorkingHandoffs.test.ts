@@ -305,6 +305,28 @@ it.effect.each(["enabled", "disabled", "retry", "single", "unavailable"] as cons
       assert.lengthOf(turns, launched.length + (mode === "disabled" ? 1 : 2));
       const history = yield* store.getThreadRecords(threadId, ["subagents", "messages"]);
       assert.lengthOf(history.subagents, launched.length);
+      if (mode === "enabled") {
+        // Repair guidance belongs to the owner and independent reviews. It must not
+        // turn this read-only assignment into a repair request for either child.
+        for (const { turn } of turns) {
+          if (turn.threadId === threadId) {
+            assert.include(
+              turn.message.text.slice(0, turn.inlineContextLength),
+              "For authorized repairs only",
+            );
+          } else {
+            assert.notInclude(turn.message.text, "For authorized repairs only");
+          }
+        }
+        for (const prompt of reviews) {
+          assert.include(prompt, "For authorized repairs only");
+          assert.include(prompt, "accepts the handoff");
+          assert.include(prompt, "same failing case");
+          assert.include(prompt, "each requested target");
+        }
+        for (const message of history.messages)
+          assert.notInclude(message.text, "For authorized repairs only");
+      }
       assert.deepEqual(
         history.messages
           .filter((message) => message.creationSource === "server")

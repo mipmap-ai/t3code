@@ -2090,12 +2090,18 @@ export const layer: Layer.Layer<
           (BotConversation.isDirectUserInitiatedMessage(providerMessage) &&
             !providerMessage.id.startsWith("async-answer:") &&
             !providerMessage.id.startsWith("approval-feedback:")));
-      const generation = sql<{ generation: string }>`
-        SELECT generation FROM ultra_keep_working WHERE thread_id=${input.threadId}
-      `.pipe(Effect.map((rows) => rows[0]?.generation));
-      const enabled = assignment ? yield* generation : undefined;
+      // Snooze invalidates an automatic review generation, but leaves the
+      // user's opt-in revision intact for a direct request already starting.
+      const optIn = sql<{ generation: string; revision: number }>`
+        SELECT w.generation, COALESCE(r.revision, 0) AS revision
+        FROM ultra_keep_working w
+        LEFT JOIN ultra_keep_working_revisions r ON r.thread_id=w.thread_id
+        WHERE w.thread_id=${input.threadId}
+      `.pipe(Effect.map(([row]) => (automatic ? row?.generation : row?.revision)));
+      const enabled = assignment ? yield* optIn : undefined;
       const brief =
-        enabled && (!automatic || providerMessage.id.startsWith(`keep-working:${enabled}:`))
+        enabled !== undefined &&
+        (!automatic || providerMessage.id.startsWith(`keep-working:${enabled}:`))
           ? outcomeBrief
           : "";
       const contextNotes = [
@@ -3409,7 +3415,7 @@ export const layer: Layer.Layer<
             ...(pendingSideChatHandoff === undefined ? [] : [pendingSideChatHandoff]),
           ];
           const activeContext =
-            brief && (compact || turnInput.resume || (yield* generation) !== enabled)
+            brief && (compact || turnInput.resume || (yield* optIn) !== enabled)
               ? contextNotes
               : turnContext;
           const context = [delivery.context, sideChatContext, activeContext, botContext]

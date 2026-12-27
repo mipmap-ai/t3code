@@ -110,6 +110,50 @@ export function noTestsFound(output: string) {
   return /^[ \t]*(?:no tests? (?:files? )?found|no tests? (?:ran|collected))\b/imu.test(output);
 }
 
+// A captured child summary may have a blank line between file and test
+// counts. Only discard the pair when a passing report remains outside it.
+function withoutChildSummary(output: string) {
+  const report = output.replace(
+    /^std(?:out|err) \| .+\r?\n[ \t]*Test Files[ \t]+[1-9]\d* failed[^\r\n]*\r?\n\r?\n[ \t]*Tests[ \t]+[1-9]\d* failed[^\r\n]*\r?\n(?=\r?\n)/gmu,
+    "",
+  );
+  return report !== output && passingSummary(report) ? report : output;
+}
+
+function pytestSummary(output: string) {
+  const summaries =
+    /^(?:=+ )?(?:\d+ (?:failed|errors?|passed|skipped|deselected|xfailed|xpassed|warnings?|reruns?)(?:, |(?= in )))+ in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?(?: =+)?$/gmu;
+  let passed = false;
+  for (const [line] of output.matchAll(summaries)) {
+    if (/\b[1-9]\d* (?:failed|errors?)\b/u.test(line)) return "failed";
+    if (/\b[1-9]\d* passed\b/u.test(line)) passed = true;
+  }
+  return passed ? "passed" : undefined;
+}
+
+// A successful shell wrapper can hide a failed suite. Only a runner's
+// structured final counts can contradict exit 0. Individual failures,
+// assertions and stderr can be expected output from passing tests.
+export function failedTestSummary(output: string) {
+  output = withoutChildSummary(output);
+  // Vitest labels captured test logs and separates them with a blank line.
+  // Ignore sample summaries there only with a passing result outside the log.
+  const report = output.replace(/^std(?:out|err) \| .+\r?\n(?:[^\r\n]+\r?\n)+(?=\r?\n)/gmu, "");
+  if (report !== output && passingSummary(report)) output = report;
+  return (
+    /^[ \t]*(?:Test Files|Tests)[ \t]+[1-9]\d* failed(?: \| \d+ (?:passed|skipped|todo))* \(\d+\)[ \t]*$/mu.test(
+      output,
+    ) ||
+    /^(?:Test Suites|Tests):[ \t]+[1-9]\d* failed(?:, \d+ (?:passed|skipped|pending|todo))*, \d+ total[ \t]*$/mu.test(
+      output,
+    ) ||
+    /^([#ℹ]) pass \d+\r?\n\1 fail [1-9]\d*[ \t]*$/mu.test(output) ||
+    pytestSummary(output) === "failed" ||
+    /^test result: FAILED\. \d+ passed; [1-9]\d* failed;/mu.test(output) ||
+    /^FAIL[ \t]+[\w./-]+[ \t]+(?:\d+\.\d+s|\[build failed\])[ \t]*$/mu.test(output)
+  );
+}
+
 export function testOutputFailed(output: string) {
   if (
     noTestsFound(output) ||
@@ -140,9 +184,7 @@ function passingSummary(text: string) {
   if (jest) return Number(jest[1] ?? 0) + Number(jest[2]) === Number(jest[3]);
   return (
     /^([#ℹ]) pass [1-9]\d*\r?\n\1 fail 0[ \t]*$/mu.test(text) ||
-    /^(?:=+ )?[1-9]\d* passed(?:, \d+ skipped)?(?:, \d+ warnings?)? in \d+(?:\.\d+)?s(?: =+)?$/mu.test(
-      text,
-    ) ||
+    pytestSummary(text) === "passed" ||
     /^test result: ok\. [1-9]\d* passed; 0 failed;/mu.test(text) ||
     /^ok[ \t]+[\w./-]+[ \t]+(?:\d+\.\d+s|\(cached\))$/mu.test(text)
   );
@@ -151,7 +193,7 @@ function passingSummary(text: string) {
 // Claude's native Bash result reports tool status and stdout/stderr but no
 // exit code. Only consider runner summaries after the collector checks status.
 export function confirmedClaudeTest(output: string): boolean {
-  const text = NodeUtil.stripVTControlCharacters(output);
+  const text = withoutChildSummary(NodeUtil.stripVTControlCharacters(output));
   return passingSummary(text) && !testOutputFailed(text);
 }
 

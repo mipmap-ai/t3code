@@ -1,6 +1,11 @@
 import { assert, it } from "@effect/vitest";
 
-import { confirmedClaudeTest, relevantCheck, requestedChange } from "./verificationPolicy.ts";
+import {
+  confirmedClaudeTest,
+  failedTestSummary,
+  relevantCheck,
+  requestedChange,
+} from "./verificationPolicy.ts";
 
 it("keeps a single-file restriction without overriding a prohibition or guessing the target", () => {
   for (const text of [
@@ -94,6 +99,9 @@ it("requires a positive runner summary for a completed native Claude test", () =
     "TAP version 13\n# pass 2\n# fail 0\n# cancelled 0",
     "ℹ pass 2\nℹ fail 0",
     "=== 1 passed in 0.03s ===",
+    "=== 2 passed in 65.02s (0:01:05) ===",
+    "=== 1 passed, 2 deselected in 0.03s ===",
+    "1 passed, 2 rerun in 0.05s",
     "test result: ok. 1 passed; 0 failed; 0 ignored",
     "ok  \tmodule/pkg\t0.04s",
   ]) {
@@ -123,4 +131,36 @@ it("requires a positive runner summary for a completed native Claude test", () =
   ]) {
     assert.isFalse(confirmedClaudeTest(output), output);
   }
+});
+
+it("distinguishes a multiline Vitest log sample from failed suites outside it", () => {
+  const sample =
+    "stderr | child.test.js > child run\nTest Files 1 failed (1)\n\nTests 1 failed (1)\n\n";
+  const passed =
+    " ✓ child.test.js > child run 1ms\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)";
+  const mixed = " Test Files  1 failed | 8 passed (9)\n      Tests  5 failed | 234 passed (239)";
+  for (const output of [sample + passed, (sample + passed).replaceAll("\n", "\r\n")]) {
+    assert.isFalse(failedTestSummary(output), output);
+    assert.isTrue(confirmedClaudeTest(output), output);
+  }
+  for (const output of [
+    sample,
+    sample + mixed,
+    mixed + "\n" + sample + passed,
+    sample + passed + "\n" + mixed,
+    "stdout | child run\nordinary log\n\nTests 1 failed (1)\n\n" + passed,
+  ]) {
+    assert.isTrue(failedTestSummary(output), output);
+    assert.isFalse(confirmedClaudeTest(output), output);
+  }
+});
+
+it.each([
+  "=== 1 failed, 1 passed in 65.02s (0:01:05) ===",
+  "=== 1 failed, 2 deselected in 0.03s ===",
+  "1 failed, 2 rerun in 0.05s",
+  "=== 1 passed, 1 error, 1 rerun in 0.07s ===",
+])("recognizes the pytest failure summary %s even with a successful exit", (summary) => {
+  assert.isTrue(failedTestSummary(summary));
+  assert.isFalse(confirmedClaudeTest(summary));
 });

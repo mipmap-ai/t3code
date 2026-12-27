@@ -19,6 +19,7 @@ import { workspaceCheckpointPaths } from "./checkpointPaths.ts";
 import { isFollowUp } from "./nextAction.ts";
 import {
   confirmedClaudeTest,
+  failedTestSummary,
   noTestsFound,
   testOutputFailed,
   requestedChange,
@@ -314,6 +315,11 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
   }
 
   const failures = new Map<string, string>();
+  // Preserve the red side of a repair across edits without forwarding commands
+  // or output. Another check may cover the same behavior, so this is context
+  // for the reviewers, never an instruction to run a particular command.
+  const earlierFailures = new Map<string, string>();
+  const reruns = new Set<string>();
   let result: "none" | "passed" | "unknown" = "none";
   let independent = false;
   for (const item of ordered) {
@@ -327,8 +333,20 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       run < lastEdit ||
       (run === lastEdit && (position < 0 || item.ordinal <= position)) ||
       (item.started && item.started < ended)
-    )
+    ) {
+      if (
+        relevant &&
+        item.nativeId &&
+        item.strength === "strong" &&
+        (item.status === "completed" || item.status === "failed") &&
+        failedTestSummary(NodeUtil.stripVTControlCharacters(item.output ?? ""))
+      ) {
+        const finished = item.ended ?? item.updated;
+        if (finished > (earlierFailures.get(relevant) ?? ""))
+          earlierFailures.set(relevant, finished);
+      }
       continue;
+    }
     if (
       !command ||
       !item.nativeId ||
@@ -338,6 +356,7 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       // A checkpoint records the turn's net changes, not when shell writes
       // occurred. Require a fresh test if a later command may have edited them.
       if (run === lastEdit) {
+        reruns.clear();
         independent = false;
         result = "none";
       }
@@ -351,16 +370,24 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       item.status === "failed" ||
       !!item.failed ||
       noTestsFound(output) ||
+      (item.exitCode === 0 && failedTestSummary(output)) ||
       (!succeeded &&
         (commandIndicatesFailure({ exitCode: item.exitCode ?? undefined, output }) ||
           testOutputFailed(output)));
     if (failed) {
-      failures.set(command, item.ended ?? "");
+      // Parallel failures can finish out of ordinal order. A successful
+      // rerun must start after every failure of this command has finished.
+      const finished = item.ended ?? item.updated;
+      if (finished > (failures.get(command) ?? "")) failures.set(command, finished);
+      reruns.delete(command);
       continue;
     }
-    if (succeeded && (failures.get(command) ?? "") <= (item.started ?? ""))
+    if (succeeded && item.started && (failures.get(command) ?? "") <= item.started)
       failures.delete(command);
     if (relevant && succeeded) {
+      const previous = earlierFailures.get(relevant);
+      if (previous && item.started && previous <= item.started && !failures.has(relevant))
+        reruns.add(relevant);
       result = "passed";
     } else if (result !== "passed") {
       // A project-level target can leave relevance for the reviewers, but
@@ -382,6 +409,10 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
     `Net change · ${change}`,
     `Relevant test after change · ${check}`,
   ];
+  if (earlierFailures.size)
+    evidence.push(
+      `Earlier failing test commands · ${reruns.size} of ${earlierFailures.size} passed again after the last change`,
+    );
   const requiredCheck = !inScope
     ? verifyChange
     : check === "passed" || (check === "unknown" && independent)

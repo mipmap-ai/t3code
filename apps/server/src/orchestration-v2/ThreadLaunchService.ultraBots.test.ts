@@ -29,6 +29,7 @@ import {
 } from "../../testkit/CapturingCodexAdapter.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import { isBotJobContinuation } from "../bots/BotConversation.ts";
+import * as KeepWorking from "../keepWorking/KeepWorking.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -748,16 +749,28 @@ const continuationBot = {
 const makeBotContinuationTest = (
   holdTurn?: Effect.Effect<void>,
   providers?: () => ReadonlyArray<ServerProvider>,
+  holdStartup?: Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const jobs = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const adapter = makeCapturingCodexAdapter(jobs, {
+      modelSelection,
+      response: "Done.",
+      ...(holdTurn && { holdTurn }),
+    });
     const layer = makeBotLayer({
       adapters: [
-        makeCapturingCodexAdapter(jobs, {
-          modelSelection,
-          response: "Done.",
-          ...(holdTurn && { holdTurn }),
-        }),
+        {
+          ...adapter,
+          openSession: (input) =>
+            adapter.openSession(input).pipe(
+              Effect.map((session) => ({
+                ...session,
+                ensureThread: (thread) =>
+                  Effect.andThen(holdStartup ?? Effect.void, session.ensureThread(thread)),
+              })),
+            ),
+        },
         claudeAdapter,
       ],
       runEffectWorker: true,
@@ -827,6 +840,69 @@ const makeBotContinuationTest = (
 
 const evidenceInstruction = "what evidence would reasonably convince the requester";
 
+it.live.each(["disable", "re-enable", "enable", "snooze", "plan"] as const)(
+  "Keep working respects consent changes while provider startup is held (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const { jobs, layer, tools } = yield* makeBotContinuationTest(
+        undefined,
+        undefined,
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      );
+      yield* Effect.gen(function* () {
+        const { threads, settled } = yield* tools;
+        const control = yield* KeepWorking.KeepWorking;
+        const threadId = ThreadId.make("thread:keep-working-startup");
+        yield* (yield* ThreadLaunch.ThreadLaunchService).launch({
+          projectId,
+          threadId,
+          commandId: CommandId.make("launch:startup"),
+          title: "Check the build",
+          modelSelection,
+          runtimeMode: "approval-required",
+          interactionMode: scenario === "plan" ? "plan" : "default",
+          workspaceStrategy: { type: "root" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const set = (enabled: boolean) => control.set({ threadId, enabled });
+        if (scenario !== "enable") assert.isTrue((yield* set(true)).enabled);
+        const text = "Only check the build. Do not deploy.";
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("command:startup"),
+          messageId: MessageId.make("message:startup"),
+          text,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* Deferred.await(entered);
+        if (scenario === "disable" || scenario === "re-enable") yield* set(false);
+        if (scenario === "enable" || scenario === "re-enable") yield* set(true);
+        if (scenario === "snooze") {
+          yield* threads.dispatch({
+            type: "thread.snooze",
+            commandId: CommandId.make("snooze:startup"),
+            threadId,
+            snoozedUntil: "2099-07-25T09:00:00.000Z",
+          });
+        }
+        assert.equal((yield* control.get({ threadId })).enabled, scenario !== "disable");
+        yield* Deferred.succeed(release, undefined);
+        assert.equal((yield* settled(threadId, 1)).run?.status, "completed");
+        const captured = yield* Ref.get(jobs);
+        assert.lengthOf(captured, 1);
+        assert.isTrue(captured[0]!.text.endsWith(text));
+        assert.equal(captured[0]!.text.includes(evidenceInstruction), scenario === "snooze");
+      }).pipe(Effect.provide(KeepWorking.layer.pipe(Layer.provideMerge(layer))));
+    }),
+);
+
 it.live("Keep working adds evidence guidance only to opted-in direct requests", () =>
   Effect.gen(function* () {
     const { jobs, layer, tools } = yield* makeBotContinuationTest();
@@ -846,8 +922,12 @@ it.live("Keep working adds evidence guidance only to opted-in direct requests", 
         createdBy: "user",
         creationSource: "web",
       });
-      const text = "Check the build";
-      const request = (ordinal: number, creationSource: "web" | "mobile") =>
+      const correction = "Correction: check only the desktop build. Do not deploy.";
+      const request = (
+        ordinal: number,
+        creationSource: "web" | "mobile",
+        text = "Check the build",
+      ) =>
         Effect.gen(function* () {
           const messageId = MessageId.make("message:check:" + ordinal);
           yield* threads.dispatch({
@@ -869,7 +949,7 @@ it.live("Keep working adds evidence guidance only to opted-in direct requests", 
       const sql = yield* SqlClient.SqlClient;
       yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, 'test', NULL, 'queued', '', NULL, 0, '', 0, NULL)`;
       yield* request(2, "web");
-      yield* request(3, "mobile");
+      yield* request(3, "mobile", correction);
       yield* continueBot(threadId, "notification", {
         createdBy: "agent",
         creationSource: "server",
@@ -888,10 +968,9 @@ it.live("Keep working adds evidence guidance only to opted-in direct requests", 
       assert.notInclude(disabled!.text, evidenceInstruction);
       assert.notInclude(notification!.text, evidenceInstruction);
       assert.notInclude(mcp!.text, evidenceInstruction);
-      for (const turn of [web!, mobile!]) {
-        assert.include(turn.text, evidenceInstruction);
-        assert.include(turn.text, text);
-      }
+      for (const turn of [web!, mobile!]) assert.include(turn.text, evidenceInstruction);
+      assert.isTrue(web!.text.endsWith("Check the build"));
+      assert.isTrue(mobile!.text.endsWith(correction));
     }).pipe(Effect.provide(layer));
   }),
 );
