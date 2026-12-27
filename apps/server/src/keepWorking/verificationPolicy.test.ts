@@ -340,3 +340,63 @@ it("recognizes Node spec samples from two files or adjacent test logs", () => {
     assert.isFalse(confirmedClaudeTest(output), output);
   }
 });
+
+it.each([
+  ["﹣ k (0.045ms) # SKIP", 1, 0],
+  ["﹣ k (0.036ms) # why", 1, 0],
+  ["✔ k (0.046ms) # TODO", 0, 1],
+] as const)("credits Node spec progress with a logged example and %s", (mark, skipped, todo) => {
+  const output = [
+    "1 failed in 0.03s",
+    "✔ s (0.493ms)",
+    mark,
+    "ℹ tests 2",
+    "ℹ suites 0",
+    "ℹ pass 1",
+    "ℹ fail 0",
+    "ℹ cancelled 0",
+    "ℹ skipped " + skipped,
+    "ℹ todo " + todo,
+  ].join("\n");
+  assert.isFalse(failedTestSummary(output));
+  assert.isTrue(confirmedClaudeTest(output));
+  for (const bad of [
+    output.replace("pass 1", "pass 0"),
+    output.replace("pass 1", "pass 2"),
+    output.replace("fail 0", "fail 1"),
+    output.replace("cancelled 0", "cancelled 1"),
+  ]) {
+    assert.isTrue(failedTestSummary(bad), bad);
+    assert.isFalse(confirmedClaudeTest(bad), bad);
+  }
+});
+
+it.each(["1 failed, 2 passed in 0.10s", "3 failed logins blocked"])(
+  "distinguishes Node spec log %s from a separate failing run",
+  (sample) => {
+    const output = sample + "\n✔ s (0.479ms)\nℹ tests 1\nℹ pass 1\nℹ fail 0";
+    assert.isFalse(failedTestSummary(output));
+    assert.isTrue(confirmedClaudeTest(output));
+    for (const failed of [
+      "FAILED test_calc.py::test_subtract\n1 failed, 2 passed in 0.10s",
+      "✖ f (0.275ms)\nℹ tests 1\nℹ pass 0\nℹ fail 1",
+    ]) {
+      for (const mixed of [failed + "\n" + output, output + "\n" + failed]) {
+        assert.isTrue(failedTestSummary(mixed), mixed);
+        assert.isFalse(confirmedClaudeTest(mixed), mixed);
+      }
+    }
+  },
+);
+
+it("blocks Bun bailouts at the runner boundary even alongside a later pass", () => {
+  const bail = "Bailed out after 1 failure";
+  const failed = "(fail) b\nRan 2 tests across 1 file. [6.00ms]\n" + bail;
+  const passed = "(pass) marker\n\n 1 pass\n 0 fail\nRan 1 test across 1 file. [4.00ms]";
+  for (const text of [failed, failed + "\n" + passed, passed + "\n" + failed]) {
+    assert.isTrue(failedTestSummary(text), text);
+    assert.isFalse(confirmedClaudeTest(text), text);
+  }
+  assert.isFalse(failedTestSummary(bail + "\n" + passed));
+  assert.isTrue(confirmedClaudeTest(bail + "\n" + passed));
+});

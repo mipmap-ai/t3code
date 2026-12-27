@@ -166,19 +166,26 @@ function capturedReports(output: string) {
 function withoutNodeSamples(output: string) {
   if (!output.includes("ℹ tests ") || !output.includes(" failed")) return output;
   const lines = output.split(/\r?\n/u);
-  const progress = /^[ \t]*✔ .+ \([\d.]+ms\)$/u;
+  const progress = /^[ \t]*[✔﹣] .+ \([\d.]+ms\)(?: # .+)?$/u;
   for (const [i, line] of lines.entries()) {
     const count = /^ℹ tests ([1-9]\d*)$/u.exec(line)?.[1];
     if (!count || !i || !progress.test(lines[i - 1]!)) continue;
     const pass = lines[i + 1]?.startsWith("ℹ suites ") ? i + 2 : i + 1;
-    if (lines[pass] !== "ℹ pass " + count || lines[pass + 1] !== "ℹ fail 0") continue;
+    const passed = Number(/^ℹ pass (\d+)$/u.exec(lines[pass] ?? "")?.[1]);
+    if (!passed || lines[pass + 1] !== "ℹ fail 0") continue;
+    const cancelled = lines[pass + 2];
+    if (cancelled?.startsWith("ℹ cancelled ") && cancelled !== "ℹ cancelled 0") continue;
+    const skipped = Number(/^ℹ skipped (\d+)$/u.exec(lines[pass + 3] ?? "")?.[1] ?? 0);
+    const todo = Number(/^ℹ todo (\d+)$/u.exec(lines[pass + 4] ?? "")?.[1] ?? 0);
+    if (passed + skipped + todo !== Number(count)) continue;
     const samples: number[] = [];
     let marks = 0;
     let j = i - 1;
     for (; j >= 0 && lines[j]; j--) {
       const row = lines[j]!;
       if (progress.test(row)) marks++;
-      else if (/^[1-9]\d* failed(?: in \d+(?:\.\d+)?s| requests?)$/u.test(row)) samples.push(j);
+      else if (/^[1-9]\d* failed(?:(?:, \d+ passed)? in \d+(?:\.\d+)?s|(?: [a-z]+)+)$/u.test(row))
+        samples.push(j);
       else if (!/^[ \t]*▶ /u.test(row)) break;
     }
     if (lines[j] || marks < Number(count) || samples.length > Number(count)) continue;
@@ -216,6 +223,13 @@ function pytestSummary(output: string) {
 }
 
 function bunSummary(output: string) {
+  // With --bail Bun omits the usual counters and prints this terminal block.
+  if (
+    /^\(fail\) .+\r?\nRan \d+ tests? across \d+ files?\. [^\r\n]+\r?\nBailed out after [1-9]\d* failures?$/mu.test(
+      output,
+    )
+  )
+    return "failed";
   const summaries =
     /^[ \t]*(\d+) pass\r?\n(?:[ \t]*\d+ (?:skip|todo|filtered out)\r?\n)*[ \t]*(\d+) fail\r?\n(?:[ \t]*(\d+) errors?\r?\n)?(?:snapshots: [^\r\n]+\r?\n)?(?:[ \t]*(?:\d+ snapshots?, )?\d+ expect\(\) calls?\r?\n)?Ran \d+ tests? across \d+ files?\./gmu;
   let result: "passed" | "empty" | undefined;
