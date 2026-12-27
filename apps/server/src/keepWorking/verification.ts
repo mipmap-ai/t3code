@@ -221,6 +221,9 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       workspaceRoot,
     );
 
+  // Only split long reports. Overlapping slices can turn a logged example
+  // into a second, seemingly independent failure after the real summary.
+  const report = sql`json_extract(i.payload_json,'$.output')`;
   const items = yield* sql<{
     id: string;
     run: string;
@@ -253,8 +256,9 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       json_extract(i.payload_json,'$.nativeItemRef.strength') AS strength,
       json_extract(i.payload_json,'$.exitCode') AS exitCode,
       json_extract(i.payload_json,'$.outputIndicatesFailure') AS failed,
-      substr(json_extract(i.payload_json,'$.output'),1,32768) ||
-        char(10) || substr(json_extract(i.payload_json,'$.output'),-32768) AS output
+      CASE WHEN length(${report}) > 65536
+        THEN substr(${report},1,32768) || char(10) || substr(${report},-32768)
+        ELSE ${report} END AS output
     FROM orchestration_v2_projection_turn_items i
       INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
     JOIN orchestration_v2_projection_runs owner ON owner.run_id=i.run_id AND owner.thread_id=i.thread_id

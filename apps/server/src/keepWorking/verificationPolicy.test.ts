@@ -207,3 +207,85 @@ it("distinguishes logged examples followed by runner progress from real failing 
     assert.isFalse(confirmedClaudeTest(output.join("\n")));
   }
 });
+
+it.each([
+  "Test Files 1 skipped (1)\nTests 1 skipped (1)",
+  "Tests 1 todo (1)",
+  "Tests 1 skipped | 1 todo (2)",
+  "Tests: 2 skipped, 2 total",
+  "Tests: 1 skipped, 2 todo, 3 total",
+  " 0 pass\n 1 skip\n 0 fail\nRan 1 test across 1 file. [8.00ms]",
+  " 0 pass\n 1 todo\n 0 fail\nRan 1 test across 1 file. [1.00ms]",
+])("does not credit a skip-only or todo-only runner summary: %s", (summary) => {
+  assert.isTrue(noTestsFound(summary));
+  assert.isFalse(confirmedClaudeTest(summary));
+  assert.isFalse(noTestsFound(summary + "\nTests 1 passed (1)"));
+});
+
+it("recognizes logged examples and mixed successful runner output", () => {
+  const pass = " Test Files 1 passed (1)\n      Tests 1 passed (1)";
+  for (const output of [
+    "stdout | parser > sample\n1 skipped in 0.02s\n\n ✓ parser (1 test) 2ms\n\n" + pass,
+    "stderr | parser > sample\n# pass 0\n# fail 0\n\n" + pass,
+    pass + "\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1",
+    "1 failed in 0.03s\n▶ logger\n  ✔ sample (0.4ms)\n  ✔ regular (1.2ms)\n✔ logger (2ms)\nℹ tests 2\nℹ pass 2\nℹ fail 0",
+    " 1 pass\n 1 skip\n 0 fail\n 1 expect() calls\nRan 2 tests across 1 file. [8.00ms]",
+  ]) {
+    assert.isFalse(noTestsFound(output), output);
+    assert.isFalse(failedTestSummary(output), output);
+    assert.isTrue(confirmedClaudeTest(output), output);
+  }
+});
+
+it("rejects Vitest errors and Bun failures even alongside passed tests", () => {
+  for (const output of [
+    " Tests 1 passed (1)\n    Errors  1 error",
+    " 1 pass\n 1 skip\n 1 todo\n 1 fail\n 2 expect() calls\nRan 4 tests across 1 file. [3.00ms]",
+  ]) {
+    assert.isTrue(failedTestSummary(output), output);
+    assert.isFalse(confirmedClaudeTest(output), output);
+  }
+});
+
+it("recognizes Bun filter misses and module load errors, even when a wrapper hides the exit", () => {
+  assert.isTrue(
+    noTestsFound("bun test v1.4.5\nThe following filters did not match any test files:\n x"),
+  );
+  assert.isTrue(failedTestSummary(" 0 pass\n 1 fail\n 1 error\nRan 1 test across 1 file. [4ms]"));
+  for (const output of [
+    " Tests 1 passed | 2 skipped | 1 todo (4)",
+    "Tests: 1 skipped, 2 todo, 1 passed, 4 total",
+  ])
+    assert.isTrue(confirmedClaudeTest(output), output);
+  assert.isFalse(confirmedClaudeTest("Tests 1 passed | 1 todo (3)"));
+});
+
+it("only ignores nested reports inside the runner's own capture boundaries", () => {
+  const vitestFailure =
+    " RUN  v5.1\n\n FAIL child.test.ts\n Test Files 1 failed (1)\n Tests 1 failed (1)\n Duration 30ms";
+  const vitestPass =
+    " ✓ outer.test.ts (1 test) 2ms\n\n Test Files 1 passed (1)\n Tests 1 passed (1)";
+  const bunFailure =
+    "bun test v1.4.5\n\nchild.test.ts:\n 0 pass\n 1 fail\nRan 1 test across 1 file. [3ms]";
+  const bunPass = "(pass) outer [1ms]\n\n 1 pass\n 0 fail\nRan 1 test across 1 file. [5ms]";
+  const jestLog =
+    "  console.log\n    FAIL fixture.test.ts\n    Tests: 1 failed, 1 total\n\n      at Object.log (outer.test.ts:3:11)";
+  for (const output of [
+    "stdout | outer.test.ts > renders\n\n" + vitestFailure + "\n\n\n" + vitestPass,
+    "bun test v1.4.5\n\nouter.test.ts:\n" + bunFailure + "\n\n" + bunPass,
+    jestLog + "\n\nPASS outer.test.ts\nTests: 1 passed, 1 total",
+  ]) {
+    assert.isFalse(failedTestSummary(output));
+    assert.isTrue(confirmedClaudeTest(output), output);
+  }
+  for (const output of [
+    vitestFailure + "\n\n" + vitestPass,
+    vitestFailure + "\n\n RUN v5.1\n\n" + vitestPass,
+    bunFailure + "\n\n" + bunPass,
+    bunFailure + "\n\nbun test v1.4.5\n\n" + bunPass,
+    "FAIL child.test.ts\nTests: 1 failed, 1 total\nPASS outer.test.ts\nTests: 1 passed, 1 total",
+  ]) {
+    assert.isTrue(failedTestSummary(output), output);
+    assert.isFalse(confirmedClaudeTest(output));
+  }
+});

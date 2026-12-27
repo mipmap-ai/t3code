@@ -771,3 +771,23 @@ it.effect("does not turn foreign, weak or expected failure text into a prior def
     assert.notInclude((yield* collect()).evidence.join(), "Earlier failing");
   }).pipe(Effect.provide(layerStores)),
 );
+
+it.effect("reads a trimmed native result once, without synthesizing another failure", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    yield* edit("parser.py");
+    yield* check({
+      input: "pytest -q",
+      output: "1 failed in 0.03s\n.\n1 passed in 0.02s",
+      nativeItemRef: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        strength: "strong",
+        nativeId: "native-pytest",
+      },
+      exitCode: undefined,
+    });
+    const result = yield* collect("Fix parser.py.");
+    assert.include(result.evidence, "Relevant test after change · passed");
+    assert.isNull(result.requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
