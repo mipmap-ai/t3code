@@ -33,6 +33,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as EventSink from "../EventSink.ts";
+import * as ImportedHistory from "../importedHistory.ts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 
 const IMPORT_EVENT_PREFIX = "migration:v1";
@@ -343,6 +344,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const eventSink = yield* EventSink.EventSinkV2;
   const transcriptImports = yield* KeyedLock.make<ThreadId>();
+  const canImportMessage = yield* ImportedHistory.canImportMessage;
 
   // The sink commits the message and turn item together. A reservation can survive a
   // failed batch, and pruning can remove the message event before we mark the import.
@@ -593,7 +595,9 @@ const make = Effect.gen(function* () {
     let importedMessageCount = 0;
     for (const row of rows) {
       const thread = importedThread(row, now);
-      const previews = yield* listShellMessages(thread.id);
+      const previews = (yield* listShellMessages(thread.id)).filter(({ role }) =>
+        canImportMessage(role),
+      );
       const events: Array<OrchestrationV2DomainEvent> = [
         {
           id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${row.thread_id}:created`),
@@ -712,6 +716,7 @@ const make = Effect.gen(function* () {
         const importedAt = yield* DateTime.now;
         let cursor: MessageCursor | undefined;
         let messageCount = 0;
+        let retainedCount = 0;
         let importedMessageCount = 0;
         do {
           const messages = yield* listMessageBatch(threadId, cursor);
@@ -719,6 +724,8 @@ const make = Effect.gen(function* () {
           const batch: Array<LegacyMessageRow> = [];
           for (const message of messages) {
             messageCount += 1;
+            if (message.imported === 0 && !canImportMessage(message.role)) continue;
+            retainedCount += 1;
             if (message.imported === 0) batch.push({ ...message, ordinal: messageCount });
           }
           if (batch.length === 0) continue;
@@ -751,7 +758,7 @@ const make = Effect.gen(function* () {
           UPDATE orchestration_v2_legacy_imports
           SET
             transcript_imported_at = ${now},
-            imported_message_count = ${messageCount},
+            imported_message_count = ${retainedCount},
             last_error = NULL
           WHERE thread_id = ${threadId}
         `;

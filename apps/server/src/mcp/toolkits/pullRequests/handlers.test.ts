@@ -6,6 +6,7 @@ import {
   ProviderInstanceId,
   PullRequestOperationError,
   RunId,
+  RunAttemptId,
   SourceControlProviderKind,
   ThreadId,
   type OrchestrationProjectShell,
@@ -52,6 +53,7 @@ import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchS
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as WorkspaceFolders from "../../../workspace/WorkspaceFolders.ts";
 import * as McpClientInput from "../../McpClientInput.ts";
+import { makeCompletionGate } from "../../../orchestration-v2/completionGate.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -1215,11 +1217,31 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             summary: () => Effect.succeed(makeSummary({ state: "open" })),
           },
         });
+        let attempts = 0;
+        const gate = yield* makeCompletionGate({
+          threadId: THREAD_ID,
+          attemptId: RunAttemptId.make("test"),
+          sessionId: invocation([]).thread!.providerSessionId,
+          policy: () => Effect.succeed("withhold"),
+          context: undefined,
+          current: Effect.succeed(true),
+          loadTask: undefined,
+          completionActivity: {
+            markMutation: () => {
+              attempts++;
+            },
+            read: Effect.succeed("unknown"),
+          },
+        });
+        yield* Effect.acquireRelease(gate.open, () => gate.close);
+        yield* harness.call("pull_request_update", {}).pipe(Effect.flip);
+        expect(attempts).toBe(0);
         const result = yield* harness.call("pull_request_merge", {
           expectedHeadSha: "abc123",
           method: "squash",
           auto: true,
         });
+        expect(attempts).toBe(1);
         expect(result).toMatchObject({ number: 42, state: "open" });
         expect(actions).toMatchObject([
           {

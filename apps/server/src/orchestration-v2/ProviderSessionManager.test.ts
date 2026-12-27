@@ -71,6 +71,7 @@ import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { makeCompletionSessionId } from "./RunExecutionService.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -2098,6 +2099,17 @@ it.effect(
         assert.isDefined(token);
         const resolved = yield* registry.resolve(token!);
         assert.equal(resolved?.thread.threadId, threadId);
+        const completionSessionId = yield* makeCompletionSessionId;
+        const caller = { threadId, providerInstanceId: modelSelection.instanceId };
+        assert.notEqual(resolved?.thread.providerSessionId, providerSessionId);
+        assert.equal(yield* completionSessionId(caller), resolved?.thread.providerSessionId);
+        assert.equal(
+          yield* completionSessionId({
+            ...caller,
+            providerInstanceId: ProviderInstanceId.make("replaced"),
+          }),
+          "",
+        );
         assert.deepEqual(
           resolved?.capabilities,
           new Set(["preview", "orchestration", "worktree", "pull-requests", "issues"]),
@@ -2117,6 +2129,7 @@ it.effect(
 
         yield* manager.close(providerSessionId);
         assert.isUndefined(yield* mcpSessions.read(threadId));
+        assert.equal(yield* completionSessionId(caller), "");
         assert.isUndefined(yield* registry.resolve(token!));
       });
 

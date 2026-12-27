@@ -1377,6 +1377,7 @@ export const layer = Layer.effect(
                     watched,
                     turnItems.filter((item) => item.type === "command_execution"),
                     hash,
+                    notice.kind,
                   );
                   const report = messages.findLast(
                     (message) =>

@@ -1,3 +1,6 @@
+import { makeCompletionPolicy } from "../provider/completionPolicy.ts";
+import { captureCompletionContext, type CompletionActivityTracker } from "./completionContext.ts";
+import { carriesReply, makeCompletionGate, withoutReply } from "./completionGate.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -42,6 +45,7 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
@@ -753,6 +757,9 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ProviderAdapter.ProviderAdapterError
   >;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
+  readonly completionStartedAt?: DateTime.Utc;
+  readonly loadCompletionTask?: () => Effect.Effect<string | undefined>;
+  readonly completionActivity?: CompletionActivityTracker;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
 }
@@ -778,6 +785,17 @@ export class RunExecutionServiceV2 extends Context.Service<
   RunExecutionServiceV2Shape
 >()("t3/orchestration-v2/RunExecutionService/RunExecutionServiceV2") {}
 
+// MCP authenticates the thread credential, not the orchestration session shared by a provider.
+export const makeCompletionSessionId = Effect.gen(function* () {
+  const sessions = yield* McpProviderSessions.McpProviderSessions;
+  return Effect.fn("RunExecutionService.completionSessionId")(function* (
+    run: Pick<OrchestrationV2Run, "threadId" | "providerInstanceId">,
+  ) {
+    const current = yield* sessions.read(run.threadId);
+    return current?.providerInstanceId === run.providerInstanceId ? current.providerSessionId : "";
+  });
+});
+
 export const layer: Layer.Layer<
   RunExecutionServiceV2,
   never,
@@ -789,6 +807,7 @@ export const layer: Layer.Layer<
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ServerSettings.ServerSettingsService
   | McpAppModelContext.McpAppModelContext
+  | McpProviderSessions.McpProviderSessions
   | PreviewAgentActivity.PreviewAgentActivity
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | ThreadCommandExecutor.ThreadCommandExecutor
@@ -799,6 +818,8 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const completionPolicy = yield* makeCompletionPolicy();
+    const completionSessionId = yield* makeCompletionSessionId;
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
@@ -1344,6 +1365,30 @@ export const layer: Layer.Layer<
           return;
         }
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
+        const gate =
+          completionPolicy &&
+          (yield* makeCompletionGate({
+            policy: completionPolicy,
+            threadId: input.run.threadId,
+            attemptId: input.attemptId,
+            sessionId: yield* completionSessionId(input.run),
+            completionActivity: input.completionActivity,
+            context: yield* captureCompletionContext(input).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(Path.Path, path),
+            ),
+            loadTask: input.loadCompletionTask,
+            current: Effect.gen(function* () {
+              const terminal = yield* Ref.get(terminalEvent);
+              if (terminal) return terminal.status === "completed" || childTurnsContinue(terminal);
+              if (input.shouldStartProviderTurn && !(yield* input.shouldStartProviderTurn()))
+                return false;
+              return (
+                !input.hasUnpairedRunInterruptRequest ||
+                !(yield* input.hasUnpairedRunInterruptRequest())
+              );
+            }).pipe(Effect.orElseSucceed(() => false)),
+          }));
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
         const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(null);
@@ -1989,7 +2034,37 @@ export const layer: Layer.Layer<
                 ? event.providerTurn.id
                 : undefined;
           firstRootProviderTurnId ??= rootProviderTurnId;
+          const destination = {
+            providerSessionId: input.providerSessionId,
+            providerInstanceId: input.run.providerInstanceId,
+            threadId: input.run.threadId,
+            runId: input.run.id,
+            nodeId: input.rootNode.id,
+          };
+          const guarded = gate && carriesReply(deliveredEvent);
+          const work =
+            guarded &&
+            (deliveredEvent.type === "subagent.updated"
+              ? deliveredEvent.subagent
+              : deliveredEvent.type === "turn_item.updated" &&
+                  (deliveredEvent.turnItem.type === "subagent" ||
+                    deliveredEvent.turnItem.type === "dynamic_tool")
+                ? deliveredEvent.turnItem
+                : undefined);
+          const runGuard = guarded
+            ? {
+                runId: input.run.id,
+                activeAttemptId: input.attempt.id,
+                expectedStatus: (yield* Ref.get(terminalEvent))?.status ?? ("running" as const),
+                guardProviderWork: {
+                  threadId: input.run.threadId,
+                  runId: input.run.id,
+                  ordinal: input.run.ordinal,
+                },
+              }
+            : undefined;
           const storedEvents = yield* providerEventIngestor.ingestNormalized({
+            ...destination,
             analyticsContext: nativeChildTurn
               ? {
                   ...analyticsContext,
@@ -2004,31 +2079,58 @@ export const layer: Layer.Layer<
                       ? "continuation"
                       : input.attempt.reason,
                 },
-            providerSessionId: input.providerSessionId,
-            providerInstanceId: input.run.providerInstanceId,
-            threadId: input.run.threadId,
-            runId: input.run.id,
-            nodeId: input.rootNode.id,
             event: deliveredEvent,
-            ...(isRootProviderThreadUpdate
-              ? rootTerminalAlreadySeen
-                ? {
-                    writeIfProviderThreadOwner: {
-                      providerThreadId: input.providerThread.id,
-                      runId: input.run.id,
-                      activeAttemptId: input.attempt.id,
-                      expectedLastRunOrdinal: input.run.ordinal,
+            ...(runGuard
+              ? {
+                  writeIfRunCurrent: {
+                    ...runGuard,
+                    unlessInterruptRequested: {
+                      requestId: idAllocator.derive.runSignalTurnItem({
+                        runId: input.run.id,
+                        signal: "interrupt-request",
+                      }),
+                      resultId: idAllocator.derive.runSignalTurnItem({
+                        runId: input.run.id,
+                        signal: "interrupt-result",
+                      }),
                     },
-                  }
-                : {
-                    writeIfRunCurrent: {
-                      runId: input.run.id,
-                      activeAttemptId: input.attempt.id,
-                      expectedStatus: "running" as const,
-                    },
-                  }
-              : {}),
+                  },
+                }
+              : isRootProviderThreadUpdate
+                ? rootTerminalAlreadySeen
+                  ? {
+                      writeIfProviderThreadOwner: {
+                        providerThreadId: input.providerThread.id,
+                        runId: input.run.id,
+                        activeAttemptId: input.attempt.id,
+                        expectedLastRunOrdinal: input.run.ordinal,
+                      },
+                    }
+                  : {
+                      writeIfRunCurrent: {
+                        runId: input.run.id,
+                        activeAttemptId: input.attempt.id,
+                        expectedStatus: "running" as const,
+                      },
+                    }
+                : {}),
           });
+          // A concurrent interrupt can block publication. Only settle work
+          // still active under this attempt, without replacing a saved result.
+          if (
+            runGuard &&
+            work &&
+            storedEvents.length === 0 &&
+            !isOrchestrationV2WorkActive(work.status)
+          ) {
+            const safe = withoutReply(deliveredEvent);
+            if (safe)
+              return (yield* providerEventIngestor.ingestNormalized({
+                ...destination,
+                event: safe,
+                settleActiveWork: runGuard.guardProviderWork,
+              })).length;
+          }
           if (
             event.type === "turn.terminal" ||
             (event.type === "turn_item.updated" && event.turnItem.type === "error")
@@ -2166,6 +2268,18 @@ export const layer: Layer.Layer<
           accepted: boolean;
         }) {
           if (!accepted) return;
+          if (gate) {
+            if (
+              (yield* Ref.get(rootTerminalSeen)) &&
+              streamedThreadId(event) === input.run.threadId &&
+              (event.type === "message.updated" ||
+                (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"))
+            )
+              return;
+            const checked = yield* gate.filter(event, (yield* Ref.get(latestTurnItemOrdinal)) + 1);
+            if (!checked) return;
+            event = checked;
+          }
           const now = DateTime.toEpochMillis(yield* DateTime.now);
           if (event.type === "turn.terminal") {
             yield* Ref.set(terminalEvent, event);
@@ -2333,6 +2447,8 @@ export const layer: Layer.Layer<
               event: ProviderAdapter.ProviderAdapterEvent | { readonly type: "idle_flush" },
             ) {
               if (event.type === "idle_flush" || (yield* Ref.get(rootTerminalSeen))) return false;
+              // A host check must never wait inside the shared database commit.
+              if (gate && carriesReply(event)) return false;
               // Tool lifecycles commit as worker mutations. Waiting on the stream's
               // earlier items here also keeps starts and completions in order.
               if (event.type === "node.updated" && event.node.kind === "tool_call") return false;
@@ -2615,7 +2731,12 @@ export const layer: Layer.Layer<
         // Install the consumer's finalizers before Stop can interrupt startup. Once we
         // submit the turn, the consumer must outlive the startup worker.
         const prepared = yield* Effect.acquireUseRelease(
-          Effect.forkDetach(consumeEvents, { startImmediately: true }),
+          Effect.forkDetach(
+            gate
+              ? gate.open.pipe(Effect.andThen(consumeEvents), Effect.ensuring(gate.close))
+              : consumeEvents,
+            { startImmediately: true },
+          ),
           (providerEventFiber) =>
             Effect.gen(function* () {
               yield* touchMcpCredential;

@@ -97,6 +97,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const crypto = yield* Digest.Digest;
   const imports = yield* KeyedLock.make<ThreadId>();
+  const canImportMessage = yield* ImportedHistory.canImportMessage;
 
   /** The thread an import of `source` creates here, the same on every retry. */
   const importedThreadId = (source: OrchestratorMcpThreadImportInput["source"]) =>
@@ -113,17 +114,31 @@ const make = Effect.gen(function* () {
       );
 
   const historyEvents = (
-    threadId: ThreadId,
+    thread: OrchestrationV2AppThread,
     messages: OrchestratorMcpThreadImportInput["messages"],
-  ): ReadonlyArray<OrchestrationV2DomainEvent> =>
-    messages.flatMap((message, index) =>
-      ImportedHistory.importedMessageEvents({
-        prefix: IMPORT_EVENT_PREFIX,
-        threadId,
-        index,
-        message,
-      }),
-    );
+  ): ReadonlyArray<OrchestrationV2DomainEvent> => {
+    let notified = false;
+    return messages.flatMap((message, index) => {
+      const slot = { prefix: IMPORT_EVENT_PREFIX, threadId: thread.id, index };
+      if (canImportMessage(message.role))
+        return ImportedHistory.importedMessageEvents({ ...slot, message });
+      if (notified) return [];
+      notified = true;
+      const branches = thread.movedSubagentBranches?.length
+        ? " The transferred subagent branches are available in this checkout."
+        : "";
+      return ImportedHistory.importedMessageEvents({
+        ...slot,
+        message: {
+          role: "system_notice",
+          text:
+            "This host omitted assistant replies and any subagent reports because it could not verify them. You can still read them in the original thread." +
+            branches,
+          createdAt: message.createdAt,
+        },
+      });
+    });
+  };
 
   const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(
     "ThreadImportService.importThread",
@@ -189,7 +204,7 @@ const make = Effect.gen(function* () {
                   occurredAt: now,
                   payload: thread,
                 },
-                ...historyEvents(threadId, input.messages),
+                ...historyEvents(thread, input.messages),
               ],
             })
             .pipe(

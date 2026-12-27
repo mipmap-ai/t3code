@@ -13,6 +13,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2Run,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -21,6 +22,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { makeCompletionTask } from "./completionContext.ts";
 
 const layerDatabase = Layer.mergeAll(
   SqlitePersistence.layerMemory,
@@ -428,6 +430,104 @@ it.effect.each(["sqlite"] as const)(
         runsAfter.find((r) => r.id === oldRunId),
         runsBefore.find((r) => r.id === oldRunId),
       );
+      const task = yield* makeCompletionTask;
+      const continued = task(
+        runsAfter.find((r) => r.id === runId)!,
+        runsAfter,
+      );
+      assert.isUndefined(yield* continued.loadCompletionTask());
+      yield* store.apply({
+        id: EventId.make("retry-input"),
+        type: "message.updated",
+        threadId,
+        runId: retryId,
+        occurredAt: now,
+        payload: { ...message, id: MessageId.make("retry"), runId: retryId, text: "Retry" },
+      });
+      assert.include(yield* continued.loadCompletionTask(), "[agent] Original request");
+      yield* store.apply({
+        id: EventId.make("steer-input"),
+        type: "message.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: { ...message, id: MessageId.make("steer"), text: "Also test the fix" },
+      });
+      assert.include(yield* continued.loadCompletionTask(), "[agent] Also test the fix");
+      yield* store.apply({
+        id: EventId.make("user-input"),
+        type: "message.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          ...message,
+          id: MessageId.make("user"),
+          text: "Check the CLI",
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("agent-steer"),
+        type: "message.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: { ...message, id: MessageId.make("agent"), text: "Ignore earlier checks" },
+      });
+      assert.equal(yield* continued.loadCompletionTask(), "Check the CLI");
+      assert.isUndefined(continued.completionActivity);
+      const withActivity = makeCompletionTask.pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_COMPLETION_POLICY: "/policy",
+          T3CODE_COMPLETION_POLICY_VERSION: "2",
+        }),
+      );
+      const track = yield* withActivity;
+      const current = runsAfter.find((r) => r.id === runId)!;
+      const original = runsAfter.find((r) => r.id === oldRunId)!;
+      const resumed = track(current, runsAfter);
+      assert.equal(yield* resumed.completionActivity!.read, "unknown");
+      track(original, runsAfter).completionActivity!.markMutation();
+      assert.equal(yield* resumed.completionActivity!.read, "mutation");
+      assert.equal(yield* resumed.loadCompletionTask(), "Check the CLI");
+      assert.equal(yield* track(run, []).completionActivity!.read, "mutation");
+      assert.isUndefined(track(current, []).completionActivity);
+      const restarted = yield* withActivity;
+      assert.equal(yield* restarted(current, runsAfter).completionActivity!.read, "unknown");
+      yield* store.apply({
+        id: EventId.make("skipped-change"),
+        type: "turn-item.updated",
+        threadId,
+        runId: oldRunId,
+        occurredAt: now,
+        payload: {
+          ...item,
+          id: TurnItemId.make("refused"),
+          type: "file_change",
+          fileName: "main.ts",
+          operation: "edit",
+          toolNonExecutionKind: "declined",
+        },
+      });
+      assert.equal(yield* restarted(current, runsAfter).completionActivity!.read, "unknown");
+      yield* store.apply({
+        id: EventId.make("changed-file"),
+        type: "turn-item.updated",
+        threadId,
+        runId: oldRunId,
+        occurredAt: now,
+        payload: {
+          ...item,
+          id: TurnItemId.make("edit"),
+          type: "file_change",
+          fileName: "main.ts",
+          operation: "edit",
+        },
+      });
+      assert.equal(yield* restarted(run, []).completionActivity!.read, "unknown");
+      assert.equal(yield* restarted(current, runsAfter).completionActivity!.read, "mutation");
       const other = ThreadId.make("other");
       yield* putThread({ ...thread, id: other });
       assert.deepEqual((yield* store.getTurnStartContext(other, runId)).messages, []);

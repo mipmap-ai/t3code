@@ -11,6 +11,7 @@ import {
   ProviderInstanceId,
   ProviderInteractionMode,
   ProviderThreadId,
+  RunAttemptId,
   RunId,
   RuntimeMode,
   ThreadId,
@@ -27,6 +28,7 @@ import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { makeCompletionGate } from "../orchestration-v2/completionGate.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -606,6 +608,8 @@ const linkedProbe = {
   }),
 };
 const LinkedProbeToolkit = Toolkit.make(
+  Tool.make("pull_request_read", linkedProbe),
+  Tool.make("pull_request_update", linkedProbe),
   Tool.make("reads", linkedProbe),
   Tool.make("writes", linkedProbe),
   Tool.make("writes_with_capability", linkedProbe),
@@ -637,6 +641,8 @@ const makeLinkedProbeServer = () => {
   return McpHttpServer.toolkitRegistration(
     LinkedProbeToolkit,
     McpToolAccess.toLayer(LinkedProbeToolkit, {
+      pull_request_read: McpToolAccess.reads(ranHere),
+      pull_request_update: McpToolAccess.writesWithCapability(ranHere),
       reads: McpToolAccess.reads(ranHere),
       writes: McpToolAccess.writes(ranHere),
       writes_with_capability: McpToolAccess.writesWithCapability(ranHere),
@@ -652,6 +658,43 @@ const makeLinkedProbeServer = () => {
 };
 
 it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
+  it.effect("records forwarded forge writes only for the calling provider session", () =>
+    Effect.gen(function* () {
+      let writes = 0;
+      const gate = yield* makeCompletionGate({
+        threadId: fullAccessThreadId,
+        attemptId: RunAttemptId.make("attempt"),
+        sessionId: fullAccess.thread!.providerSessionId,
+        policy: () => Effect.succeed("withhold"),
+        context: undefined,
+        current: Effect.succeed(true),
+        loadTask: undefined,
+        completionActivity: {
+          markMutation: () => {
+            writes++;
+          },
+          read: Effect.succeed("unknown"),
+        },
+      });
+      yield* Effect.acquireRelease(gate.open, () => gate.close);
+      const remote = { environmentId: box, threadId: supervisedThreadId };
+      expect(yield* call("pull_request_read", fullAccess, remote)).toBe(
+        "pull_request_read in environment-box",
+      );
+      expect(yield* call("writes_with_capability", fullAccess)).toBe("here");
+      const stale = {
+        ...fullAccess,
+        thread: { ...fullAccess.thread!, providerSessionId: "previous" },
+      };
+      yield* call("pull_request_update", stale, remote);
+      expect(writes).toBe(0);
+      expect(yield* call("pull_request_update", fullAccess, remote)).toBe(
+        "pull_request_update in environment-box",
+      );
+      expect(writes).toBe(1);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect.each([
     ["reads", supervised, { environmentId: box }, "reads in environment-box"],
     ["reads", supervised, { environmentId: here }, "here"],

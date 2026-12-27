@@ -148,6 +148,12 @@ type EffectCancellation = Omit<
   "threadId"
 >;
 
+export interface ProviderWorkOwner {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly ordinal: number;
+}
+
 export interface EventSinkV2Shape {
   readonly disarmKeepWorking: (threadId: ThreadId) => Effect.Effect<void, EventSinkWriteError>;
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
@@ -207,6 +213,8 @@ export interface EventSinkV2Shape {
     readonly runId: RunId;
     readonly activeAttemptId: RunAttemptId;
     readonly expectedStatus: OrchestrationV2Run["status"];
+    /** A resumed child or tool may change owners while a provider update waits. */
+    readonly guardProviderWork?: ProviderWorkOwner;
     /** Also refuse while this run interrupt request is stored without its result. */
     readonly unlessInterruptRequested?: {
       readonly requestId: OrchestrationV2TurnItem["id"];
@@ -253,6 +261,7 @@ export interface EventSinkV2Shape {
   >;
   /** Commits only if the stored turn item still equals expected. */
   readonly writeIfTurnItemUnchanged: (input: {
+    readonly guardProviderWork?: ProviderWorkOwner;
     readonly expected: OrchestrationV2TurnItem;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<
@@ -264,6 +273,7 @@ export interface EventSinkV2Shape {
   >;
   /** Commits only if the stored subagent still equals expected. */
   readonly writeIfSubagentUnchanged: (input: {
+    readonly guardProviderWork?: ProviderWorkOwner;
     readonly expected: OrchestrationV2Subagent;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<
@@ -958,6 +968,48 @@ const layerBase: Layer.Layer<
         ? Effect.succeed([])
         : effectOutbox.cancelUnsettled({ threadId, ...cancellation });
 
+    const ownsProviderWork = Effect.fnUntraced(function* (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      input: ProviderWorkOwner,
+    ) {
+      const event = events[0];
+      if (events.length !== 1 || !event) return false;
+      // A nested payload can have no run id. Its event envelope still records
+      // the root run. Resuming a coordinator need not update all its members.
+      if (event.threadId !== input.threadId && "id" in event.payload) {
+        const newer = yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_runs AS r
+          WHERE r.thread_id = ${input.threadId} AND r.ordinal > ${input.ordinal}
+            AND EXISTS (
+              SELECT 1 FROM orchestration_events AS e
+              WHERE e.application_event_version = 2 AND e.aggregate_kind = 'thread'
+                AND e.stream_id = ${event.threadId} AND e.event_type = ${event.type}
+                AND json_extract(e.metadata_json, '$.runId') = r.run_id
+                AND json_extract(e.payload_json, '$.id') = ${event.payload.id}
+            )
+          LIMIT 1
+        `;
+        if (newer.length > 0) return false;
+      }
+      const work =
+        event.type === "subagent.updated"
+          ? sql`SELECT run_id FROM orchestration_v2_projection_subagents WHERE subagent_id = ${event.payload.id}`
+          : event.type === "turn-item.updated"
+            ? sql`SELECT run_id FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${event.payload.id}`
+            : undefined;
+      if (!work) return true;
+      const [owner] = yield* sql<{ run_id: string | null; ordinal: number | null }>`
+        SELECT work.run_id, owner.ordinal FROM (${work}) AS work
+        LEFT JOIN orchestration_v2_projection_runs AS owner ON owner.run_id = work.run_id
+      `;
+      return (
+        !owner ||
+        owner.run_id === null ||
+        owner.run_id === input.runId ||
+        (owner.ordinal !== null && owner.ordinal < input.ordinal)
+      );
+    });
+
     const writeIfRunCurrentEffect = Effect.fn("orchestrationV2.EventSink.writeIfRunCurrent")(
       function* (input: Parameters<EventSinkV2Shape["writeIfRunCurrent"]>[0]) {
         yield* Effect.annotateCurrentSpan({
@@ -986,7 +1038,9 @@ const layerBase: Layer.Layer<
             if (
               current === undefined ||
               current.status !== input.expectedStatus ||
-              current.active_attempt_id !== input.activeAttemptId
+              current.active_attempt_id !== input.activeAttemptId ||
+              (input.guardProviderWork &&
+                !(yield* ownsProviderWork(input.events, input.guardProviderWork)))
             ) {
               return {
                 committed: false as const,
@@ -1104,12 +1158,16 @@ const layerBase: Layer.Layer<
       readStoredPayload: Effect.Effect<ReadonlyArray<{ readonly payload_json: string }>, E>,
       expectedJson: string,
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      guardProviderWork?: ProviderWorkOwner,
     ) =>
       commitThenPublish(
         projectedThreadIds(events),
         Effect.gen(function* () {
           const rows = yield* readStoredPayload;
-          if (rows[0]?.payload_json !== expectedJson) {
+          if (
+            rows[0]?.payload_json !== expectedJson ||
+            (guardProviderWork && !(yield* ownsProviderWork(events, guardProviderWork)))
+          ) {
             return {
               committed: false as const,
               storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -1164,6 +1222,7 @@ const layerBase: Layer.Layer<
         `,
         expectedJson,
         input.events,
+        input.guardProviderWork,
       );
     });
 
@@ -1184,6 +1243,7 @@ const layerBase: Layer.Layer<
         `,
         expectedJson,
         input.events,
+        input.guardProviderWork,
       );
     });
 
