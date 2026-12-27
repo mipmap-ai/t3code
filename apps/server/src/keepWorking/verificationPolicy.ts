@@ -130,6 +130,8 @@ export function noTestsFound(output: string) {
 // report when a capture or an unfinished Bun run encloses it, and the next
 // line shows the outer test passing. Never erase two consecutive runs.
 function capturedReports(output: string) {
+  // A trimmed tool result loses the first Jest console header's indentation.
+  output = output.replace(/^console\./u, "  console.");
   if (!/^(?:std(?:out|err) \| |bun test v|  console\.)/mu.test(output)) return output;
   const lines = output.split(/\r?\n/u);
   let previous = "";
@@ -159,19 +161,41 @@ function capturedReports(output: string) {
   return lines.join("\n").replace(/^  console\.\w+\n(?:    .*\n)+(?=\n +at )/gmu, "");
 }
 
+// Node spec can buffer several test logs before printing the check marks.
+// Only remove short samples within an uninterrupted passing progress block.
+function withoutNodeSamples(output: string) {
+  if (!output.includes("ℹ tests ") || !output.includes(" failed")) return output;
+  const lines = output.split(/\r?\n/u);
+  const progress = /^[ \t]*✔ .+ \([\d.]+ms\)$/u;
+  for (const [i, line] of lines.entries()) {
+    const count = /^ℹ tests ([1-9]\d*)$/u.exec(line)?.[1];
+    if (!count || !i || !progress.test(lines[i - 1]!)) continue;
+    const pass = lines[i + 1]?.startsWith("ℹ suites ") ? i + 2 : i + 1;
+    if (lines[pass] !== "ℹ pass " + count || lines[pass + 1] !== "ℹ fail 0") continue;
+    const samples: number[] = [];
+    let marks = 0;
+    let j = i - 1;
+    for (; j >= 0 && lines[j]; j--) {
+      const row = lines[j]!;
+      if (progress.test(row)) marks++;
+      else if (/^[1-9]\d* failed(?: in \d+(?:\.\d+)?s| requests?)$/u.test(row)) samples.push(j);
+      else if (!/^[ \t]*▶ /u.test(row)) break;
+    }
+    if (lines[j] || marks < Number(count) || samples.length > Number(count)) continue;
+    for (const index of samples) lines[index] = "";
+  }
+  return lines.join("\n");
+}
+
 // Short samples can also appear without a complete nested report. Require
 // a real passing summary outside the sample before discarding it.
 function withoutChildSummary(output: string) {
-  const report = capturedReports(output)
+  const report = withoutNodeSamples(capturedReports(output))
     .replace(
       /^std(?:out|err) \| .+\r?\n(?:\r?\n)?[ \t]*Test Files[ \t]+[1-9]\d* failed[^\r\n]*\r?\n(?:\r?\n)?[ \t]*Tests[ \t]+[1-9]\d* failed[^\r\n]*\r?\n(?=\r?\n)/gmu,
       "",
     )
     .replace(/^std(?:out|err) \| .+\r?\n(?:[^\r\n]+\r?\n)+(?=\r?\n)/gmu, "")
-    .replace(
-      /(^|\r?\n\r?\n)\d+ failed[^\r\n]*\r?\n(?=(?:[ \t]*(?:▶ .+|[✔﹣] .+ \([\d.]+ms\)[^\r\n]*)\r?\n)+ℹ tests [1-9]\d*\r?\n)/gu,
-      "$1",
-    )
     .replace(
       /(^|\r?\n\r?\n)\d+ failed in [\d.]+s\r?\n(?=\.+\r?\n[1-9]\d* passed in [\d.]+s)/gu,
       "$1",
@@ -193,7 +217,7 @@ function pytestSummary(output: string) {
 
 function bunSummary(output: string) {
   const summaries =
-    /^[ \t]*(\d+) pass\r?\n(?:[ \t]*\d+ (?:skip|todo)\r?\n)*[ \t]*(\d+) fail\r?\n(?:[ \t]*(\d+) errors?\r?\n)?(?:[ \t]*\d+ expect\(\) calls?\r?\n)?Ran \d+ tests? across \d+ files?\./gmu;
+    /^[ \t]*(\d+) pass\r?\n(?:[ \t]*\d+ (?:skip|todo|filtered out)\r?\n)*[ \t]*(\d+) fail\r?\n(?:[ \t]*(\d+) errors?\r?\n)?(?:snapshots: [^\r\n]+\r?\n)?(?:[ \t]*(?:\d+ snapshots?, )?\d+ expect\(\) calls?\r?\n)?Ran \d+ tests? across \d+ files?\./gmu;
   let result: "passed" | "empty" | undefined;
   for (const [, passed, failed, errors] of output.matchAll(summaries)) {
     if (Number(failed) > 0 || Number(errors) > 0) return "failed";

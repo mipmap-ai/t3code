@@ -274,6 +274,7 @@ it("only ignores nested reports inside the runner's own capture boundaries", () 
     "stdout | outer.test.ts > renders\n\n" + vitestFailure + "\n\n\n" + vitestPass,
     "bun test v1.4.5\n\nouter.test.ts:\n" + bunFailure + "\n\n" + bunPass,
     jestLog + "\n\nPASS outer.test.ts\nTests: 1 passed, 1 total",
+    jestLog.trimStart() + "\n\nPASS outer.test.ts\nTests: 1 passed, 1 total",
   ]) {
     assert.isFalse(failedTestSummary(output));
     assert.isTrue(confirmedClaudeTest(output), output);
@@ -287,5 +288,55 @@ it("only ignores nested reports inside the runner's own capture boundaries", () 
   ]) {
     assert.isTrue(failedTestSummary(output), output);
     assert.isFalse(confirmedClaudeTest(output));
+  }
+});
+
+it.each([
+  " 1 pass\n 1 fail\nsnapshots: +1 added, 1 failed\n 2 expect() calls",
+  " 1 pass\n 1 fail\n 1 snapshots, 2 expect() calls",
+  " 0 pass\n 1 filtered out\n 1 fail\nsnapshots: 1 failed\n 1 expect() calls",
+])("keeps Bun snapshot failures across subsequent runs: %s", (counts) => {
+  const failed = counts + "\nRan 2 tests across 1 file. [5ms]";
+  const passed = " 1 pass\n 0 fail\nRan 1 test across 1 file. [3ms]";
+  for (const text of [failed, failed + "\n" + passed, passed + "\n" + failed]) {
+    assert.isTrue(failedTestSummary(text));
+    assert.isFalse(confirmedClaudeTest(text));
+  }
+});
+
+it("credits Bun snapshots and filtered runs with a positive executed count", () => {
+  for (const summary of [
+    " 1 pass\n 0 fail\nsnapshots: +1 added\n 1 expect() calls",
+    " 1 pass\n 1 filtered out\n 0 fail\n 1 snapshots, 1 expect() calls",
+  ]) {
+    assert.isTrue(confirmedClaudeTest(summary + "\nRan 1 test across 1 file. [3ms]"));
+  }
+});
+
+it("recognizes Node spec samples from two files or adjacent test logs", () => {
+  const sample = "1 failed in 0.03s";
+  const first = "✔ basic (0.301375ms)";
+  const second = "✔ sample (0.452875ms)";
+  const counts = "ℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0";
+  for (const lines of [
+    [first, sample, second, counts],
+    [sample, sample, first, second, counts],
+    [sample, first, sample, second, counts],
+  ]) {
+    const output = lines.join("\n");
+    assert.isFalse(failedTestSummary(output), output);
+    assert.isTrue(confirmedClaudeTest(output), output);
+  }
+  const passed = [first, second, counts].join("\n");
+  const failed = "✖ fails (0.2ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1";
+  for (const lines of [
+    ["FAILED test_calc.py::test_subtract - assert (5 - 3) == 1", sample, passed],
+    [sample, sample, sample, passed],
+    [failed, passed],
+    [passed, failed],
+  ]) {
+    const output = lines.join("\n");
+    assert.isTrue(failedTestSummary(output), output);
+    assert.isFalse(confirmedClaudeTest(output), output);
   }
 });
