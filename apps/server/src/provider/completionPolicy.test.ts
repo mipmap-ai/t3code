@@ -9,7 +9,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
-import { makeCompletionPolicy } from "./completionPolicy.ts";
+import { completionActivityEnabled, makeCompletionPolicy } from "./completionPolicy.ts";
 
 const setup = Effect.fn("CompletionPolicy.test.setup")(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -24,15 +24,35 @@ const setup = Effect.fn("CompletionPolicy.test.setup")(function* () {
     startRevision: null,
     text: 'How about "tomorrow"?\n$(exit 1)',
   };
-  const policyFor = Effect.fn("CompletionPolicy.test.policyFor")(function* (command: string) {
-    const policy = yield* makeCompletionPolicy().pipe(
-      Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: command }),
+  const policyFor = Effect.fn("CompletionPolicy.test.policyFor")(function* (
+    command: string,
+    version?: string,
+  ) {
+    const [policy, activityEnabled] = yield* Effect.all([
+      makeCompletionPolicy(),
+      completionActivityEnabled,
+    ]).pipe(
+      Effect.provideService(HostProcess.Environment, {
+        T3CODE_COMPLETION_POLICY: command,
+        T3CODE_COMPLETION_POLICY_VERSION: version,
+      }),
     );
+    assert.equal(activityEnabled, version === "2");
     assert.isDefined(policy);
     return policy;
   });
   return { fs, dir, file, input, policyFor };
 });
+
+it.effect("a version alone enables neither a policy nor activity tracking", () =>
+  Effect.gen(function* () {
+    assert.isFalse(yield* completionActivityEnabled);
+    assert.isUndefined(yield* makeCompletionPolicy());
+  }).pipe(
+    Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY_VERSION: "2" }),
+    Effect.provide(NodeServices.layer),
+  ),
+);
 
 // The test executables use /bin/sh.
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("completion policy", () => {
@@ -48,12 +68,52 @@ echo '{ "decision" : "allow" }'
 `,
         { mode: 0o700 },
       );
-      const policy = yield* policyFor(file);
-      assert.equal(yield* policy(input), "allow");
-      assert.equal(
-        yield* fs.readFileString(`${file}.input`),
-        JSON.stringify({ version: 1, ...input }) + "\n",
+      for (const version of [undefined, "1"]) {
+        const policy = yield* policyFor(file, version);
+        assert.equal(yield* policy({ ...input, activity: "mutation" }), "allow");
+        assert.equal(
+          yield* fs.readFileString(`${file}.input`),
+          JSON.stringify({ version: 1, ...input }) + "\n",
+        );
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("sends activity only on v2 and leaves the decision to the host for identical text", () =>
+    Effect.gen(function* () {
+      const { fs, file, input, policyFor } = yield* setup();
+      yield* fs.writeFileString(
+        file,
+        `#!/bin/sh
+cat > "$0.input"
+echo '{"decision":"withhold"}'
+`,
+        { mode: 0o700 },
       );
+      const policy = yield* policyFor(file, "2");
+      for (const activity of ["mutation", "readOnly", undefined] as const) {
+        assert.equal(yield* policy({ ...input, activity }), "withhold");
+        assert.equal(
+          yield* fs.readFileString(`${file}.input`),
+          JSON.stringify({ version: 2, ...input, activity: activity ?? "unknown" }) + "\n",
+        );
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("rejects an unsupported policy version without invoking the command", () =>
+    Effect.gen(function* () {
+      const { fs, file, input, policyFor } = yield* setup();
+      yield* fs.writeFileString(
+        file,
+        '#!/bin/sh\ncat > "$0.input"\necho \'{"decision":"allow"}\'\n',
+        { mode: 0o700 },
+      );
+      for (const version of ["", " 2", "3"]) {
+        const policy = yield* policyFor(file, version);
+        assert.equal(yield* policy(input), "withhold");
+      }
+      assert.isFalse(yield* fs.exists(`${file}.input`));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

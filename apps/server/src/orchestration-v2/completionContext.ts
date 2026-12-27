@@ -2,6 +2,7 @@ import {
   orchestrationV2RunWorkStartedAt,
   type OrchestrationV2Run,
   type ThreadId,
+  type RunId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -10,7 +11,11 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Path from "effect/Path";
 
-import type { CompletionPolicyInput } from "../provider/completionPolicy.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import {
+  completionActivityEnabled,
+  type CompletionPolicyInput,
+} from "../provider/completionPolicy.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 // A restart can replace userMessageId. All the original messages and live steers
@@ -46,10 +51,52 @@ function completionTaskSource(run: OrchestrationV2Run, runs: readonly Orchestrat
   };
 }
 
+export interface CompletionActivityTracker {
+  readonly markMutation: () => void;
+  readonly read: Effect.Effect<"mutation" | "unknown">;
+}
+
+// A dispatched tool is an attempt, never evidence of success. No provider
+// certifies every external action, so a missing observation cannot mean read-only.
+const makeActivityTracker = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // Nested MCP calls may leave no individual transcript item. Keep only run
+  // IDs for continuations. After eviction or restart they fall back to unknown.
+  const recent = new Set<RunId>();
+  return (threadId: ThreadId, runIds: readonly RunId[]): CompletionActivityTracker => {
+    let observed = false;
+    let loaded = false;
+    const markMutation = () => {
+      observed = true;
+      const id = runIds[0];
+      if (!id) return;
+      recent.add(id);
+      if (recent.size > 1024) recent.delete(recent.values().next().value!);
+    };
+    const read = Effect.gen(function* () {
+      if (!observed && runIds.some((id) => recent.has(id))) markMutation();
+      if (!observed && !loaded) {
+        const edits = yield* sql`
+          SELECT 1 FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId} AND type = 'file_change'
+            AND ${sql.in("run_id", runIds)}
+          LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => []));
+        loaded = true;
+        if (edits.length > 0) markMutation();
+      }
+      return observed ? ("mutation" as const) : ("unknown" as const);
+    });
+    return { markMutation, read };
+  };
+});
+
 export const makeCompletionTask = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
+  const activity = (yield* completionActivityEnabled) ? yield* makeActivityTracker : undefined;
   // Keep only the run keys while the provider works, and pick up new steers at each decision.
   const forSource = (threadId: ThreadId, source: ReturnType<typeof completionTaskSource>) => ({
+    ...(activity && source ? { completionActivity: activity(threadId, source.runIds) } : {}),
     ...(source?.completionStartedAt === undefined
       ? {}
       : { completionStartedAt: source.completionStartedAt }),

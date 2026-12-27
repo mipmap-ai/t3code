@@ -12,12 +12,14 @@ import {
   type CompletionPolicy,
   type CompletionPolicyInput,
 } from "../provider/completionPolicy.ts";
+import type { CompletionActivityTracker } from "./completionContext.ts";
 import { carriesArtifact, filterArtifact } from "./completionArtifacts.ts";
 import { isThreadRead, outboundToolMessages } from "./outboundToolMessages.ts";
 
 interface ActiveGate {
   readonly sessionId: string;
   readonly attemptId: RunAttemptId;
+  readonly markMutation?: (() => void) | undefined;
   readonly check: (text: string) => Effect.Effect<boolean>;
   readonly cancel: Effect.Effect<void>;
 }
@@ -35,7 +37,15 @@ export const checkOutboundMessage = Effect.fn("CompletionGate.checkOutboundMessa
 ) {
   const active = (yield* gates).get(threadId);
   if (!active) return !(yield* completionPolicyEnabled);
-  return active.sessionId === sessionId && (yield* active.check(text));
+  return sessionId.length > 0 && active.sessionId === sessionId && (yield* active.check(text));
+});
+
+export const recordCompletionMutation = Effect.fn("CompletionGate.recordMutation")(function* (
+  threadId: ThreadId,
+  sessionId: string,
+) {
+  const active = (yield* gates).get(threadId);
+  if (sessionId && active?.sessionId === sessionId) active.markMutation?.();
 });
 
 export const cancelCompletionCheck = Effect.fn("CompletionGate.cancel")(function* (
@@ -83,6 +93,7 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
   readonly sessionId: string;
   readonly policy: CompletionPolicy;
   readonly context: Omit<CompletionPolicyInput, "task" | "text"> | undefined;
+  readonly completionActivity?: CompletionActivityTracker | undefined;
   readonly loadTask: (() => Effect.Effect<string | undefined>) | undefined;
   readonly current: Effect.Effect<boolean>;
 }) {
@@ -92,35 +103,47 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
   const approved = new Map<string, string>();
   let withheld = false;
   let sequence = 0;
+  const tracker = input.completionActivity;
+  let mirror: { key: string; text: string; type: string; allowed: boolean } | undefined;
+  const markMutation =
+    tracker &&
+    (() => {
+      tracker.markMutation();
+      mirror = undefined;
+    });
   const check = Effect.fn("CompletionGate.check")(function* (text: string, key?: string) {
     if (!input.context || !input.loadTask || (yield* Deferred.isDone(cancelled))) return false;
     let task = yield* input.loadTask();
+    let activity = tracker && (yield* tracker.read);
     const id = key ?? String(sequence++);
     // Check the exact transcript that would be visible, including earlier
     // segments across tools. A rejected draft never becomes part of a retry.
     const proposed = new Map(approved).set(id, text);
     const transcript = [...proposed.values()].join("\n\n");
-    // A steer can arrive while the policy runs. Recheck once under the new task,
-    // then fail closed if the task is still changing.
+    // A steer or mutation can arrive while the policy runs. Recheck once,
+    // then fail closed if the context is still changing.
     for (let attempt = 0; attempt < 2; attempt++) {
       if (task === undefined || !(yield* input.current)) return false;
       const decision = yield* Effect.raceFirst(
-        input.policy({ ...input.context, task, text: transcript }),
+        input.policy({ ...input.context, task, text: transcript, ...(activity && { activity }) }),
         Deferred.await(cancelled).pipe(Effect.as("withhold" as const)),
       );
       if ((yield* Deferred.isDone(cancelled)) || !(yield* input.current)) return false;
       const latest = yield* input.loadTask();
-      if (task === latest) {
+      const nextActivity = tracker && (yield* tracker.read);
+      if (task === latest && activity === nextActivity) {
         if (decision === "withhold") return false;
         approved.set(id, text);
         return true;
       }
       task = latest;
+      activity = nextActivity;
     }
     return false;
   }, lock.withPermits(1));
   const active = {
     sessionId: input.sessionId,
+    markMutation,
     attemptId: input.attemptId,
     check: (text: string) =>
       check(text).pipe(
@@ -147,7 +170,6 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
 
   // The two snapshots of one reply normally arrive back-to-back. Never reuse
   // a verdict across intervening work or for a different revision of the text.
-  let mirror: { key: string; text: string; type: string; allowed: boolean } | undefined;
   const checkPair = Effect.fnUntraced(function* (key: string, text: string, type: string) {
     const previous = mirror;
     mirror = undefined;
@@ -164,6 +186,7 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
     failureItemOrdinal: number,
   ): Effect.fn.Return<ProviderAdapterEvent | undefined> {
     const item = event.type === "turn_item.updated" ? event.turnItem : undefined;
+    if (item?.type === "file_change") markMutation?.();
     const message =
       event.type === "message.updated" && event.message.role === "assistant"
         ? event.message

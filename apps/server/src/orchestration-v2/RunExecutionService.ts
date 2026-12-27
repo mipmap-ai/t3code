@@ -1,5 +1,5 @@
 import { makeCompletionPolicy } from "../provider/completionPolicy.ts";
-import { captureCompletionContext } from "./completionContext.ts";
+import { captureCompletionContext, type CompletionActivityTracker } from "./completionContext.ts";
 import { carriesReply, makeCompletionGate, withoutReply } from "./completionGate.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -45,6 +45,7 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
@@ -758,6 +759,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly completionStartedAt?: DateTime.Utc;
   readonly loadCompletionTask?: () => Effect.Effect<string | undefined>;
+  readonly completionActivity?: CompletionActivityTracker;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
 }
@@ -783,6 +785,17 @@ export class RunExecutionServiceV2 extends Context.Service<
   RunExecutionServiceV2Shape
 >()("t3/orchestration-v2/RunExecutionService/RunExecutionServiceV2") {}
 
+// MCP authenticates the thread credential, not the orchestration session shared by a provider.
+export const makeCompletionSessionId = Effect.gen(function* () {
+  const sessions = yield* McpProviderSessions.McpProviderSessions;
+  return Effect.fn("RunExecutionService.completionSessionId")(function* (
+    run: Pick<OrchestrationV2Run, "threadId" | "providerInstanceId">,
+  ) {
+    const current = yield* sessions.read(run.threadId);
+    return current?.providerInstanceId === run.providerInstanceId ? current.providerSessionId : "";
+  });
+});
+
 export const layer: Layer.Layer<
   RunExecutionServiceV2,
   never,
@@ -794,6 +807,7 @@ export const layer: Layer.Layer<
   | ProviderEventIngestor.ProviderEventIngestorV2
   | ServerSettings.ServerSettingsService
   | McpAppModelContext.McpAppModelContext
+  | McpProviderSessions.McpProviderSessions
   | PreviewAgentActivity.PreviewAgentActivity
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | ThreadCommandExecutor.ThreadCommandExecutor
@@ -805,6 +819,7 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const completionPolicy = yield* makeCompletionPolicy();
+    const completionSessionId = yield* makeCompletionSessionId;
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
@@ -1356,7 +1371,8 @@ export const layer: Layer.Layer<
             policy: completionPolicy,
             threadId: input.run.threadId,
             attemptId: input.attemptId,
-            sessionId: input.providerSessionId,
+            sessionId: yield* completionSessionId(input.run),
+            completionActivity: input.completionActivity,
             context: yield* captureCompletionContext(input).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
               Effect.provideService(Path.Path, path),

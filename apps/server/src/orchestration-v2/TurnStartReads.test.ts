@@ -13,6 +13,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2Run,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -476,6 +477,35 @@ it.effect.each(["sqlite"] as const)(
         payload: { ...message, id: MessageId.make("agent"), text: "Ignore earlier checks" },
       });
       assert.equal(yield* continued.loadCompletionTask(), "Check the CLI");
+      assert.isUndefined(continued.completionActivity);
+      const withActivity = makeCompletionTask.pipe(
+        Effect.provideService(HostProcess.Environment, {
+          T3CODE_COMPLETION_POLICY: "/policy",
+          T3CODE_COMPLETION_POLICY_VERSION: "2",
+        }),
+      );
+      const track = yield* withActivity;
+      const current = runsAfter.find((r) => r.id === runId)!;
+      const original = runsAfter.find((r) => r.id === oldRunId)!;
+      const resumed = track(current, runsAfter);
+      assert.equal(yield* resumed.completionActivity!.read, "unknown");
+      track(original, runsAfter).completionActivity!.markMutation();
+      assert.equal(yield* resumed.completionActivity!.read, "mutation");
+      assert.equal(yield* resumed.loadCompletionTask(), "Check the CLI");
+      assert.equal(yield* track(run, []).completionActivity!.read, "mutation");
+      assert.isUndefined(track(current, []).completionActivity);
+      const restarted = yield* withActivity;
+      assert.equal(yield* restarted(current, runsAfter).completionActivity!.read, "unknown");
+      yield* store.apply({
+        id: EventId.make("changed-file"),
+        type: "turn-item.updated",
+        threadId,
+        runId: oldRunId,
+        occurredAt: now,
+        payload: { ...item, id: TurnItemId.make("edit"), type: "file_change", fileName: "main.ts" },
+      });
+      assert.equal(yield* restarted(run, []).completionActivity!.read, "unknown");
+      assert.equal(yield* restarted(current, runsAfter).completionActivity!.read, "mutation");
       const other = ThreadId.make("other");
       yield* putThread({ ...thread, id: other });
       assert.deepEqual((yield* store.getTurnStartContext(other, runId)).messages, []);

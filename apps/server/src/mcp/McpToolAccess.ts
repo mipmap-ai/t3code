@@ -25,6 +25,7 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import { recordCompletionMutation } from "../orchestration-v2/completionGate.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -494,6 +495,24 @@ const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenWithoutBackgroundWait,
 ]);
 
+// A remote write can take effect even if its response never reaches this host.
+const forgeWrites = new Set([
+  "pull_request_create",
+  "pull_request_update",
+  "pull_request_merge",
+  "pull_request_review",
+  "pull_request_respond",
+  "ci_rerun",
+  "create_issue",
+  "comment_on_issue",
+  "set_issue_state",
+]);
+const markForgeWrite = Effect.flatMap(McpInvocationContext.McpInvocationContext, ({ thread }) =>
+  thread === undefined
+    ? Effect.void
+    : recordCompletionMutation(thread.threadId, thread.providerSessionId),
+);
+
 /**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
@@ -557,9 +576,14 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {
+    const dispatch = handle as (
+      params: unknown,
+    ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
+    const writesForge = forgeWrites.has(name);
     handlers[name] = (params: unknown) =>
-      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
-        params,
+      (writesForge
+        ? Effect.andThen(markForgeWrite, () => dispatch(params))
+        : dispatch(params)
       ).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {

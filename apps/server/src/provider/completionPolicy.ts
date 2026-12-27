@@ -20,7 +20,16 @@ const Request = Schema.Struct({
   text: Schema.String,
 });
 const encodeRequest = Schema.encodeEffect(Schema.fromJsonString(Request));
-export type CompletionPolicyInput = Omit<typeof Request.Type, "version">;
+const Activity = Schema.Literals(["mutation", "unknown", "readOnly"]);
+const encodeActivityRequest = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ ...Request.fields, version: Schema.Literal(2), activity: Activity }),
+  ),
+);
+export type CompletionActivity = typeof Activity.Type;
+export type CompletionPolicyInput = Omit<typeof Request.Type, "version"> & {
+  readonly activity?: CompletionActivity | undefined;
+};
 
 type Decision = "allow" | "verified" | "withhold";
 export type CompletionPolicy = (input: CompletionPolicyInput) => Effect.Effect<Decision>;
@@ -29,17 +38,21 @@ export type CompletionPolicy = (input: CompletionPolicyInput) => Effect.Effect<D
 const decisionPattern =
   /^[ \t\r\n]*\{[ \t\r\n]*"decision"[ \t\r\n]*:[ \t\r\n]*"(allow|verified|withhold)"[ \t\r\n]*\}[ \t\r\n]*$/u;
 
-const completionPolicyCommand = Effect.map(
-  HostProcess.Environment,
-  (env) => env.T3CODE_COMPLETION_POLICY,
-);
+const completionPolicyConfig = Effect.map(HostProcess.Environment, (env) => ({
+  command: env.T3CODE_COMPLETION_POLICY,
+  version: env.T3CODE_COMPLETION_POLICY_VERSION ?? "1",
+}));
 export const completionPolicyEnabled = Effect.map(
-  completionPolicyCommand,
-  (path) => path !== undefined,
+  completionPolicyConfig,
+  ({ command }) => command !== undefined,
+);
+export const completionActivityEnabled = Effect.map(
+  completionPolicyConfig,
+  ({ command, version }) => command !== undefined && version === "2",
 );
 
 export const makeCompletionPolicy = Effect.fn("CompletionPolicy.make")(function* () {
-  const configured = yield* completionPolicyCommand;
+  const { command: configured, version } = yield* completionPolicyConfig;
   if (configured === undefined) return undefined;
   const env = yield* HostProcess.Environment;
 
@@ -84,6 +97,7 @@ export const makeCompletionPolicy = Effect.fn("CompletionPolicy.make")(function*
     function* (
       input: CompletionPolicyInput,
     ): Effect.fn.Return<Decision, PlatformError.PlatformError | Schema.SchemaError, Scope.Scope> {
+      if (version !== "1" && version !== "2") return "withhold";
       const { cwd } = input;
       if (!path.isAbsolute(configured) || !path.isAbsolute(cwd)) return "withhold";
       if (windows && !/^[a-z]:[\\/]/iu.test(configured)) return "withhold";
@@ -97,7 +111,10 @@ export const makeCompletionPolicy = Effect.fn("CompletionPolicy.make")(function*
       if (!windows && executable !== configured && !(yield* trustedPath(executable)))
         return "withhold";
 
-      const request = yield* encodeRequest({ ...input, version: 1 });
+      const { activity = "unknown", ...fields } = input;
+      const request = yield* version === "2"
+        ? encodeActivityRequest({ ...fields, version: 2, activity })
+        : encodeRequest({ ...fields, version: 1 });
       const child = yield* spawner.spawn(
         ChildProcess.make(executable, [], {
           cwd: path.parse(executable).root,

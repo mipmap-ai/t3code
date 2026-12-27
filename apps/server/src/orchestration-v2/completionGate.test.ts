@@ -15,6 +15,7 @@ import type { CompletionPolicy } from "../provider/completionPolicy.ts";
 import {
   makeCompletionGate,
   checkOutboundMessage,
+  recordCompletionMutation,
   cancelCompletionCheck,
 } from "./completionGate.ts";
 
@@ -145,4 +146,52 @@ it.effect("rechecks a pending decision after a steer and refuses a stale pass", 
     assert.isUndefined(yield* gate.filter(reply("Done", "one"), 1));
     assert.deepEqual(seen, ["Check the build", "Also check the tests"]);
   }),
+);
+
+it.effect.each(["file", "tool"] as const)(
+  "rechecks identical text after a %s mutation without inferring success",
+  (kind) =>
+    Effect.gen(function* () {
+      let edited = false;
+      const seen: string[] = [];
+      const gate = yield* makeCompletionGate({
+        threadId,
+        attemptId,
+        sessionId: "session",
+        context: { cwd: "/", startedAtMs: 0, startRevision: null },
+        completionActivity: {
+          markMutation: () => {
+            edited = true;
+          },
+          read: Effect.sync(() => (edited ? ("mutation" as const) : ("unknown" as const))),
+        },
+        current: Effect.succeed(true),
+        loadTask: () => Effect.succeed("Check the build"),
+        policy: ({ text, activity, startRevision }) =>
+          Effect.gen(function* () {
+            assert.isNull(startRevision);
+            seen.push(activity + " " + text);
+            if (kind === "tool" && activity === "unknown")
+              yield* recordCompletionMutation(threadId, "session");
+            return activity === "mutation" ? ("withhold" as const) : ("allow" as const);
+          }),
+      });
+      yield* Effect.acquireRelease(gate.open, () => gate.close);
+      yield* recordCompletionMutation(threadId, "wrong");
+      assert.isFalse(edited);
+      const report = reply("Done", "one");
+      if (kind === "file") {
+        assert.equal(yield* gate.filter(report, 1), report);
+        yield* gate.filter(
+          {
+            type: "turn_item.updated",
+            driver,
+            turnItem: { ...item, type: "file_change", fileName: "main.ts" },
+          },
+          2,
+        );
+      }
+      assert.isUndefined(yield* gate.filter(report, 3));
+      assert.deepEqual(seen, ["unknown Done", "mutation Done"]);
+    }),
 );
