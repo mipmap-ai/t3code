@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/capabilities";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -42,13 +43,17 @@ const tasks = [
 ];
 const integrated = "Empty CSV fields are retained, while missing JSON keys are omitted.";
 
-function replay(turns: McpToolkitSupport.ScriptedStartedTurn[], reviews: string[]) {
+function replay(
+  turns: McpToolkitSupport.ScriptedStartedTurn[],
+  reviews: string[],
+  delegationAvailable: boolean,
+) {
   const databaseLayer = SqlitePersistence.layerMemory;
   const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
     ...TEST_MODEL_SELECTION,
     driver: TEST_PROVIDER_DRIVER,
     cwd: process.cwd(),
-    capabilities: CodexProviderCapabilities,
+    capabilities: delegationAvailable ? CodexProviderCapabilities : AcpProviderCapabilities,
     turns,
   });
   const harness = ProviderReplayHarness.layerWithRegistry(
@@ -167,8 +172,8 @@ const finish = Effect.fnUntraced(function* (
   }
 });
 
-it.effect.each(["enabled", "disabled", "retry", "single"] as const)(
-  "collects two delegated results and integrates once only if Keep working stays enabled (%s)",
+it.effect.each(["enabled", "disabled", "retry", "single", "unavailable"] as const)(
+  "follows up once on available worker results only while Keep working stays enabled (%s)",
   (mode) => {
     const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
     const reviews: string[] = [];
@@ -207,8 +212,8 @@ it.effect.each(["enabled", "disabled", "retry", "single"] as const)(
       );
       assert.lengthOf(reviews, 3);
 
-      // Only the active provider turn has delegation tools. Start both before either returns.
-      const launched = mode === "single" ? tasks.slice(0, 1) : tasks;
+      // Only the active provider turn can delegate. Start all supported tasks before any return.
+      const launched = mode === "unavailable" ? [] : mode === "single" ? tasks.slice(0, 1) : tasks;
       for (const [index, task] of launched.entries()) {
         yield* orchestrator.dispatch({
           type: "delegated_task.request",
@@ -225,7 +230,7 @@ it.effect.each(["enabled", "disabled", "retry", "single"] as const)(
           creationSource: "mcp",
         });
       }
-      yield* start(launched.length);
+      if (launched.length) yield* start(launched.length);
       const children = store.getThreadRecords(threadId, ["subagents"]);
       const { subagents } = yield* children;
       assert.lengthOf(subagents, launched.length);
@@ -261,19 +266,35 @@ it.effect.each(["enabled", "disabled", "retry", "single"] as const)(
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE ultra_keep_working SET generation='rotated' WHERE thread_id=${threadId}`;
       }
-      yield* finish(parent, "Collected the available reports.");
+      yield* finish(
+        parent,
+        mode === "unavailable"
+          ? "Delegation is unavailable. I checked CSV and still need to check JSON."
+          : "Collected the available reports.",
+      );
       yield* TestClock.adjust("10 seconds");
       if (mode !== "disabled") {
         yield* start(1);
         const integration = turns[1 + launched.length]!;
         assert.equal(integration.turn.threadId, threadId);
-        assert.match(
-          integration.turn.message.text,
-          mode === "single"
-            ? /^Ultra · Keep working\nRecover the missing worker results/
-            : /^Ultra · Keep working\nIntegrate the collected worker results/,
-        );
         assert.lengthOf(reviews, 4);
+        if (mode === "unavailable") {
+          assert.include(
+            parent.turn.message.text,
+            "If delegation is unavailable, finish sequentially",
+          );
+          assert.include(reviews[3]!, "Delegated work · unavailable · 0 distinct worker results");
+          assert.match(integration.turn.message.text, /^Ultra · Keep working\nIndependently check/);
+          assert.include(integration.turn.message.text, "sequentially. Do not delegate again.");
+          assert.deepEqual(integration.turn.runtimePolicy, parent.turn.runtimePolicy);
+        } else {
+          assert.match(
+            integration.turn.message.text,
+            mode === "single"
+              ? /^Ultra · Keep working\nRecover the missing worker results/
+              : /^Ultra · Keep working\nIntegrate the collected worker results/,
+          );
+        }
         assert.include(reviews[3]!, `${launched.length} distinct worker results collected`);
         for (const { result } of tasks) assert.notInclude(reviews[3]!, result);
         yield* finish(integration, integrated);
@@ -295,6 +316,6 @@ it.effect.each(["enabled", "disabled", "retry", "single"] as const)(
         (yield* control.get({ threadId })).status,
         mode === "disabled" ? "off" : "complete",
       );
-    }).pipe(Effect.provide(replay(turns, reviews)));
+    }).pipe(Effect.provide(replay(turns, reviews, mode !== "unavailable")));
   },
 );

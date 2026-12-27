@@ -15,6 +15,10 @@ it("keeps a single-file restriction without overriding a prohibition or guessing
     "Change only parser.ts. Do not touch anything else?",
     "Change only parser.ts. Do not touch anything else. Edit index.ts.",
     "Change only parser.ts. Do not touch anything else unless needed.",
+    "Change only parser.ts. Skip tests.",
+    "Fix parser.ts. Please skip running the unit tests.",
+    "Edit parser.ts. Leave the tests to me.",
+    "Fix parser.ts. I'll run the tests myself.",
   ]) {
     assert.isUndefined(requestedChange(text), text);
   }
@@ -26,6 +30,11 @@ it("accepts scoped suites and preserves the full command for matching reruns", (
     ["pnpm --filter x test", "packages/x/parser.ts"],
     ["pnpm --filter @scope/x test", "packages/x/src/parser.ts"],
     ["npm run test:unit", "parser.ts"],
+    ["pnpm vitest run src/parser.test.ts", "src/parser.ts"],
+    ["bunx vitest run", "parser.ts"],
+    ["uv run pytest -q tests/test_parser.py", "src/parser.py"],
+    ["cargo test parser", "src/parser.rs"],
+    ["go test -v ./...", "pkg/parser.go"],
     ["go test ./pkg", "pkg/parser.go"],
     ["cd server && go test ./pkg", "server/pkg/parser.go"],
   ] as const) {
@@ -35,6 +44,9 @@ it("accepts scoped suites and preserves the full command for matching reruns", (
     relevantCheck("/bin/zsh -lc 'cd app && npm test'", "app/parser.ts"),
     "cd app && npm test",
   );
+  for (const command of ["cd /repo && npm test", "cd '/repo/app' && npm test"]) {
+    assert.equal(relevantCheck(command, "app/parser.ts", "/repo"), command);
+  }
 });
 
 it("rejects unrelated scopes, discovery, extra shell operations and arbitrary scripts", () => {
@@ -50,9 +62,20 @@ it("rejects unrelated scopes, discovery, extra shell operations and arbitrary sc
     "npm run test:list",
     "npm run test:unit -- --help",
     "npm run test:unit -- other.test.ts",
+    "pnpm vitest run other/parser.test.ts",
+    "bunx vitest run parser.test.ts",
+    "pnpm vitest run | tail",
+    "cd /repo2/app && npm test",
+    "cd .//repo && npm test",
+    "cd /repo/app/../other && npm test",
+    "cd /repo/other && npm test",
   ]) {
-    assert.isUndefined(relevantCheck(command, "app/parser.ts"), command);
+    assert.isUndefined(relevantCheck(command, "app/parser.ts", "/repo"), command);
   }
+  assert.isUndefined(relevantCheck("cd /repo && npm test", "parser.ts"));
+  assert.isUndefined(relevantCheck("uv run pytest other/test_parser.py", "app/parser.py"));
+  assert.isUndefined(relevantCheck("cargo test other", "src/parser.rs"));
+  assert.isUndefined(relevantCheck("cargo test --list", "src/parser.rs"));
   assert.isUndefined(relevantCheck("go test ./other", "pkg/parser.go"));
   assert.isUndefined(relevantCheck("go test ./pkg -list .", "pkg/parser.go"));
 });
@@ -61,6 +84,13 @@ it("requires a positive runner summary for a completed native Claude test", () =
   for (const output of [
     " Test Files  1 passed (1)\n      Tests  6 passed (6)\n   Duration  3.24s",
     "Tests:       2 passed, 2 total",
+    "Tests  5 passed | 1 skipped (6)",
+    "Tests: 1 skipped, 5 passed, 6 total",
+    "5 passed, 2 warnings in 0.12s",
+    "=== 5 passed, 1 skipped, 1 warning in 0.12s ===",
+    "✓ handles 1 failed request\nTests 1 passed (1)",
+    "stderr | parser.test.ts > rejects bad input\nError: expected\nTests 1 passed (1)",
+    "Tests 1 passed (1)\nstderr | parser.test.ts > rejects bad input\nError: expected",
     "TAP version 13\n# pass 2\n# fail 0\n# cancelled 0",
     "ℹ pass 2\nℹ fail 0",
     "=== 1 passed in 0.03s ===",
@@ -73,6 +103,15 @@ it("requires a positive runner summary for a completed native Claude test", () =
     "All tests passed",
     "Tests 0 passed (0)",
     "Tests 1 passed (2)",
+    "Tests  5 passed | 1 skipped (7)",
+    "Tests: 1 skipped, 5 passed, 7 total",
+    "Tests: 1 skipped, 0 passed, 1 total",
+    "Tests 1 passed (1)\nTest Files 1 failed | 1 passed (2)",
+    "Tests: 1 skipped, 5 passed, 6 total\nTest Suites: 1 failed, 1 passed, 2 total",
+    "5 passed, 2 warnings in 0.12s\n=== 1 failed, 1 passed in 0.03s ===",
+    "Tests  5 passed | 1 skipped (6)\nErrors 1 error",
+    "Tests 1 passed (1)\nError: process crashed",
+    "Tests 1 passed (1)\nFailed to run suite",
     "# pass 1",
     "# pass 1\n# fail 1",
     "# pass 1\n# fail 0\n# cancelled 1",

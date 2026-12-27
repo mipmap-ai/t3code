@@ -1,4 +1,5 @@
 import * as NodeUtil from "node:util";
+import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 
 import { verifierCommand } from "../relay/VerifiedOutcome.ts";
 
@@ -8,6 +9,12 @@ export function requestedChange(instruction: string) {
     ".",
   );
   if (/\?|\b(?:not|never|without|unless|instead|avoid|if|don['’]t|no)\b/iu.test(request)) return;
+  if (
+    /\b(?:skip|omit|defer|leave|let me|i['’]ll|i will)\b[^.!?\n]{0,48}\b(?:tests?|testing|checks?|verification)\b/iu.test(
+      request,
+    )
+  )
+    return;
   const match =
     /(?:^|[.!\n])\s*(?:please\s+)?(?:change|edit|fix|update|repair|create|modify)\s+(only\s+)?([`"']?)([\w./-]+\.\w+)\2(\s+only)?(?=[.!](?:\s|$)|\s*(?:$|\n))/iu.exec(
       instruction,
@@ -25,47 +32,61 @@ export function requestedChange(instruction: string) {
 
 // A single literal cd may narrow the suite. Keep the full command as the
 // receipt key so runs in different packages cannot clear each other's failures.
-export function relevantCheck(input: string, path: string) {
+export function relevantCheck(input: string, path: string, workspaceRoot?: string | null) {
   if (input.length > 1024 || /[^\w./ '"@:-]/u.test(input.replace(/ +&& +/u, " "))) return;
   const command = verifierCommand(input).replace(/ +/gu, " ");
-  const cd = /^cd (?:\.\/)?(\w[\w./-]*?)\/? && (.+)$/u.exec(command);
+  const cd = /^cd (['"]?)((?:\.?\/)?\w[\w./-]*?)\/?\1 && (.+)$/u.exec(command);
   let suite = command;
   if (cd) {
-    const directory = cd[1]!;
-    if (directory.includes("..") || !path.startsWith(directory + "/")) return;
-    path = path.slice(directory.length + 1);
-    suite = cd[2]!;
+    const cwd = cd[2]!.replace(/^\.\//u, "");
+    const directory = cwd.startsWith("/") ? workspaceRelativeFilePath(cwd, workspaceRoot) : cwd;
+    if (!directory || cwd.includes("..")) return;
+    if (directory !== ".") {
+      if (!path.startsWith(directory + "/")) return;
+      path = path.slice(directory.length + 1);
+    }
+    suite = cd[3]!;
   }
   const directories = path.split("/").slice(0, -1);
   if (path.endsWith(".go")) {
     const pkg = [".", ...directories].join("/");
-    if (
-      suite === "go test ./..." ||
-      suite === "go test " + pkg ||
-      (pkg === "." && suite === "go test")
-    )
+    const go = suite.replace(/^go test -v\b/u, "go test");
+    if (go === "go test ./..." || go === "go test " + pkg || (pkg === "." && go === "go test"))
       return command;
     return;
   }
-  if (path.endsWith(".rs")) return suite === "cargo test" ? command : undefined;
-  const filter = /^pnpm --filter (?:@[\w-]+\/)?(\w[\w.-]*) (.+)$/u.exec(suite);
-  if (filter) {
-    if (!directories.includes(filter[1]!)) return;
-    suite = "pnpm " + filter[2]!;
-  }
-  const runner = path.endsWith(".py")
-    ? /^(?:python3? -m )?pytest(?: -q)?(?: ([\w./-]+))?$/u
-    : /^(?:(?:npm|pnpm|yarn|bun) (?:test|run test(?::(?:unit|integration|e2e))?)(?: (?:-- )?--run)?|vp test(?: run)?|(?:npx )?(?:vitest(?: run)?|jest)|node --test)(?: (?:-- )?([\w./-]+))?$/u;
-  const match = runner.exec(suite);
-  if (!match) return;
-  const file = match[1];
-  if (!file) return command;
-  if (file.startsWith("-") || file.includes("..")) return;
   const stem = path
     .split("/")
     .at(-1)!
     .replace(/\.\w+$/u, "");
-  const name = file.split("/").at(-1)!;
+  if (path.endsWith(".rs")) {
+    if (suite === "cargo test" || (/^\w+$/u.test(stem) && suite === "cargo test " + stem))
+      return command;
+    return;
+  }
+  const filter = /^pnpm --filter (?:@[\w-]+\/)?(\w[\w.-]*) (.+)$/u.exec(suite);
+  if (filter) {
+    const scope = directories.indexOf(filter[1]!);
+    if (scope < 0) return;
+    directories.splice(0, scope + 1);
+    suite = "pnpm " + filter[2]!;
+  }
+  const runner = path.endsWith(".py")
+    ? /^(?:python3? -m |uv run )?pytest(?: -q)?(?: ([\w./-]+))?$/u
+    : /^(?:(?:npm|pnpm|yarn|bun) (?:test|run test(?::(?:unit|integration|e2e))?)(?: (?:-- )?--run)?|vp test(?: run)?|(?:(?:npx|pnpm|bunx) )?(?:vitest(?: run)?|jest)|node --test)(?: (?:-- )?([\w./-]+))?$/u;
+  const match = runner.exec(suite);
+  if (!match) return;
+  const file = match[1];
+  if (!file) return command;
+  if (file.startsWith("-") || file.startsWith("/") || file.includes("..")) return;
+  const parts = file.replace(/^\.\//u, "").split("/");
+  const name = parts.pop()!;
+  // Accept colocated tests or a mirrored src/tests layout within the same package.
+  const source = directories.join("/");
+  const tests = parts.join("/");
+  if (tests !== source && tests !== source.replace(/(^|\/)src(?=\/|$)/u, "$1tests")) {
+    if (source || (tests !== "src" && tests !== "tests")) return;
+  }
   if (path.endsWith(".py")) {
     if (name === `test_${stem}.py` || name === `${stem}_test.py`) return command;
   } else if (name.replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/u, "") === stem && name !== stem) {
@@ -73,27 +94,56 @@ export function relevantCheck(input: string, path: string) {
   }
 }
 
-// Claude's native Bash result reports tool status and stdout/stderr but no
-// exit code. Only consider runner summaries after the collector checks status.
-export function confirmedClaudeTest(output: string): boolean {
-  const text = NodeUtil.stripVTControlCharacters(output);
+export function noTestsFound(output: string) {
+  return /^[ \t]*(?:no tests? (?:files? )?found|no tests? (?:ran|collected))\b/imu.test(output);
+}
+
+export function testOutputFailed(output: string) {
   if (
-    /\b(?:[1-9]\d* (?:failed|errors?|failures?)|no tests? (?:files? )?found|exit(?:ed)? (?:with )?(?:exit )?code:?\s*[1-9]\d*)\b|^[ \t]*(?:FAIL(?:ED)?\b|ERROR\b|AssertionError\b|not ok\b|[#ℹ] (?:fail|cancelled) [1-9]\d*)/imu.test(
-      text,
+    noTestsFound(output) ||
+    /\bexit(?:ed)? (?:with )?(?:exit )?code:?\s*[1-9]\d*\b/iu.test(output) ||
+    /^[ \t]*(?:FAIL(?:ED|URE)?\b|test result: FAILED\b|AssertionError\b|not ok\b|[#ℹ] (?:fail|cancelled) [1-9]\d*)/imu.test(
+      output,
+    ) ||
+    /^[ \t]*(?:=+ |(?:Tests?|Test Files|Test Suites|Errors?):?[ \t]+)?(?:\d+ (?:passed|skipped|warnings?)(?:, | \| ))*[1-9]\d* (?:failed|errors?|failures?)\b/imu.test(
+      output,
     )
   )
-    return false;
+    return true;
+  // A test can log an expected error. A later runner error invalidates an earlier pass.
+  let start = 0;
+  for (const error of output.matchAll(/^(stderr \| .+\r?\n)?[ \t]*error\b/gimu)) {
+    if (!error[1]) start = error.index + error[0].length;
+  }
+  return start > 0 && !passingSummary(output.slice(start));
+}
+
+function passingSummary(text: string) {
+  const vitest =
+    /^[ \t]*Tests[ \t]+([1-9]\d*) passed(?: \| (\d+) skipped)? \((\d+)\)[ \t]*$/mu.exec(text);
+  if (vitest) return Number(vitest[1]) + Number(vitest[2] ?? 0) === Number(vitest[3]);
+  const jest = /^Tests:[ \t]+(?:(\d+) skipped, )?([1-9]\d*) passed, (\d+) total[ \t]*$/mu.exec(
+    text,
+  );
+  if (jest) return Number(jest[1] ?? 0) + Number(jest[2]) === Number(jest[3]);
   return (
-    /^[ \t]*Tests[ \t]+([1-9]\d*) passed \(\1\)[ \t]*$/mu.test(text) ||
-    /^Tests:[ \t]+([1-9]\d*) passed, \1 total[ \t]*$/mu.test(text) ||
     /^([#ℹ]) pass [1-9]\d*\r?\n\1 fail 0[ \t]*$/mu.test(text) ||
-    /^(?:=+ )?[1-9]\d* passed in \d+(?:\.\d+)?s(?: =+)?$/mu.test(text) ||
+    /^(?:=+ )?[1-9]\d* passed(?:, \d+ skipped)?(?:, \d+ warnings?)? in \d+(?:\.\d+)?s(?: =+)?$/mu.test(
+      text,
+    ) ||
     /^test result: ok\. [1-9]\d* passed; 0 failed;/mu.test(text) ||
     /^ok[ \t]+[\w./-]+[ \t]+(?:\d+\.\d+s|\(cached\))$/mu.test(text)
   );
 }
 
+// Claude's native Bash result reports tool status and stdout/stderr but no
+// exit code. Only consider runner summaries after the collector checks status.
+export function confirmedClaudeTest(output: string): boolean {
+  const text = NodeUtil.stripVTControlCharacters(output);
+  return passingSummary(text) && !testOutputFailed(text);
+}
+
 export const verifyChange =
   "Confirm the requested file changed within the authorized scope, then verify the result. Report any missing evidence.";
 export const verifyTest =
-  "Check the requested change with a relevant authorized test and verify its result. Report any blocker if that is unavailable.";
+  "Only if authorized, run a relevant test from the workspace root as a plain, unpiped command and verify its result. Report any blocker if that is unavailable.";

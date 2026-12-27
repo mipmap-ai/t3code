@@ -15,9 +15,12 @@ import { CheckpointStore } from "../checkpointing/CheckpointStore.ts";
 import { parseTurnDiffFilesFromNumstat } from "../checkpointing/Diffs.ts";
 import { verifierCommand } from "../relay/VerifiedOutcome.ts";
 import { directAssignmentMessage, outsideAssignment } from "./assignment.ts";
+import { workspaceCheckpointPaths } from "./checkpointPaths.ts";
 import { isFollowUp } from "./nextAction.ts";
 import {
   confirmedClaudeTest,
+  noTestsFound,
+  testOutputFailed,
   requestedChange,
   relevantCheck,
   verifyChange,
@@ -162,7 +165,7 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       LEFT JOIN orchestration_v2_projection_provider_threads t ON t.thread_id=r.thread_id AND t.provider_thread_id=r.provider_thread_id
       LEFT JOIN orchestration_v2_projection_provider_sessions s ON s.provider_session_id=t.provider_session_id
       WHERE r.thread_id=${threadId} AND r.ordinal BETWEEN ${firstOrdinal} AND ${lastOrdinal}
-        AND r.status IN ('completed','failed') AND json_extract(r.payload_json,'$.startedAt') IS NOT NULL
+        AND r.status IN ('completed','failed','interrupted') AND json_extract(r.payload_json,'$.startedAt') IS NOT NULL
         AND NOT ${outsideAssignment(sql, threadId, sql`r.run_id`, "review")}
     )
     SELECT e.*, json_extract(c.payload_json,'$.ref') AS checkpoint,
@@ -187,6 +190,7 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
   let lastEdit = -1;
   for (const row of rows) {
     if (row.direct) {
+      if (/^\/compact(?:\s|$)/iu.test(row.prompt.trimStart())) continue;
       if (row.ordinal !== firstOrdinal && (!runs.size || !isFollowUp(row.prompt)))
         return incomplete;
     } else if (!row.source || !runs.has(row.source)) continue;
@@ -259,12 +263,24 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       AND ((i.type='file_change' AND i.status='completed')
         OR (i.type='command_execution' AND i.status IN ('completed','failed')
           AND json_extract(i.payload_json,'$.nativeItemRef.strength')='strong'
-          AND json_extract(i.payload_json,'$.nativeItemRef.nativeId') IS NOT NULL))
+          AND json_extract(i.payload_json,'$.nativeItemRef.nativeId') IS NOT NULL
+          -- Keep possible tests and the last shell operation in each turn.
+          -- A long run of unrelated reads must not exhaust the receipt limit.
+          AND (json_extract(i.payload_json,'$.input') LIKE '%test%'
+            OR json_extract(i.payload_json,'$.input') LIKE '%jest%'
+            OR i.turn_item_id IN (
+              SELECT (SELECT cmd.turn_item_id FROM orchestration_v2_projection_turn_items cmd
+                WHERE cmd.thread_id=r.thread_id AND cmd.run_id=r.run_id AND cmd.type='command_execution'
+                ORDER BY cmd.ordinal DESC LIMIT 1)
+              FROM orchestration_v2_projection_runs r
+              WHERE r.thread_id=${threadId} AND r.run_id IN ${sql.in([...runs.keys()])}
+            ))))
     LIMIT ${maxRecords + 1}`;
   if (items.length > maxRecords) return incomplete;
 
   const edits = new Set<string>();
-  const changes = new Set(host);
+  const workspaceHost = yield* workspaceCheckpointPaths(host, workspaceRoot);
+  const changes = new Set(workspaceHost);
   let position = -1;
   let ended = "";
   const ordered = items.toSorted(
@@ -293,9 +309,9 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
   let independent = false;
   for (const item of ordered) {
     if (lastEdit < 0 || item.type !== "command_execution" || !item.input) continue;
-    const relevant = relevantCheck(item.input, request.path);
+    const relevant = relevantCheck(item.input, request.path, workspaceRoot);
     const command = relevant ?? projectTest(item.input);
-    if (!command) continue;
+
     const owner = runs.get(item.run)!;
     const run = owner.ordinal;
     if (
@@ -304,37 +320,42 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       (item.started && item.started < ended)
     )
       continue;
+    if (!command) {
+      // A checkpoint records the turn's net changes, not when shell writes
+      // occurred. Require a fresh test if a later command may have edited them.
+      if (run === lastEdit) {
+        independent = false;
+        result = "none";
+      }
+      continue;
+    }
     const output = NodeUtil.stripVTControlCharacters(item.output ?? "");
+    const succeeded =
+      item.exitCode === 0 ||
+      (item.exitCode === null && item.driver === "claudeAgent" && confirmedClaudeTest(output));
     const failed =
       item.status === "failed" ||
-      (item.exitCode !== null && item.exitCode !== 0) ||
-      commandIndicatesFailure({
-        outputIndicatesFailure: !!item.failed,
-        output,
-      }) ||
-      /\b[1-9]\d* (?:failed|errors?|failures?)\b|no tests? (?:files? )?found|^\s*(?:FAIL(?:ED)?\b|ERROR\b|AssertionError\b|not ok\b|[#ℹ] (?:fail|cancelled) [1-9]\d*)/imu.test(
-        output,
-      );
+      !!item.failed ||
+      noTestsFound(output) ||
+      (!succeeded &&
+        (commandIndicatesFailure({ exitCode: item.exitCode ?? undefined, output }) ||
+          testOutputFailed(output)));
     if (failed) {
       failures.set(command, item.ended ?? "");
       continue;
     }
-    const succeeded =
-      item.exitCode === 0 ||
-      (relevant && item.driver === "claudeAgent" && confirmedClaudeTest(output));
     if (succeeded && (failures.get(command) ?? "") <= (item.started ?? ""))
       failures.delete(command);
     if (relevant && succeeded) {
       result = "passed";
-    } else {
-      independent =
-        !!owner.automatic &&
-        owner.prompt.startsWith(verifyPrompt) &&
-        (item.exitCode === 0 || !!output.trim());
+    } else if (result !== "passed") {
+      // A project-level target can leave relevance for the reviewers, but
+      // arbitrary output such as "Starting tests" never establishes success.
+      independent = !!owner.automatic && owner.prompt.startsWith(verifyPrompt) && succeeded;
       result = "unknown";
     }
   }
-  const diff = observation(host, request.path);
+  const diff = observation(workspaceHost, request.path);
   const reported = observation(edits, request.path);
   const change = observation(changes, request.path);
   const inScope = request.only

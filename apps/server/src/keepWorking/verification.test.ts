@@ -57,7 +57,7 @@ const setup = Effect.fnUntraced(function* (kinds: Record<number, string> = {}) {
   const sql = yield* SqlClient.SqlClient;
   const addRun = Effect.fnUntraced(function* (ordinal: number, kind = "auto", owner = ordinal - 1) {
     const id = run(ordinal);
-    const direct = ordinal === 1 || ordinal === 5 || kind === "continue";
+    const direct = ordinal === 1 || ordinal === 5 || ["continue", "compact"].includes(kind);
     const answer = kind === "answer";
     const message = makeMessage(
       threadId,
@@ -77,13 +77,15 @@ const setup = Effect.fnUntraced(function* (kinds: Record<number, string> = {}) {
         createdBy: direct || answer ? "user" : "agent",
         creationSource: direct ? "web" : "server",
         text:
-          kind === "verify"
-            ? verify
-            : kind === "continue"
-              ? "Continue."
-              : direct
-                ? request
-                : "Ultra · Keep working",
+          kind === "compact"
+            ? "/compact focus on tests"
+            : kind === "verify"
+              ? verify
+              : kind === "continue"
+                ? "Continue."
+                : direct
+                  ? request
+                  : "Ultra · Keep working",
         ...(kind === "child"
           ? {
               delegatedCompletion: {
@@ -103,7 +105,7 @@ const setup = Effect.fnUntraced(function* (kinds: Record<number, string> = {}) {
         makeRun(threadId, id, at(ordinal), {
           ordinal,
           userMessageId: message.id,
-          status: kind === "failed" ? "failed" : "completed",
+          status: kind === "failed" || kind === "interrupted" ? kind : "completed",
           checkpointId: checkpointId(ordinal),
         }),
       ),
@@ -205,7 +207,10 @@ it.effect(
       const passed = yield* collect();
       assert.isNull(passed.requiredCheck);
       assert.notInclude(JSON.stringify(passed), "private");
-      yield* check({ output: "x".repeat(70_000) + "\nProcess exited with code 1" });
+      yield* check({
+        exitCode: undefined,
+        output: "x".repeat(70_000) + "\nProcess exited with code 1",
+      });
       const failed = yield* collect();
       assert.notEqual(failed.fingerprint, passed.fingerprint);
       assert.isNotNull(failed.requiredCheck);
@@ -214,7 +219,7 @@ it.effect(
       yield* check({}, 32);
       assert.isNull((yield* collect()).requiredCheck);
       yield* check({ exitCode: undefined }, 33);
-      assert.isNotNull((yield* collect()).requiredCheck);
+      assert.isNull((yield* collect()).requiredCheck);
       yield* check({}, 34);
       yield* edit(target, 35, 3);
       assert.isNotNull((yield* collect()).requiredCheck);
@@ -248,7 +253,7 @@ it.effect(
         { status: "failed" as const },
         { exitCode: 1 },
         { outputIndicatesFailure: true },
-        { output: "Tests 1 failed" },
+        { output: "Tests 1 failed", exitCode: undefined },
         ...[
           "echo npm test",
           "npm install",
@@ -469,7 +474,20 @@ it.effect(
     }).pipe(Effect.provide(layerStores)),
 );
 
-it.effect.each([{ input: "make test" }, { input: "npm test", exitCode: undefined }])(
+it.effect("does not mistake output from an independent check for a successful exit", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup({ 3: "verify" });
+    yield* edit(target);
+    for (const [i, input] of ["npm test", "make test"].entries()) {
+      yield* check({ input, exitCode: undefined, output: "Starting tests" }, 31 + i);
+      const result = yield* collect();
+      assert.include(result.evidence, "Relevant test after change · unknown");
+      assert.isNotNull(result.requiredCheck);
+    }
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect.each([{ input: "make test" }, { input: "just test" }])(
   "leaves an uncertain $input result to reviewers only with an independent receipt",
   (fields) =>
     Effect.gen(function* () {
@@ -531,4 +549,55 @@ it.effect(
       assert.isNull((yield* collect("Edit PlacementHistory.ts.")).requiredCheck);
       assert.isNotNull((yield* collect("Edit PlacementHistory.ts.", 1, 5)).requiredCheck);
     }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect.each(["interrupted", "compact"])("retains the original change after %s", (kind) =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup({ 1: "interrupted", 2: kind, 3: "continue" });
+    yield* edit(target, 11, 1);
+    yield* check();
+    assert.isNull((yield* collect()).requiredCheck);
+    if (kind === "interrupted") {
+      yield* edit("other.ts", 21, 2);
+      assert.isNotNull((yield* collect()).requiredCheck);
+    }
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("requires a new check when a shell command follows a passing test in the edit turn", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    yield* edit(target);
+    yield* check({}, 21, 2);
+    assert.isNull((yield* collect()).requiredCheck);
+    yield* check({ input: "sed -i s/old/new/ PlacementHistory.ts" }, 22, 2);
+    assert.isNotNull((yield* collect()).requiredCheck);
+    yield* check();
+    assert.isNull((yield* collect()).requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("uses the exit status when successful tests log expected error messages", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    yield* edit(target);
+    yield* check({
+      output: "Error: bad row\n✓ reports 2 errors\n✓ handles ENOENT\nTests 2 passed (2)",
+    });
+    assert.isNull((yield* collect()).requiredCheck);
+    yield* check({ input: "just test", exitCode: undefined }, 31);
+    assert.isNull((yield* collect()).requiredCheck);
+    yield* check({ output: "No tests found" }, 32);
+    assert.isNotNull((yield* collect()).requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("keeps successful evidence after a long run of unrelated commands", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    yield* edit(target);
+    for (let i = 0; i < 257; i++) yield* check({ input: "pwd" }, 30 + i);
+    yield* check({}, 300);
+    assert.isNull((yield* collect()).requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
 );
