@@ -60,6 +60,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { isRestoredKeepWorkingLaunchAllowed } from "../keepWorking/recovery.ts";
 import {
   makeFindRemovedWorktree,
   makeRestoreMissingWorktree,
@@ -444,6 +445,7 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly runId: RunId;
     readonly willRetry?: boolean;
     readonly launchSlot?: DelegateLaunches.LaunchSlot | undefined;
+    readonly verifyRestoredKeepWorking?: boolean;
   }) => Effect.Effect<void, ProviderTurnStartError>;
   readonly failStartingRun: (input: {
     readonly threadId: ThreadId;
@@ -989,6 +991,7 @@ export const layer: Layer.Layer<
         readonly threadId: ThreadId;
         readonly runId: RunId;
         readonly willRetry?: boolean;
+        readonly verifyRestoredKeepWorking?: boolean;
       },
       captureStartingRun: (run: OrchestrationV2Run) => void,
       admissionValid: Effect.Effect<boolean> | undefined,
@@ -3556,6 +3559,41 @@ export const layer: Layer.Layer<
               }),
         ),
       );
+      if (input.verifyRestoredKeepWorking === true) {
+        const currentSettings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (
+          !isRestoredKeepWorkingLaunchAllowed({
+            currentSettings,
+            managedPolicy: serverSettings.managedPolicy,
+            projectId: projection.thread.projectId,
+            providerInstanceId: run.providerInstanceId,
+            runtimeMode: projection.thread.runtimeMode,
+          })
+        ) {
+          yield* writeBeforeStart({
+            run,
+            rootNode,
+            attempt,
+            turnItems: projection.turnItems,
+            signal: "provider-turn-start-failure",
+            status: "failed",
+            now: yield* DateTime.now,
+            providerInstanceId: run.providerInstanceId,
+            itemProviderThreadId: run.providerThreadId,
+            item: {
+              type: "error",
+              title: "Turn failed to start",
+              failure: makeProviderFailure({
+                message:
+                  "Keep working restart skipped because the provider is no longer enabled for this project.",
+              }),
+            },
+          });
+          return;
+        }
+      }
       const deliverySession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)
         : session;
