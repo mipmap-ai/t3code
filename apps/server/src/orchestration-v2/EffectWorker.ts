@@ -23,6 +23,7 @@ import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
 import {
@@ -45,6 +46,10 @@ import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  keepWorkingResendCommandId,
+  verifyRestoredKeepWorkingLaunch,
+} from "../keepWorking/recovery.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
@@ -119,6 +124,7 @@ export const layerExecutor: Layer.Layer<
   | ProjectionStore.ProjectionStoreV2
   | ProjectionMaintenance.ProjectionMaintenanceV2
   | ServerSettings.ServerSettingsService
+  | SqlClient.SqlClient
 > = Layer.effect(
   OrchestrationEffectExecutorV2,
   Effect.gen(function* () {
@@ -135,6 +141,7 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const sql = yield* SqlClient.SqlClient;
     const host = Option.getOrUndefined(yield* Effect.serviceOption(HostResources));
     const pilot = host?.autopilot;
     const sample = host ? Effect.asVoid(host.read) : Effect.void;
@@ -211,44 +218,89 @@ export const layerExecutor: Layer.Layer<
         }
       }
     });
-    const startRun = (
-      effect: EffectOutbox.OrchestrationEffectV2,
-      runId: RunId,
-      willRetry: boolean,
-      launchSlot?: LaunchSlot,
-    ) =>
-      providerTurnStart.start({ threadId: effect.threadId, runId, willRetry, launchSlot }).pipe(
-        Effect.catchCauseIf(
-          (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
-          (cause) =>
-            Effect.logWarning(
-              "Last run start attempt failed",
-              { effectId: effect.id, effectType: effect.request.type, runId },
-              cause,
-            ).pipe(
-              Effect.andThen(
-                Effect.suspend(() => {
-                  const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
-                  // A failed read cannot identify the attempt. Keep retry ownership
-                  // rather than settling whichever attempt happens to be current.
-                  if (
-                    !ProviderTurnStartService.isProviderTurnStartError(failure) ||
-                    failure.attemptId === undefined ||
-                    failure.rootNodeId === undefined
-                  ) {
-                    return Effect.failCause(cause);
-                  }
-                  return providerTurnStart.failStartingRun({
-                    threadId: effect.threadId,
-                    runId,
-                    attemptId: failure.attemptId,
-                    rootNodeId: failure.rootNodeId,
-                  });
-                }),
+    const startRun = Effect.fn("OrchestrationEffectExecutorV2.startRun")(
+      function* (
+        effect: EffectOutbox.OrchestrationEffectV2,
+        runId: RunId,
+        willRetry: boolean,
+        launchSlot?: LaunchSlot,
+      ) {
+        const isRestoredKeepWorking = effect.commandId === keepWorkingResendCommandId(runId);
+        if (isRestoredKeepWorking) {
+          const { thread, runs } = yield* projectionStore.getThreadRecords(
+            effect.threadId,
+            ["runs"],
+            { runIds: [runId] },
+          );
+          const run = runs.find((candidate) => candidate.id === runId);
+          if (run === undefined || run.status !== "starting") return;
+          const currentSettings = yield* settings.getSettings.pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          const allowed = yield* verifyRestoredKeepWorkingLaunch({
+            thread,
+            run,
+            currentSettings,
+            managedPolicy: settings.managedPolicy,
+            now: yield* DateTime.now,
+            sql,
+          });
+          if (!allowed) {
+            if (run.activeAttemptId !== null && run.rootNodeId !== null) {
+              yield* providerTurnStart.failStartingRun({
+                threadId: effect.threadId,
+                runId,
+                attemptId: run.activeAttemptId,
+                rootNodeId: run.rootNodeId,
+                message:
+                  "Keep working restart skipped because the thread, consent, or provider is no longer eligible.",
+              });
+            }
+            return;
+          }
+        }
+        return yield* providerTurnStart.start({
+          threadId: effect.threadId,
+          runId,
+          willRetry,
+          launchSlot,
+          ...(isRestoredKeepWorking ? { verifyRestoredKeepWorking: true } : {}),
+        });
+      },
+      (execution, effect, runId, willRetry, _launchSlot) =>
+        execution.pipe(
+          Effect.catchCauseIf(
+            (cause) => !willRetry && !Cause.hasInterruptsOnly(cause),
+            (cause) =>
+              Effect.logWarning(
+                "Last run start attempt failed",
+                { effectId: effect.id, effectType: effect.request.type, runId },
+                cause,
+              ).pipe(
+                Effect.andThen(
+                  Effect.suspend(() => {
+                    const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
+                    // A failed read cannot identify the attempt. Keep retry ownership
+                    // rather than settling whichever attempt happens to be current.
+                    if (
+                      !ProviderTurnStartService.isProviderTurnStartError(failure) ||
+                      failure.attemptId === undefined ||
+                      failure.rootNodeId === undefined
+                    ) {
+                      return Effect.failCause(cause);
+                    }
+                    return providerTurnStart.failStartingRun({
+                      threadId: effect.threadId,
+                      runId,
+                      attemptId: failure.attemptId,
+                      rootNodeId: failure.rootNodeId,
+                    });
+                  }),
+                ),
               ),
-            ),
+          ),
         ),
-      );
+    );
     const governedStart = Effect.fn("Autopilot.start")(
       function* (
         effect: EffectOutbox.OrchestrationEffectV2,
