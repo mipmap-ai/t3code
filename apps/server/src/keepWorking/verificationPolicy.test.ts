@@ -416,3 +416,28 @@ it("blocks Bun bailouts at the runner boundary even alongside a later pass", () 
   assert.isFalse(failedTestSummary(bail + "\n" + passed));
   assert.isTrue(confirmedClaudeTest(bail + "\n" + passed));
 });
+
+it.each(["", "outer.test.ts:\n"])("handles Bun's quiet output with outer label %s", (label) => {
+  const header = "bun test v1.3.10 (30e609e0)\n";
+  const summary = "Ran 1 test across 1 file. [6.00ms]";
+  const pass = " 1 pass\n 0 fail\n 1 expect() calls\n" + summary;
+  const fail = " 0 pass\n 1 fail\n" + summary;
+  for (const end of [fail, "(fail) b\n" + summary + "\nBailed out after 1 failure"]) {
+    const child = header + "child.test.ts:\n" + end + "\n\n";
+    const nested = header + label + child + pass;
+    assert.isTrue(confirmedClaudeTest(nested));
+    assert.isFalse(failedTestSummary(nested));
+    for (const mixed of [
+      child + pass,
+      child + nested,
+      nested + "\n" + child,
+      header + label + child + fail,
+      header + label + child + fail + "\n" + pass,
+      header + label + child + " 1 pass\n 0 fail\n" + header + pass,
+      header + label + child + header + pass,
+    ]) {
+      assert.isFalse(confirmedClaudeTest(mixed), mixed);
+      assert.isTrue(failedTestSummary(mixed), mixed);
+    }
+  }
+});

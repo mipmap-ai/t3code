@@ -126,6 +126,20 @@ export function noTestsFound(output: string) {
   );
 }
 
+const bunCounts =
+  /^[ \t]*(\d+) pass\r?\n(?:[ \t]*\d+ (?:skip|todo|filtered out)\r?\n)*[ \t]*(\d+) fail\r?\n(?:[ \t]*(\d+) errors?\r?\n)?(?:snapshots: [^\r\n]+\r?\n)?(?:[ \t]*(?:\d+ snapshots?, )?\d+ expect\(\) calls?\r?\n)?Ran \d+ tests? across \d+ files?\./gmu;
+
+// Quiet Bun can omit the outer filename and all individual pass lines.
+// Require a complete counter block starting here, never a later run's pass.
+function bunPassAt(lines: readonly string[], index: number) {
+  if (/^\(pass\) /u.test(lines[index]!)) return true;
+  if (!/^[ \t]*[1-9]\d* pass$/u.test(lines[index]!)) return false;
+  // Pass, skip, todo, filtered out, fail, error, snapshots, expect, Ran.
+  const block = lines.slice(index, index + 9).join("\n");
+  const report = block.matchAll(bunCounts).next().value;
+  return report?.index === 0 && Number(report[2]) === 0 && !Number(report[3]);
+}
+
 // A test may log a complete report from another run. Only remove a nested
 // report when a capture or an unfinished Bun run encloses it, and the next
 // line shows the outer test passing. Never erase two consecutive runs.
@@ -134,28 +148,29 @@ function capturedReports(output: string) {
   output = output.replace(/^console\./u, "  console.");
   if (!/^(?:std(?:out|err) \| |bun test v|  console\.)/mu.test(output)) return output;
   const lines = output.split(/\r?\n/u);
+  const bunEnd = /^Ran \d+ tests? across \d+ files?\./u;
   let previous = "";
   let bun = false;
   let start = -1;
   for (const [i, line] of lines.entries()) {
     if (!line.trim()) continue;
+    if (start >= 0 && (bun ? bunEnd.test(previous) : /^[ \t]*Duration[ \t]/u.test(previous))) {
+      // --bail adds one more line to the child's footer.
+      if (bun && /^Bailed out after [1-9]\d* failures?$/u.test(line)) continue;
+      const resumed = bun ? bunPassAt(lines, i) : /^[ \t]*✓ /u.test(line);
+      if (resumed) lines.fill("", start, i);
+      // This boundary applies only to the first report. A later pass may be unrelated.
+      start = -1;
+      if (!resumed) bun = false;
+    }
     if (/^bun test v/u.test(line)) {
-      start = bun && /:\s*$/u.test(previous) ? i : -1;
+      start = bun && /(?:^bun test v|:\s*$)/u.test(previous) ? i : -1;
       bun = true;
     } else if (/^[ \t]*RUN[ \t]+v/u.test(line)) {
       start = /^std(?:out|err) \| /u.test(previous) ? i : -1;
       bun = false;
-    } else if (/^Ran \d+ tests? across \d+ files?\./u.test(line)) {
-      if (start === -1) bun = false;
-    } else if (
-      start >= 0 &&
-      (bun
-        ? /^\(pass\) /u.test(line) &&
-          /^(?:Ran \d+ tests? across |Bailed out after [1-9]\d* failures?$)/u.test(previous)
-        : /^[ \t]*✓ /u.test(line) && /^[ \t]*Duration[ \t]/u.test(previous))
-    ) {
-      lines.fill("", start, i);
-      start = -1;
+    } else if (bunEnd.test(line) && start === -1) {
+      bun = false;
     }
     previous = line;
   }
@@ -231,10 +246,8 @@ function bunSummary(output: string) {
     )
   )
     return "failed";
-  const summaries =
-    /^[ \t]*(\d+) pass\r?\n(?:[ \t]*\d+ (?:skip|todo|filtered out)\r?\n)*[ \t]*(\d+) fail\r?\n(?:[ \t]*(\d+) errors?\r?\n)?(?:snapshots: [^\r\n]+\r?\n)?(?:[ \t]*(?:\d+ snapshots?, )?\d+ expect\(\) calls?\r?\n)?Ran \d+ tests? across \d+ files?\./gmu;
   let result: "passed" | "empty" | undefined;
-  for (const [, passed, failed, errors] of output.matchAll(summaries)) {
+  for (const [, passed, failed, errors] of output.matchAll(bunCounts)) {
     if (Number(failed) > 0 || Number(errors) > 0) return "failed";
     if (Number(passed) > 0) result = "passed";
     else result ??= "empty";
