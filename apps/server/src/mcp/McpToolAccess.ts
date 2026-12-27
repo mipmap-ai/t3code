@@ -507,10 +507,12 @@ const forgeWrites = new Set([
   "comment_on_issue",
   "set_issue_state",
 ]);
-const markForgeWrite = Effect.flatMap(McpInvocationContext.McpInvocationContext, ({ thread }) =>
-  thread === undefined
-    ? Effect.void
-    : recordCompletionMutation(thread.threadId, thread.providerSessionId),
+export const markForgeWrite = Effect.flatMap(
+  McpInvocationContext.McpInvocationContext,
+  ({ thread }) =>
+    thread === undefined
+      ? Effect.void
+      : recordCompletionMutation(thread.threadId, thread.providerSessionId),
 );
 
 /**
@@ -565,6 +567,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         const preflight = yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
+        if (forgeWrites.has(name)) yield* markForgeWrite;
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...params,
           environmentId,
@@ -576,14 +579,9 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {
-    const dispatch = handle as (
-      params: unknown,
-    ) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>;
-    const writesForge = forgeWrites.has(name);
     handlers[name] = (params: unknown) =>
-      (writesForge
-        ? Effect.andThen(markForgeWrite, () => dispatch(params))
-        : dispatch(params)
+      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
+        params,
       ).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {

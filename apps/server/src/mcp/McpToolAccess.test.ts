@@ -658,7 +658,7 @@ const makeLinkedProbeServer = () => {
 };
 
 it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
-  it.effect("records local and forwarded forge writes only for the calling provider session", () =>
+  it.effect("records forwarded forge writes only for the calling provider session", () =>
     Effect.gen(function* () {
       let writes = 0;
       const gate = yield* makeCompletionGate({
@@ -686,14 +686,12 @@ it.layer(makeLinkedProbeServer())("linked tool access", (it) => {
         ...fullAccess,
         thread: { ...fullAccess.thread!, providerSessionId: "previous" },
       };
-      yield* call("pull_request_update", stale);
+      yield* call("pull_request_update", stale, remote);
       expect(writes).toBe(0);
-      expect(yield* call("pull_request_update", fullAccess)).toBe("here");
-      expect(writes).toBe(1);
       expect(yield* call("pull_request_update", fullAccess, remote)).toBe(
         "pull_request_update in environment-box",
       );
-      expect(writes).toBe(2);
+      expect(writes).toBe(1);
     }).pipe(Effect.scoped),
   );
 

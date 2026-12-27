@@ -181,12 +181,48 @@ it.effect.each(["file", "tool"] as const)(
       assert.isFalse(edited);
       const report = reply("Done", "one");
       if (kind === "file") {
+        yield* gate.filter(
+          {
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              ...item,
+              type: "file_change",
+              fileName: "main.ts",
+              operation: "edit",
+              status: "waiting",
+            },
+          },
+          1,
+        );
+        yield* gate.filter(
+          {
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              ...item,
+              type: "file_change",
+              fileName: "main.ts",
+              operation: "edit",
+              toolNonExecutionKind: "declined",
+            },
+          },
+          1,
+        );
+        yield* gate.filter(
+          {
+            type: "turn_item.updated",
+            driver,
+            turnItem: { ...item, type: "file_change", fileName: "custom_tool" },
+          },
+          1,
+        );
         assert.equal(yield* gate.filter(report, 1), report);
         yield* gate.filter(
           {
             type: "turn_item.updated",
             driver,
-            turnItem: { ...item, type: "file_change", fileName: "main.ts" },
+            turnItem: { ...item, type: "file_change", fileName: "main.ts", operation: "edit" },
           },
           2,
         );

@@ -497,12 +497,34 @@ it.effect.each(["sqlite"] as const)(
       const restarted = yield* withActivity;
       assert.equal(yield* restarted(current, runsAfter).completionActivity!.read, "unknown");
       yield* store.apply({
+        id: EventId.make("skipped-change"),
+        type: "turn-item.updated",
+        threadId,
+        runId: oldRunId,
+        occurredAt: now,
+        payload: {
+          ...item,
+          id: TurnItemId.make("refused"),
+          type: "file_change",
+          fileName: "main.ts",
+          operation: "edit",
+          toolNonExecutionKind: "declined",
+        },
+      });
+      assert.equal(yield* restarted(current, runsAfter).completionActivity!.read, "unknown");
+      yield* store.apply({
         id: EventId.make("changed-file"),
         type: "turn-item.updated",
         threadId,
         runId: oldRunId,
         occurredAt: now,
-        payload: { ...item, id: TurnItemId.make("edit"), type: "file_change", fileName: "main.ts" },
+        payload: {
+          ...item,
+          id: TurnItemId.make("edit"),
+          type: "file_change",
+          fileName: "main.ts",
+          operation: "edit",
+        },
       });
       assert.equal(yield* restarted(run, []).completionActivity!.read, "unknown");
       assert.equal(yield* restarted(current, runsAfter).completionActivity!.read, "mutation");

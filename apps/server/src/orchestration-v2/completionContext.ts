@@ -1,6 +1,7 @@
 import {
   orchestrationV2RunWorkStartedAt,
   type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
   type ThreadId,
   type RunId,
 } from "@t3tools/contracts";
@@ -11,7 +12,6 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Path from "effect/Path";
 
-import * as SqlClient from "effect/sql/SqlClient";
 import {
   completionActivityEnabled,
   type CompletionPolicyInput,
@@ -56,10 +56,26 @@ export interface CompletionActivityTracker {
   readonly read: Effect.Effect<"mutation" | "unknown">;
 }
 
+// Some adapters classify an unfamiliar tool by its name alone. Wait for a
+// completed edit with file details before treating it as an observed change.
+export function observedEdit(item: OrchestrationV2TurnItem) {
+  return (
+    item.type === "file_change" &&
+    item.status === "completed" &&
+    item.toolNonExecutionKind === undefined &&
+    (item.operation !== undefined ||
+      !!item.changes?.length ||
+      !!item.diffStr ||
+      item.newStr !== undefined ||
+      (item.additions ?? 0) > 0 ||
+      (item.deletions ?? 0) > 0)
+  );
+}
+
 // A dispatched tool is an attempt, never evidence of success. No provider
 // certifies every external action, so a missing observation cannot mean read-only.
 const makeActivityTracker = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
+  const store = yield* ProjectionStore.ProjectionStoreV2;
   // Nested MCP calls may leave no individual transcript item. Keep only run
   // IDs for continuations. After eviction or restart they fall back to unknown.
   const recent = new Set<RunId>();
@@ -76,14 +92,17 @@ const makeActivityTracker = Effect.gen(function* () {
     const read = Effect.gen(function* () {
       if (!observed && runIds.some((id) => recent.has(id))) markMutation();
       if (!observed && !loaded) {
-        const edits = yield* sql`
-          SELECT 1 FROM orchestration_v2_projection_turn_items
-          WHERE thread_id = ${threadId} AND type = 'file_change'
-            AND ${sql.in("run_id", runIds)}
-          LIMIT 1
-        `.pipe(Effect.orElseSucceed(() => []));
+        const edited = yield* store
+          .getThreadRecords(threadId, ["turnItems"], {
+            turnItemRunIds: runIds,
+            turnItemTypes: ["file_change"],
+          })
+          .pipe(
+            Effect.map(({ turnItems }) => turnItems.some(observedEdit)),
+            Effect.orElseSucceed(() => false),
+          );
         loaded = true;
-        if (edits.length > 0) markMutation();
+        if (edited) markMutation();
       }
       return observed ? ("mutation" as const) : ("unknown" as const);
     });

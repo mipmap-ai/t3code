@@ -12,7 +12,7 @@ import {
   type CompletionPolicy,
   type CompletionPolicyInput,
 } from "../provider/completionPolicy.ts";
-import type { CompletionActivityTracker } from "./completionContext.ts";
+import { observedEdit, type CompletionActivityTracker } from "./completionContext.ts";
 import { carriesArtifact, filterArtifact } from "./completionArtifacts.ts";
 import { isThreadRead, outboundToolMessages } from "./outboundToolMessages.ts";
 
@@ -186,7 +186,7 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
     failureItemOrdinal: number,
   ): Effect.fn.Return<ProviderAdapterEvent | undefined> {
     const item = event.type === "turn_item.updated" ? event.turnItem : undefined;
-    if (item?.type === "file_change") markMutation?.();
+    if (markMutation && item && observedEdit(item)) markMutation();
     const message =
       event.type === "message.updated" && event.message.role === "assistant"
         ? event.message
