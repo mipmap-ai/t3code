@@ -207,7 +207,7 @@ it.effect.each(["enabled", "disabled", "retry", "single", "unavailable"] as cons
       const parent = turns[0]!;
       assert.equal(parent.turn.threadId, threadId);
       assert.match(
-        parent.turn.message.text,
+        parent.turn.message.text.slice(parent.turn.inlineContextLength),
         /^Ultra · Keep working\nDelegate independent parts in parallel/,
       );
       assert.lengthOf(reviews, 3);
@@ -277,6 +277,7 @@ it.effect.each(["enabled", "disabled", "retry", "single", "unavailable"] as cons
         yield* start(1);
         const integration = turns[1 + launched.length]!;
         assert.equal(integration.turn.threadId, threadId);
+        const action = integration.turn.message.text.slice(integration.turn.inlineContextLength);
         assert.lengthOf(reviews, 4);
         if (mode === "unavailable") {
           assert.include(
@@ -284,12 +285,12 @@ it.effect.each(["enabled", "disabled", "retry", "single", "unavailable"] as cons
             "If delegation is unavailable, finish sequentially",
           );
           assert.include(reviews[3]!, "Delegated work · unavailable · 0 distinct worker results");
-          assert.match(integration.turn.message.text, /^Ultra · Keep working\nIndependently check/);
+          assert.match(action, /^Ultra · Keep working\nIndependently check/);
           assert.include(integration.turn.message.text, "sequentially. Do not delegate again.");
           assert.deepEqual(integration.turn.runtimePolicy, parent.turn.runtimePolicy);
         } else {
           assert.match(
-            integration.turn.message.text,
+            action,
             mode === "single"
               ? /^Ultra · Keep working\nRecover the missing worker results/
               : /^Ultra · Keep working\nIntegrate the collected worker results/,

@@ -825,6 +825,77 @@ const makeBotContinuationTest = (
     return { jobs, layer, tools };
   });
 
+const evidenceInstruction = "what evidence would reasonably convince the requester";
+
+it.live("Keep working adds evidence guidance only to opted-in direct requests", () =>
+  Effect.gen(function* () {
+    const { jobs, layer, tools } = yield* makeBotContinuationTest();
+    yield* Effect.gen(function* () {
+      const { threads, settled, continueBot } = yield* tools;
+      const launch = yield* ThreadLaunch.ThreadLaunchService;
+      const threadId = ThreadId.make("thread:keep-working");
+      yield* launch.launch({
+        projectId,
+        threadId,
+        commandId: CommandId.make("launch:keep-working"),
+        title: "Check the build",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "root" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const text = "Check the build";
+      const request = (ordinal: number, creationSource: "web" | "mobile") =>
+        Effect.gen(function* () {
+          const messageId = MessageId.make("message:check:" + ordinal);
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            threadId,
+            commandId: CommandId.make("command:check:" + ordinal),
+            messageId,
+            text,
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource,
+          });
+          const { run, projection } = yield* settled(threadId, ordinal);
+          assert.equal(run?.status, "completed");
+          assert.equal(projection.messages.find((message) => message.id === messageId)?.text, text);
+        });
+      yield* request(1, "web");
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO ultra_keep_working VALUES (${threadId}, 'test', NULL, 'queued', '', NULL, 0, '', 0, NULL)`;
+      yield* request(2, "web");
+      yield* request(3, "mobile");
+      yield* continueBot(threadId, "notification", {
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      assert.equal((yield* settled(threadId, 4)).run?.status, "completed");
+      yield* continueBot(threadId, "other-thread", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("thread:other"),
+      });
+      assert.equal((yield* settled(threadId, 5)).run?.status, "completed");
+
+      const captured = yield* Ref.get(jobs);
+      assert.lengthOf(captured, 5);
+      const [disabled, web, mobile, notification, mcp] = captured;
+      assert.notInclude(disabled!.text, evidenceInstruction);
+      assert.notInclude(notification!.text, evidenceInstruction);
+      assert.notInclude(mcp!.text, evidenceInstruction);
+      for (const turn of [web!, mobile!]) {
+        assert.include(turn.text, evidenceInstruction);
+        assert.include(turn.text, text);
+      }
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.live.each([
   "allowed",
   "paused",
@@ -911,7 +982,12 @@ it.live.each([
       yield* resume(second.id);
       const third = yield* finish(3);
       assert.deepEqual(third.modelSelection, modelSelection);
-      assert.lengthOf(yield* Ref.get(jobs), 3);
+      const captured = yield* Ref.get(jobs);
+      assert.lengthOf(captured, 3);
+      for (const turn of captured.slice(1)) {
+        assert.include(turn.text, evidenceInstruction);
+        assert.include(turn.text, "Continue checking the build.");
+      }
     }).pipe(Effect.provide(layer));
   }),
 );

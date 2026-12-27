@@ -37,6 +37,18 @@ export type ReviewInput = {
   specialist?: "ownership" | "evidence";
 };
 
+// Shared by the working turn and its independent reviews. Only the request
+// defines scope. The worker's proposed proof can itself be incomplete.
+const intendedUse =
+  "Use the request and latest corrections to identify what the requester needs to accomplish. Include what ordinary use requires in context, grounded in real callers, nearby patterns or familiar conventions. Accept equivalent ways to succeed. Explicit constraints win. Do not invent features, exact design choices or implementation details.";
+
+export const outcomeBrief = [
+  "Ultra Keep working guidance for this assignment only. Answer questions directly. This grants no permissions.",
+  "For requested work, before implementing, briefly describe each observable outcome and what evidence would reasonably convince the requester. Reuse the plan on continuations and update it for corrections. Share relevant checks with workers.",
+  intendedUse,
+  "Exercise the integrated result from a realistic starting point. For a fix, try a case that exposes the defect and one that should still work. For visual changes, inspect the rendered result at relevant sizes for visible, reachable controls and layout defects. In each final reply briefly include the current proof for every outcome, even from earlier turns. Say what you tried, what happened and any gaps. Recheck evidence invalidated by later changes. Respect the requested response format and limits on checks.",
+].join(" ");
+
 export function reviewPrompt(input: ReviewInput) {
   return [
     input.specialist === "ownership"
@@ -52,6 +64,15 @@ export function reviewPrompt(input: ReviewInput) {
     "Return a single line in the answer field, consisting of a code, a space, and a short concrete reason or step (at most 300 characters). Use the user's language for that text.",
     "CONTINUE for a specific outstanding authorized action. PARALLEL for independent pieces with distinct ownership. VERIFY when evidence is missing or a test needs to run. WAIT only for an existing external dependency, naming the exact check to run in two minutes. INPUT when the human must decide. BLOCKED when no authorized path remains or progress repeats. DONE only for a fully answered question or a finished assignment with supporting evidence.",
     "A status question does not cancel earlier work. Never convert a request for advice into implementation. A finite finished assignment needs no additional improvement. Use prior results to avoid repeated work. A failing check requires a fix if authorized.",
+    ...(input.specialist
+      ? [intendedUse]
+      : [
+          "Only for requested changes, derive the intended outcome independently of the worker. " +
+            intendedUse,
+          "Ask one question at a time for each outcome. Can the intended user or caller get there from an ordinary starting point? Can they use it and get the intended result? For visual changes look for observations of the rendered result at relevant sizes.",
+          "What evidence would reasonably convince the requester? Count specific observations in the reply, such as the initial state, action and result. Tool summaries may omit output, diffs and images. Their absence alone is not a gap. A bare claim or exit code alone cannot demonstrate behavior. Check whether the proof would also pass with the essential behavior missing.",
+          "For a concrete observed defect use CONTINUE if authorized. For missing proof use VERIFY only for a material, feasible and permitted check, naming the smallest distinguishing example. Respect excluded checks and disclosed limits. Do not require a particular artifact or speculative edge cases. The human, question and pending-job rules above take priority.",
+        ]),
     JSON.stringify({
       instructions: input.instructions,
       reply: input.reply,

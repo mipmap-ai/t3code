@@ -60,6 +60,7 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { outcomeBrief } from "../keepWorking/decision.ts";
 import { verifyRestoredKeepWorkingLaunch } from "../keepWorking/recovery.ts";
 import {
   makeFindRemovedWorktree,
@@ -2067,7 +2068,37 @@ export const layer: Layer.Layer<
             pullRequests: projection.thread.pullRequests,
             compactionMessageIds: compactionMessageIds(),
           });
-      const turnContext = [
+      // Reserve space before budgeting handoffs, then check the same opt-in
+      // again at delivery. A provider session can outlive the setting.
+      const automatic =
+        providerMessage.createdBy === "agent" &&
+        providerMessage.creationSource === "server" &&
+        providerMessage.id.startsWith("keep-working:");
+      const assignment =
+        (!manualResume || unsentResumeMessage !== undefined) &&
+        !slashCommand &&
+        !isProviderCommand(providerMessage) &&
+        !compactionMessageIds().has(providerMessage.id) &&
+        !run.restartContinuationOfRunId &&
+        !run.usageLimitContinuationOfRunId &&
+        run.outputSchema === undefined &&
+        !projection.thread.delegatedFrom &&
+        !projection.thread.workflowRun &&
+        projection.thread.interactionMode !== "plan" &&
+        providerThread.goal?.status !== "active" &&
+        (automatic ||
+          (BotConversation.isDirectUserInitiatedMessage(providerMessage) &&
+            !providerMessage.id.startsWith("async-answer:") &&
+            !providerMessage.id.startsWith("approval-feedback:")));
+      const generation = sql<{ generation: string }>`
+        SELECT generation FROM ultra_keep_working WHERE thread_id=${input.threadId}
+      `.pipe(Effect.map((rows) => rows[0]?.generation));
+      const enabled = assignment ? yield* generation : undefined;
+      const brief =
+        enabled && (!automatic || providerMessage.id.startsWith(`keep-working:${enabled}:`))
+          ? outcomeBrief
+          : "";
+      const contextNotes = [
         !compactionMessageIds().has(run.userMessageId) &&
         previousTurnInterruptedOnFailure({ run, runs: projection.runs, providerTurns })
           ? SERVER_FAILURE_INTERRUPT_NOTE
@@ -2083,6 +2114,7 @@ export const layer: Layer.Layer<
       ]
         .filter((part) => part !== "")
         .join("\n\n");
+      const turnContext = [contextNotes, brief].filter(Boolean).join("\n\n");
       const tokenCap = yield* handoffTokenCapConfig.pipe(
         Effect.orElseSucceed(() => DEFAULT_HANDOFF_TOKEN_CAP),
       );
@@ -3376,7 +3408,11 @@ export const layer: Layer.Layer<
             ),
             ...(pendingSideChatHandoff === undefined ? [] : [pendingSideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, turnContext, botContext]
+          const activeContext =
+            brief && (compact || turnInput.resume || (yield* generation) !== enabled)
+              ? contextNotes
+              : turnContext;
+          const context = [delivery.context, sideChatContext, activeContext, botContext]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;
