@@ -3,6 +3,7 @@ import { assert, it } from "@effect/vitest";
 import {
   confirmedClaudeTest,
   failedTestSummary,
+  noTestsFound,
   relevantCheck,
   requestedChange,
 } from "./verificationPolicy.ts";
@@ -163,4 +164,46 @@ it.each([
 ])("recognizes the pytest failure summary %s even with a successful exit", (summary) => {
   assert.isTrue(failedTestSummary(summary));
   assert.isFalse(confirmedClaudeTest(summary));
+});
+
+it.each(["#", "ℹ"])("rejects empty or cancelled Node runs using %s counters", (mark) => {
+  const skipped =
+    "# tests 1\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 1".replaceAll("#", mark);
+  const cancelled = "# pass 1\n# fail 0\n# cancelled 1".replaceAll("#", mark);
+  const passed = "# pass 1\n# fail 0\n# cancelled 0".replaceAll("#", mark);
+  assert.isTrue(noTestsFound(skipped));
+  assert.isFalse(noTestsFound(skipped + "\n" + passed));
+  assert.isTrue(failedTestSummary(cancelled));
+  assert.isTrue(failedTestSummary(cancelled + "\n" + passed));
+  assert.isFalse(confirmedClaudeTest(cancelled));
+});
+
+it("requires an executed test for decorated empty and skipped-only pytest summaries", () => {
+  assert.isTrue(noTestsFound("=========== no tests ran in 0.02s =========="));
+  assert.isTrue(noTestsFound("===== 7 skipped in 0.02s ====="));
+  assert.isTrue(noTestsFound("2 skipped, 3 deselected in 0.04s"));
+  assert.isFalse(noTestsFound("2 passed, 3 skipped in 0.02s"));
+});
+
+it("distinguishes logged examples followed by runner progress from real failing summaries", () => {
+  const printed = "1 failed in 0.03s";
+  const python = "1 passed in 0.02s";
+  const node = "ℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0";
+  for (const output of [
+    [printed, ".", python],
+    [printed, "✔ a parser example (0.42ms)", node],
+    ["1 failed request", "✔ checks reports (0.42ms)", node],
+  ]) {
+    assert.isFalse(failedTestSummary(output.join("\n")));
+    assert.isTrue(confirmedClaudeTest(output.join("\n")));
+  }
+  for (const output of [
+    [printed, python],
+    [printed, node],
+    [python, printed],
+    [".", printed, ".", python],
+  ]) {
+    assert.isTrue(failedTestSummary(output.join("\n")));
+    assert.isFalse(confirmedClaudeTest(output.join("\n")));
+  }
 });

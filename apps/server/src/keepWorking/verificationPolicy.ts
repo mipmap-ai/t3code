@@ -107,28 +107,48 @@ export function noTestsFound(output: string) {
     !/^ok[ \t]+\S+[ \t]+(?:\d+\.\d+s|\(cached\))[ \t]*$/mu.test(output)
   )
     return true;
-  return /^[ \t]*(?:no tests? (?:files? )?found|no tests? (?:ran|collected))\b/imu.test(output);
+  if (
+    /^([#ℹ]) pass 0\r?\n\1 fail 0[ \t]*$/mu.test(output) &&
+    !/^([#ℹ]) pass [1-9]\d*\r?\n\1 fail 0[ \t]*$/mu.test(output)
+  )
+    return true;
+  if (pytestSummary(output) === "empty") return true;
+  return /^[ \t]*(?:=+ )?(?:no tests? (?:files? )?found|no tests? (?:ran|collected))\b/imu.test(
+    output,
+  );
 }
 
-// A captured child summary may have a blank line between file and test
-// counts. Only discard the pair when a passing report remains outside it.
+// Tests can print example reports. Limit exclusions to labeled Vitest
+// logs and to a leading example followed by visible test progress. Never
+// discard a mixed suite just because a later summary passed.
 function withoutChildSummary(output: string) {
-  const report = output.replace(
-    /^std(?:out|err) \| .+\r?\n[ \t]*Test Files[ \t]+[1-9]\d* failed[^\r\n]*\r?\n\r?\n[ \t]*Tests[ \t]+[1-9]\d* failed[^\r\n]*\r?\n(?=\r?\n)/gmu,
-    "",
-  );
+  const report = output
+    .replace(
+      /^std(?:out|err) \| .+\r?\n(?:\r?\n)?[ \t]*Test Files[ \t]+[1-9]\d* failed[^\r\n]*\r?\n(?:\r?\n)?[ \t]*Tests[ \t]+[1-9]\d* failed[^\r\n]*\r?\n(?=\r?\n)/gmu,
+      "",
+    )
+    .replace(/^std(?:out|err) \| .+\r?\n(?:[^\r\n]+\r?\n)+(?=\r?\n)/gmu, "")
+    .replace(
+      /(^|\r?\n\r?\n)\d+ failed[^\r\n]*\r?\n(?=✔ .+ \([\d.]+ms\)\r?\nℹ tests [1-9]\d*\r?\n)/gu,
+      "$1",
+    )
+    .replace(
+      /(^|\r?\n\r?\n)\d+ failed in [\d.]+s\r?\n(?=\.+\r?\n[1-9]\d* passed in [\d.]+s)/gu,
+      "$1",
+    );
   return report !== output && passingSummary(report) ? report : output;
 }
 
 function pytestSummary(output: string) {
   const summaries =
     /^(?:=+ )?(?:\d+ (?:failed|errors?|passed|skipped|deselected|xfailed|xpassed|warnings?|reruns?)(?:, |(?= in )))+ in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?(?: =+)?$/gmu;
-  let passed = false;
+  let result: "passed" | "empty" | undefined;
   for (const [line] of output.matchAll(summaries)) {
     if (/\b[1-9]\d* (?:failed|errors?)\b/u.test(line)) return "failed";
-    if (/\b[1-9]\d* passed\b/u.test(line)) passed = true;
+    if (/\b[1-9]\d* passed\b/u.test(line)) result = "passed";
+    else if (!result && /\b\d+ (?:deselected|skipped)\b/u.test(line)) result = "empty";
   }
-  return passed ? "passed" : undefined;
+  return result;
 }
 
 // A successful shell wrapper can hide a failed suite. Only a runner's
@@ -136,10 +156,6 @@ function pytestSummary(output: string) {
 // assertions and stderr can be expected output from passing tests.
 export function failedTestSummary(output: string) {
   output = withoutChildSummary(output);
-  // Vitest labels captured test logs and separates them with a blank line.
-  // Ignore sample summaries there only with a passing result outside the log.
-  const report = output.replace(/^std(?:out|err) \| .+\r?\n(?:[^\r\n]+\r?\n)+(?=\r?\n)/gmu, "");
-  if (report !== output && passingSummary(report)) output = report;
   return (
     /^[ \t]*(?:Test Files|Tests)[ \t]+[1-9]\d* failed(?: \| \d+ (?:passed|skipped|todo))* \(\d+\)[ \t]*$/mu.test(
       output,
@@ -147,7 +163,7 @@ export function failedTestSummary(output: string) {
     /^(?:Test Suites|Tests):[ \t]+[1-9]\d* failed(?:, \d+ (?:passed|skipped|pending|todo))*, \d+ total[ \t]*$/mu.test(
       output,
     ) ||
-    /^([#ℹ]) pass \d+\r?\n\1 fail [1-9]\d*[ \t]*$/mu.test(output) ||
+    /^([#ℹ]) pass \d+\r?\n\1 fail (?:[1-9]\d*|0\r?\n\1 cancelled [1-9]\d*)[ \t]*$/mu.test(output) ||
     pytestSummary(output) === "failed" ||
     /^test result: FAILED\. \d+ passed; [1-9]\d* failed;/mu.test(output) ||
     /^FAIL[ \t]+[\w./-]+[ \t]+(?:\d+\.\d+s|\[build failed\])[ \t]*$/mu.test(output)
