@@ -22,7 +22,9 @@ import * as McpAppModelContext from "../src/mcpApps/McpAppModelContext.ts";
 const withPolicy = Effect.fn("RunExecution.withPolicy")(
   function* <A, E>(run: Effect.Effect<A, E>) {
     const fs = yield* FileSystem.FileSystem;
-    const command = (yield* fs.makeTempDirectoryScoped()) + "/policy";
+    // A runner's TMPDIR can have writable ancestors that disqualify the policy.
+    const dir = yield* fs.makeTempDirectoryScoped({ directory: "/tmp" });
+    const command = `${dir}/policy`;
     yield* fs.writeFileString(
       command,
       `#!/bin/sh

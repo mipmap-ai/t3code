@@ -13,7 +13,8 @@ import { completionActivityEnabled, makeCompletionPolicy } from "./completionPol
 
 const setup = Effect.fn("CompletionPolicy.test.setup")(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped();
+  // A runner's TMPDIR can have writable ancestors that disqualify the policy.
+  const dir = yield* fs.makeTempDirectoryScoped({ directory: "/tmp" });
   const cwd = `${dir}/project`;
   const file = `${dir}/policy`;
   yield* fs.makeDirectory(cwd);
