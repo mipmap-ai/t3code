@@ -1,5 +1,9 @@
 import { makeCompletionPolicy } from "../provider/completionPolicy.ts";
-import { captureCompletionContext, type CompletionActivityTracker } from "./completionContext.ts";
+import {
+  captureCompletionContext,
+  type CompletionActivityTracker,
+  type CompletionRevision,
+} from "./completionContext.ts";
 import { carriesReply, makeCompletionGate, withoutReply } from "./completionGate.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -758,6 +762,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   >;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
   readonly completionStartedAt?: DateTime.Utc;
+  readonly completionRevision?: CompletionRevision;
   readonly loadCompletionTask?: () => Effect.Effect<string | undefined>;
   readonly completionActivity?: CompletionActivityTracker;
   readonly modelSelection: ModelSelection;
