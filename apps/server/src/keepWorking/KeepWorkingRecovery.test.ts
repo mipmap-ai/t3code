@@ -1679,3 +1679,293 @@ it.effect(
     }).pipe(Effect.provide(makeHarness(turns, { continueThreadsAfterServerUpdate: false })));
   },
 );
+
+it.effect(
+  "fails and terminalizes a restored Keep working run and releases its Autopilot slot if runtimeMode is downgraded during openSession",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const databaseLayer = Layer.succeed(SqlClient.SqlClient, sql);
+      const pilot = new Autopilot();
+      let observedRunningInOpenSession = 0;
+      let onOpenSessionHook: (() => Effect.Effect<void>) | undefined;
+      const hostResourcesLayer = Layer.succeed(
+        HostResources,
+        HostResources.of({
+          autopilot: pilot,
+          pressure: Stream.never,
+          readPressure: Effect.succeed(CALM_HOST_PRESSURE),
+          read: Effect.succeed({
+            sampledAt: Date.parse(at),
+            cpuCount: 8,
+            cpuUtilization: 0.2,
+            totalMemoryBytes: 16 * 2 ** 30,
+            availableMemoryBytes: 8 * 2 ** 30,
+            diskFreeBytes: null,
+            diskTotalBytes: null,
+          }),
+        }),
+      );
+
+      const seeded = yield* Effect.gen(function* () {
+        const result = yield* seedAcceptedKeepWorkingStart();
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        return result;
+      }).pipe(Effect.provide(makeHarness(turns, { databaseLayer })));
+
+      yield* Effect.gen(function* () {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        onOpenSessionHook = () =>
+          Effect.sync(() => {
+            observedRunningInOpenSession = pilot.snapshot.running;
+          }).pipe(
+            Effect.andThen(
+              orchestrator
+                .dispatch({
+                  type: "thread.runtime-mode.set",
+                  commandId: CommandId.make("command:downgrade-runtime-mode-during-open"),
+                  threadId,
+                  runtimeMode: "approval-required",
+                })
+                .pipe(Effect.orDie, Effect.asVoid),
+            ),
+          );
+        yield* worker.drain();
+        const projection = yield* projections.getThreadProjection(threadId);
+        const run = projection.runs.find((candidate) => candidate.id === seeded.acceptedRun.id);
+        const attempt = projection.attempts.find(
+          (candidate) => candidate.id === seeded.acceptedRun.activeAttemptId,
+        );
+        const rootNode = projection.nodes.find(
+          (candidate) => candidate.id === seeded.acceptedRun.rootNodeId,
+        );
+        assert.equal(observedRunningInOpenSession, 1);
+        assert.equal(projection.thread.runtimeMode, "approval-required");
+        assert.equal(run?.status, "failed");
+        assert.equal(attempt?.status, "failed");
+        assert.equal(rootNode?.status, "failed");
+        assert.equal(pilot.snapshot.running, 0);
+        assert.equal(pilot.snapshot.parked, 0);
+      }).pipe(
+        Effect.provide(
+          makeHarness(turns, {
+            databaseLayer,
+            onOpenSession: () => onOpenSessionHook?.() ?? Effect.void,
+          }).pipe(Layer.provide(hostResourcesLayer)),
+        ),
+      );
+
+      assert.equal(turns.length, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect(
+  "fails and terminalizes a restored Keep working run if worktreePath changes during openSession",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const databaseLayer = Layer.succeed(SqlClient.SqlClient, sql);
+      let onOpenSessionHook: (() => Effect.Effect<void>) | undefined;
+
+      const seeded = yield* Effect.gen(function* () {
+        const result = yield* seedAcceptedKeepWorkingStart();
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        return result;
+      }).pipe(Effect.provide(makeHarness(turns, { databaseLayer })));
+
+      yield* Effect.gen(function* () {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        onOpenSessionHook = () =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            const currentThread = (yield* projections.getThreadProjection(threadId)).thread;
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make("event:worktree-change-during-open"),
+                  type: "thread.metadata-updated",
+                  threadId,
+                  occurredAt: now,
+                  payload: {
+                    ...currentThread,
+                    worktreePath: `${process.cwd()}/other-worktree`,
+                    updatedAt: now,
+                  },
+                },
+              ],
+            });
+          }).pipe(Effect.orDie);
+        yield* worker.drain();
+        const projection = yield* projections.getThreadProjection(threadId);
+        const run = projection.runs.find((candidate) => candidate.id === seeded.acceptedRun.id);
+        const attempt = projection.attempts.find(
+          (candidate) => candidate.id === seeded.acceptedRun.activeAttemptId,
+        );
+        const rootNode = projection.nodes.find(
+          (candidate) => candidate.id === seeded.acceptedRun.rootNodeId,
+        );
+        assert.equal(run?.status, "failed");
+        assert.equal(attempt?.status, "failed");
+        assert.equal(rootNode?.status, "failed");
+      }).pipe(
+        Effect.provide(
+          makeHarness(turns, {
+            databaseLayer,
+            onOpenSession: () => onOpenSessionHook?.() ?? Effect.void,
+          }),
+        ),
+      );
+
+      assert.equal(turns.length, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect(
+  "fails and terminalizes a restored Keep working run if interactionMode changes during openSession",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const databaseLayer = Layer.succeed(SqlClient.SqlClient, sql);
+      let onOpenSessionHook: (() => Effect.Effect<void>) | undefined;
+
+      const seeded = yield* Effect.gen(function* () {
+        const result = yield* seedAcceptedKeepWorkingStart();
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        return result;
+      }).pipe(Effect.provide(makeHarness(turns, { databaseLayer })));
+
+      yield* Effect.gen(function* () {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        onOpenSessionHook = () =>
+          orchestrator
+            .dispatch({
+              type: "thread.interaction-mode.set",
+              commandId: CommandId.make("command:change-interaction-mode-during-open"),
+              threadId,
+              interactionMode: "plan",
+            })
+            .pipe(Effect.orDie, Effect.asVoid);
+        yield* worker.drain();
+        const projection = yield* projections.getThreadProjection(threadId);
+        const run = projection.runs.find((candidate) => candidate.id === seeded.acceptedRun.id);
+        const attempt = projection.attempts.find(
+          (candidate) => candidate.id === seeded.acceptedRun.activeAttemptId,
+        );
+        const rootNode = projection.nodes.find(
+          (candidate) => candidate.id === seeded.acceptedRun.rootNodeId,
+        );
+        assert.equal(projection.thread.interactionMode, "plan");
+        assert.equal(run?.status, "failed");
+        assert.equal(attempt?.status, "failed");
+        assert.equal(rootNode?.status, "failed");
+      }).pipe(
+        Effect.provide(
+          makeHarness(turns, {
+            databaseLayer,
+            onOpenSession: () => onOpenSessionHook?.() ?? Effect.void,
+          }),
+        ),
+      );
+
+      assert.equal(turns.length, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);
+
+it.effect(
+  "interrupts a restored Keep working run and releases its Autopilot slot on ordinary Stop during openSession",
+  () => {
+    const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+    return Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const databaseLayer = Layer.succeed(SqlClient.SqlClient, sql);
+      const pilot = new Autopilot();
+      let observedRunningInOpenSession = 0;
+      let onOpenSessionHook: (() => Effect.Effect<void>) | undefined;
+      const hostResourcesLayer = Layer.succeed(
+        HostResources,
+        HostResources.of({
+          autopilot: pilot,
+          pressure: Stream.never,
+          readPressure: Effect.succeed(CALM_HOST_PRESSURE),
+          read: Effect.succeed({
+            sampledAt: Date.parse(at),
+            cpuCount: 8,
+            cpuUtilization: 0.2,
+            totalMemoryBytes: 16 * 2 ** 30,
+            availableMemoryBytes: 8 * 2 ** 30,
+            diskFreeBytes: null,
+            diskTotalBytes: null,
+          }),
+        }),
+      );
+
+      const seeded = yield* Effect.gen(function* () {
+        const result = yield* seedAcceptedKeepWorkingStart();
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        return result;
+      }).pipe(Effect.provide(makeHarness(turns, { databaseLayer })));
+
+      yield* Effect.gen(function* () {
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        onOpenSessionHook = () =>
+          Effect.sync(() => {
+            observedRunningInOpenSession = pilot.snapshot.running;
+          }).pipe(
+            Effect.andThen(
+              orchestrator
+                .dispatch({
+                  type: "run.interrupt",
+                  commandId: CommandId.make("command:stop-during-open"),
+                  threadId,
+                  runId: seeded.acceptedRun.id,
+                  reason: "Stopped by user during openSession",
+                })
+                .pipe(Effect.orDie, Effect.asVoid),
+            ),
+          );
+        yield* worker.drain();
+        const projection = yield* projections.getThreadProjection(threadId);
+        const run = projection.runs.find((candidate) => candidate.id === seeded.acceptedRun.id);
+        const attempt = projection.attempts.find(
+          (candidate) => candidate.id === seeded.acceptedRun.activeAttemptId,
+        );
+        const rootNode = projection.nodes.find(
+          (candidate) => candidate.id === seeded.acceptedRun.rootNodeId,
+        );
+        assert.equal(observedRunningInOpenSession, 1);
+        assert.equal(run?.status, "interrupted");
+        assert.equal(attempt?.status, "interrupted");
+        assert.equal(rootNode?.status, "interrupted");
+        assert.equal(pilot.snapshot.running, 0);
+        assert.equal(pilot.snapshot.parked, 0);
+      }).pipe(
+        Effect.provide(
+          makeHarness(turns, {
+            databaseLayer,
+            onOpenSession: () => onOpenSessionHook?.() ?? Effect.void,
+          }).pipe(Layer.provide(hostResourcesLayer)),
+        ),
+      );
+
+      assert.equal(turns.length, 0);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory));
+  },
+);

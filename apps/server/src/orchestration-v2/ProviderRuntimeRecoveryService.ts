@@ -1262,7 +1262,8 @@ export const make = Effect.gen(function* () {
       ),
     );
     // After the drain, which cancels every unsettled provider start. A crash before this write
-    // leaves the run unstarted, so the next recovery sends it again.
+    // lets the next recovery resend unattended runs, while ambiguous cancelled Keep working starts
+    // stay refused.
     if (resends.length > 0) {
       yield* eventSink
         .writeWithEffects({ events: [], effects: resends })

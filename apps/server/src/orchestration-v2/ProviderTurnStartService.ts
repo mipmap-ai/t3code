@@ -3245,6 +3245,9 @@ export const layer: Layer.Layer<
         const launchNow = yield* DateTime.now;
         const allowed =
           freshThread !== null &&
+          freshThread.runtimeMode === projection.thread.runtimeMode &&
+          freshThread.interactionMode === projection.thread.interactionMode &&
+          freshThread.worktreePath === projection.thread.worktreePath &&
           (yield* verifyRestoredKeepWorkingLaunch({
             thread: freshThread,
             run,
