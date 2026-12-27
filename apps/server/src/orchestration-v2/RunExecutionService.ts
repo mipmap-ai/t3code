@@ -2040,6 +2040,11 @@ export const layer: Layer.Layer<
                 runId: input.run.id,
                 activeAttemptId: input.attempt.id,
                 expectedStatus: (yield* Ref.get(terminalEvent))?.status ?? ("running" as const),
+                guardProviderWork: {
+                  threadId: input.run.threadId,
+                  runId: input.run.id,
+                  ordinal: input.run.ordinal,
+                },
               }
             : undefined;
           const storedEvents = yield* providerEventIngestor.ingestNormalized({
@@ -2063,7 +2068,6 @@ export const layer: Layer.Layer<
               ? {
                   writeIfRunCurrent: {
                     ...runGuard,
-                    guardProviderWork: Boolean(work),
                     unlessInterruptRequested: {
                       requestId: idAllocator.derive.runSignalTurnItem({
                         runId: input.run.id,
@@ -2108,7 +2112,7 @@ export const layer: Layer.Layer<
               return (yield* providerEventIngestor.ingestNormalized({
                 ...destination,
                 event: safe,
-                settleActiveWork: true,
+                settleActiveWork: runGuard.guardProviderWork,
               })).length;
           }
           if (

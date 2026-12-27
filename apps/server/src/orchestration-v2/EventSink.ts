@@ -147,6 +147,12 @@ type EffectCancellation = Omit<
   "threadId"
 >;
 
+export interface ProviderWorkOwner {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly ordinal: number;
+}
+
 export interface EventSinkV2Shape {
   readonly disarmKeepWorking: (threadId: ThreadId) => Effect.Effect<void, EventSinkWriteError>;
   /** Items that are not provider snapshots, such as a consumer's own control items, never batch. */
@@ -207,7 +213,7 @@ export interface EventSinkV2Shape {
     readonly activeAttemptId: RunAttemptId;
     readonly expectedStatus: OrchestrationV2Run["status"];
     /** A resumed child or tool may change owners while a provider update waits. */
-    readonly guardProviderWork?: boolean;
+    readonly guardProviderWork?: ProviderWorkOwner;
     /** Also refuse while this run interrupt request is stored without its result. */
     readonly unlessInterruptRequested?: {
       readonly requestId: OrchestrationV2TurnItem["id"];
@@ -254,6 +260,7 @@ export interface EventSinkV2Shape {
   >;
   /** Commits only if the stored turn item still equals expected. */
   readonly writeIfTurnItemUnchanged: (input: {
+    readonly guardProviderWork?: ProviderWorkOwner;
     readonly expected: OrchestrationV2TurnItem;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<
@@ -265,6 +272,7 @@ export interface EventSinkV2Shape {
   >;
   /** Commits only if the stored subagent still equals expected. */
   readonly writeIfSubagentUnchanged: (input: {
+    readonly guardProviderWork?: ProviderWorkOwner;
     readonly expected: OrchestrationV2Subagent;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
   }) => Effect.Effect<
@@ -960,28 +968,46 @@ const layerBase: Layer.Layer<
         : effectOutbox.cancelUnsettled({ threadId, ...cancellation });
 
     const ownsProviderWork = Effect.fnUntraced(function* (
-      input: Parameters<EventSinkV2Shape["writeIfRunCurrent"]>[0],
-      ordinal: number,
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      input: ProviderWorkOwner,
     ) {
-      const event = input.events[0];
-      if (input.events.length !== 1 || !event) return false;
+      const event = events[0];
+      if (events.length !== 1 || !event) return false;
+      // Nested workflow members have no run id. A newer turn can resume
+      // their coordinator while a previous turn is waiting for a decision.
+      if (event.threadId !== input.threadId) {
+        const newer = yield* sql`
+          WITH RECURSIVE parents(thread_id, run_id) AS (
+            SELECT thread_id, run_id FROM orchestration_v2_projection_subagents
+            WHERE child_thread_id = ${event.threadId}
+            UNION
+            SELECT task.thread_id, task.run_id
+            FROM parents JOIN orchestration_v2_projection_subagents AS task
+              ON task.child_thread_id = parents.thread_id
+            WHERE parents.thread_id <> ${input.threadId}
+          )
+          SELECT 1 FROM parents JOIN orchestration_v2_projection_runs AS r ON r.run_id = parents.run_id
+          WHERE r.thread_id = ${input.threadId} AND r.ordinal > ${input.ordinal}
+          LIMIT 1
+        `;
+        if (newer.length > 0) return false;
+      }
       const work =
         event.type === "subagent.updated"
           ? sql`SELECT run_id FROM orchestration_v2_projection_subagents WHERE subagent_id = ${event.payload.id}`
           : event.type === "turn-item.updated"
             ? sql`SELECT run_id FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${event.payload.id}`
             : undefined;
-      if (!work) return false;
+      if (!work) return true;
       const [owner] = yield* sql<{ run_id: string | null; ordinal: number | null }>`
         SELECT work.run_id, owner.ordinal FROM (${work}) AS work
         LEFT JOIN orchestration_v2_projection_runs AS owner ON owner.run_id = work.run_id
       `;
       return (
         !owner ||
-        // Workflow members and their tools can belong to a child thread without a run.
         owner.run_id === null ||
         owner.run_id === input.runId ||
-        (owner.ordinal !== null && owner.ordinal < ordinal)
+        (owner.ordinal !== null && owner.ordinal < input.ordinal)
       );
     });
 
@@ -998,12 +1024,11 @@ const layerBase: Layer.Layer<
           [input.threadId, ...projectedThreadIds(input.events)],
           Effect.gen(function* () {
             const rows = yield* sql<{
-              readonly ordinal: number;
               readonly status: string;
               readonly active_attempt_id: string | null;
             }>`
             SELECT
-              ordinal, status,
+              status,
               json_extract(payload_json, '$.activeAttemptId') AS active_attempt_id
             FROM orchestration_v2_projection_runs
             WHERE run_id = ${input.runId}
@@ -1015,7 +1040,8 @@ const layerBase: Layer.Layer<
               current === undefined ||
               current.status !== input.expectedStatus ||
               current.active_attempt_id !== input.activeAttemptId ||
-              (input.guardProviderWork && !(yield* ownsProviderWork(input, current.ordinal)))
+              (input.guardProviderWork &&
+                !(yield* ownsProviderWork(input.events, input.guardProviderWork)))
             ) {
               return {
                 committed: false as const,
@@ -1133,12 +1159,16 @@ const layerBase: Layer.Layer<
       readStoredPayload: Effect.Effect<ReadonlyArray<{ readonly payload_json: string }>, E>,
       expectedJson: string,
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      guardProviderWork?: ProviderWorkOwner,
     ) =>
       commitThenPublish(
         projectedThreadIds(events),
         Effect.gen(function* () {
           const rows = yield* readStoredPayload;
-          if (rows[0]?.payload_json !== expectedJson) {
+          if (
+            rows[0]?.payload_json !== expectedJson ||
+            (guardProviderWork && !(yield* ownsProviderWork(events, guardProviderWork)))
+          ) {
             return {
               committed: false as const,
               storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -1193,6 +1223,7 @@ const layerBase: Layer.Layer<
         `,
         expectedJson,
         input.events,
+        input.guardProviderWork,
       );
     });
 
@@ -1213,6 +1244,7 @@ const layerBase: Layer.Layer<
         `,
         expectedJson,
         input.events,
+        input.guardProviderWork,
       );
     });
 

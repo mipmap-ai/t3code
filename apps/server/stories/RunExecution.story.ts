@@ -9,11 +9,14 @@ import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Quiescence from "@t3tools/shared/Quiescence";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CodexAppServerRequestError } from "effect-codex-app-server/errors";
 import { vi } from "vite-plus/test";
+import * as CompletionPolicy from "../src/provider/completionPolicy.ts";
 import * as McpAppModelContext from "../src/mcpApps/McpAppModelContext.ts";
 
 const withPolicy = Effect.fn("RunExecution.withPolicy")(
@@ -247,6 +250,64 @@ describe("Spec: Run Execution", () => {
         ),
       );
     },
+  );
+
+  it.effect.each(["running", "completed"] as const)(
+    "a delayed check cannot overwrite a nested member resumed by a newer run (%s)",
+    (status) =>
+      Effect.gen(function* () {
+        const release = yield* Deferred.make<void>();
+        let checking = false;
+        using _policy = vi.spyOn(CompletionPolicy, "makeCompletionPolicy").mockReturnValue(
+          Effect.succeed(({ text }) => {
+            if (!text.includes("First report")) return Effect.succeed("allow");
+            checking = true;
+            return Deferred.await(release).pipe(Effect.as("allow" as const));
+          }),
+        );
+        const root = Thread.ref("resume-root");
+        const parent = Thread.ref("resume-coordinator");
+        const member = Thread.ref("resume-member");
+        const start = Provider.nativeChild(root, {
+          child: parent,
+          status: "running",
+          members: [member],
+        });
+        const report = (result?: string) =>
+          Provider.nativeChild(root, {
+            child: member,
+            parent,
+            status: result ? "completed" : "running",
+            ...(result && { result }),
+          });
+        yield* story(
+          Story.runningTurn(root, "review"),
+          Story.emit(start),
+          Story.emit(report()),
+          Story.emit(Provider.turnCompleted(root)),
+          Story.emit(Provider.noWait(report("First report"))),
+          Story.when(Thread.send(root, "continue")),
+          Story.turnStarts(root),
+          Story.emit(start),
+          Story.emit(report()),
+          ...(status === "completed" ? [Story.emit(report("Second report"))] : []),
+          Story.projection(parent, () => {
+            assert.isTrue(checking);
+            Deferred.doneUnsafe(release, Exit.void);
+          }),
+          Story.emit(Provider.assistantMessage(root, "Reviewing")),
+          Story.projection(parent, (p) => {
+            assert.equal(p.subagents[0]?.status, status);
+            assert.equal(p.subagents[0]?.result, status === "completed" ? "Second report" : null);
+          }),
+          Story.events(parent, (events) =>
+            assert.notInclude(JSON.stringify(events), "First report"),
+          ),
+          ...(status === "running" ? [Story.emit(report("Second report"))] : []),
+          Story.emit(Provider.nativeChild(root, { child: parent, status: "completed" })),
+          Story.emit(Provider.turnCompleted(root)),
+        ).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
+      }),
   );
 
   it.effect("ignores a superseded child result while another run is active", () => {

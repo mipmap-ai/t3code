@@ -1783,7 +1783,7 @@ it.layer(layerTest)("EventSinkV2 streaming, guards, and atomicity", (it) => {
         runId: first.id,
         activeAttemptId,
         expectedStatus: "completed",
-        guardProviderWork: true,
+        guardProviderWork: { threadId, runId: first.id, ordinal: first.ordinal },
         events: [
           turnItemUpdatedEvent("delayed", { ...item, runId: first.id, status: "completed" }),
         ],

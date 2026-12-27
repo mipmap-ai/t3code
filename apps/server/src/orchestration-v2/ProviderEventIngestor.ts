@@ -230,7 +230,7 @@ export interface ProviderEventIngestorV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error>;
   readonly ingestNormalized: (
     input: ProviderEventIngestInput & {
-      readonly settleActiveWork?: boolean;
+      readonly settleActiveWork?: EventSink.ProviderWorkOwner;
       readonly writeIfRunCurrent?: Pick<
         Parameters<EventSink.EventSinkV2Shape["writeIfRunCurrent"]>[0],
         | "runId"
@@ -978,7 +978,11 @@ export const layer: Layer.Layer<
                 )
                   return [];
                 return (yield* eventSink
-                  .writeIfSubagentUnchanged({ expected, events })
+                  .writeIfSubagentUnchanged({
+                    expected,
+                    events,
+                    guardProviderWork: input.settleActiveWork,
+                  })
                   .pipe(retryLockTimeout, Effect.mapError(mapWriteError))).storedEvents;
               }
               if (event.type !== "turn-item.updated") return [];
@@ -995,7 +999,11 @@ export const layer: Layer.Layer<
               )
                 return [];
               return (yield* eventSink
-                .writeIfTurnItemUnchanged({ expected, events })
+                .writeIfTurnItemUnchanged({
+                  expected,
+                  events,
+                  guardProviderWork: input.settleActiveWork,
+                })
                 .pipe(retryLockTimeout, Effect.mapError(mapWriteError))).storedEvents;
             }
             if (input.writeIfProviderThreadOwner !== undefined) {
