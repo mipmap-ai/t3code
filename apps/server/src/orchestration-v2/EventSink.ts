@@ -973,21 +973,19 @@ const layerBase: Layer.Layer<
     ) {
       const event = events[0];
       if (events.length !== 1 || !event) return false;
-      // Nested workflow members have no run id. A newer turn can resume
-      // their coordinator while a previous turn is waiting for a decision.
-      if (event.threadId !== input.threadId) {
+      // A nested payload can have no run id. Its event envelope still records
+      // the root run. Resuming a coordinator need not update all its members.
+      if (event.threadId !== input.threadId && "id" in event.payload) {
         const newer = yield* sql`
-          WITH RECURSIVE parents(thread_id, run_id) AS (
-            SELECT thread_id, run_id FROM orchestration_v2_projection_subagents
-            WHERE child_thread_id = ${event.threadId}
-            UNION
-            SELECT task.thread_id, task.run_id
-            FROM parents JOIN orchestration_v2_projection_subagents AS task
-              ON task.child_thread_id = parents.thread_id
-            WHERE parents.thread_id <> ${input.threadId}
-          )
-          SELECT 1 FROM parents JOIN orchestration_v2_projection_runs AS r ON r.run_id = parents.run_id
+          SELECT 1 FROM orchestration_v2_projection_runs AS r
           WHERE r.thread_id = ${input.threadId} AND r.ordinal > ${input.ordinal}
+            AND EXISTS (
+              SELECT 1 FROM orchestration_events AS e
+              WHERE e.application_event_version = 2 AND e.aggregate_kind = 'thread'
+                AND e.stream_id = ${event.threadId} AND e.event_type = ${event.type}
+                AND json_extract(e.metadata_json, '$.runId') = r.run_id
+                AND json_extract(e.payload_json, '$.id') = ${event.payload.id}
+            )
           LIMIT 1
         `;
         if (newer.length > 0) return false;

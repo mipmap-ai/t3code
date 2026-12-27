@@ -252,19 +252,28 @@ describe("Spec: Run Execution", () => {
     },
   );
 
-  it.effect.each(["running", "completed"] as const)(
-    "a delayed check cannot overwrite a nested member resumed by a newer run (%s)",
+  const withDelayedReport = Effect.fn("RunExecution.withDelayedReport")(function* <A, E, R>(
+    run: (release: () => void) => Effect.Effect<A, E, R>,
+  ) {
+    const release = yield* Deferred.make<void>();
+    let checking = false;
+    using _policy = vi.spyOn(CompletionPolicy, "makeCompletionPolicy").mockReturnValue(
+      Effect.succeed(({ text }) => {
+        if (!text.includes("First report")) return Effect.succeed("allow");
+        checking = true;
+        return Deferred.await(release).pipe(Effect.as("allow" as const));
+      }),
+    );
+    yield* run(() => {
+      assert.isTrue(checking);
+      Deferred.doneUnsafe(release, Exit.void);
+    }).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
+  });
+
+  it.effect.each(["running", "completed", "untouched"] as const)(
+    "a delayed check respects changes to the individual workflow member (%s)",
     (status) =>
-      Effect.gen(function* () {
-        const release = yield* Deferred.make<void>();
-        let checking = false;
-        using _policy = vi.spyOn(CompletionPolicy, "makeCompletionPolicy").mockReturnValue(
-          Effect.succeed(({ text }) => {
-            if (!text.includes("First report")) return Effect.succeed("allow");
-            checking = true;
-            return Deferred.await(release).pipe(Effect.as("allow" as const));
-          }),
-        );
+      withDelayedReport((release) => {
         const root = Thread.ref("resume-root");
         const parent = Thread.ref("resume-coordinator");
         const member = Thread.ref("resume-member");
@@ -280,7 +289,7 @@ describe("Spec: Run Execution", () => {
             status: result ? "completed" : "running",
             ...(result && { result }),
           });
-        yield* story(
+        return story(
           Story.runningTurn(root, "review"),
           Story.emit(start),
           Story.emit(report()),
@@ -289,24 +298,78 @@ describe("Spec: Run Execution", () => {
           Story.when(Thread.send(root, "continue")),
           Story.turnStarts(root),
           Story.emit(start),
-          Story.emit(report()),
+          ...(status === "untouched" ? [] : [Story.emit(report())]),
           ...(status === "completed" ? [Story.emit(report("Second report"))] : []),
-          Story.projection(parent, () => {
-            assert.isTrue(checking);
-            Deferred.doneUnsafe(release, Exit.void);
-          }),
+          Story.projection(parent, release),
           Story.emit(Provider.assistantMessage(root, "Reviewing")),
           Story.projection(parent, (p) => {
-            assert.equal(p.subagents[0]?.status, status);
-            assert.equal(p.subagents[0]?.result, status === "completed" ? "Second report" : null);
+            assert.equal(p.subagents[0]?.status, status === "running" ? "running" : "completed");
+            assert.equal(
+              p.subagents[0]?.result,
+              status === "untouched"
+                ? "First report"
+                : status === "completed"
+                  ? "Second report"
+                  : null,
+            );
           }),
-          Story.events(parent, (events) =>
-            assert.notInclude(JSON.stringify(events), "First report"),
-          ),
+          Story.events(parent, (events) => {
+            if (status !== "untouched") assert.notInclude(JSON.stringify(events), "First report");
+          }),
           ...(status === "running" ? [Story.emit(report("Second report"))] : []),
           Story.emit(Provider.nativeChild(root, { child: parent, status: "completed" })),
           Story.emit(Provider.turnCompleted(root)),
-        ).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
+        );
+      }),
+  );
+
+  it.effect.each(["no reply", "distinct id", "same id"] as const)(
+    "a delayed child reply survives unless the newer run replaced it (%s)",
+    (replacement) =>
+      withDelayedReport((release) => {
+        const root = Thread.ref("reply-root");
+        const child = Thread.ref("reply-child");
+        const start = Provider.nativeChild(root, { child, status: "running" });
+        const reply = (id: string, text: string) =>
+          Provider.assistantSnapshot(root, { id, child, text, streaming: false });
+        return story(
+          Story.runningTurn(root, "review"),
+          Story.emit(start),
+          Story.emit(Provider.turnCompleted(root)),
+          Story.emit(Provider.noWait(reply("first", "First report"))),
+          ...(replacement === "no reply"
+            ? []
+            : [
+                Story.emit(
+                  Provider.noWait(Provider.nativeChild(root, { child, status: "completed" })),
+                ),
+              ]),
+          Story.when(Thread.send(root, "continue")),
+          Story.turnStarts(root),
+          Story.emit(start),
+          ...(replacement === "no reply"
+            ? []
+            : [Story.emit(reply(replacement === "same id" ? "first" : "second", "Second report"))]),
+          Story.projection(child, release),
+          Story.emit(Provider.assistantMessage(root, "Reviewing")),
+          Story.emit(Provider.nativeChild(root, { child, status: "completed" })),
+          Story.emit(Provider.turnCompleted(root)),
+          Story.runs(root, ["completed", "completed"]),
+          Story.projection(child, (p) => {
+            assert.equal(
+              messageText(p, "first"),
+              replacement === "same id" ? "Second report" : "First report",
+            );
+            assert.equal(
+              messageText(p, "second"),
+              replacement === "distinct id" ? "Second report" : undefined,
+            );
+            assert.sameMembers(
+              p.turnItems.flatMap((item) => (item.type === "assistant_message" ? [item.text] : [])),
+              p.messages.map((message) => message.text),
+            );
+          }),
+        );
       }),
   );
 
