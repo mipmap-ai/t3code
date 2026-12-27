@@ -16,6 +16,7 @@ import {
   isT3McpServer,
 } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { isCompletionPolicyVariable } from "@t3tools/shared/completionPolicyEnvironment";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 
@@ -35,7 +36,16 @@ export function resolveAgentTools(
   );
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
-    .map(([name, server]) => ({ name, transport: server.transport }))
+    .map(([name, { transport }]) => ({
+      name,
+      transport:
+        transport.type === "stdio"
+          ? {
+              ...transport,
+              env: transport.env.filter((entry) => !isCompletionPolicyVariable(entry.name)),
+            }
+          : transport,
+    }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
   // A server T3 itself gives the agent has its own switch; the list only reaches the agent's own.
   const agentServersOff = settings.disabledAgentMcpServers.filter(

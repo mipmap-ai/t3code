@@ -168,6 +168,10 @@
       "types": "./src/appImageRuntimeEnv.ts",
       "import": "./src/appImageRuntimeEnv.ts"
     },
+    "./completionPolicyEnvironment": {
+      "types": "./src/completionPolicyEnvironment.ts",
+      "import": "./src/completionPolicyEnvironment.ts"
+    },
     "./windowsSystem": {
       "types": "./src/windowsSystem.ts",
       "import": "./src/windowsSystem.ts"

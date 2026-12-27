@@ -9,6 +9,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { removeCompletionPolicyVariables } from "@t3tools/shared/completionPolicyEnvironment";
 
 // The SDK's own placeholder grammar: `${env:NAME}`, `${NAME}` and `${NAME:-default}`.
 const PLACEHOLDER_PATTERN = /\$\{(?:env:([A-Za-z_][A-Za-z0-9_]*)|([^:}]+)(?::-([^}]*))?)\}/g;
@@ -170,6 +171,7 @@ export const cursorWorkspaceMcpServers = Effect.fn("cursorWorkspaceMcpServers")(
       ) {
         disabled ??= yield* loadDisabled;
         if (disabled.has(name)) continue;
+        if (server.env !== undefined) removeCompletionPolicyVariables(server.env);
         servers[name] = { ...server, cwd: server.cwd ?? projectRoot } as McpServerConfig;
       }
     }

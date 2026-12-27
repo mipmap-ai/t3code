@@ -103,6 +103,47 @@ describe("isEntrypoint", () => {
 });
 
 describe("t3 CLI", () => {
+  it.each([true, false])("keeps the startup policy private and fixed (enabled: %s)", (enabled) => {
+    const dir = makeTempDir();
+    try {
+      const probe = NodePath.join(dir, "probe.mjs");
+      const config = new URL("./provider/completionPolicyConfig.ts", import.meta.url);
+      NodeFS.writeFileSync(
+        probe,
+        `
+        import { execFileSync } from "node:child_process";
+        import { completionPolicyConfigFor } from ${JSON.stringify(config.href)};
+        process.on("exit", () => {
+          const names = ["T3CODE_COMPLETION_POLICY", "T3CODE_COMPLETION_POLICY_VERSION"];
+          const check = "if (" + JSON.stringify(names) + ".some(k => k in process.env)) process.exit(1)";
+          execFileSync(process.execPath, ["-e", check], { env: { ...process.env } });
+          const config = completionPolicyConfigFor({ T3CODE_COMPLETION_POLICY: "override" });
+          if (config.command !== ${enabled ? '"policy"' : "undefined"} || config.version !== "2") {
+            process.exitCode = 1;
+          }
+        });
+      `,
+      );
+      const result = NodeChildProcess.spawnSync(
+        process.execPath,
+        ["--import", NodeURL.pathToFileURL(probe).href, binPath, "serve", "--help"],
+        {
+          cwd: dir,
+          env: {
+            ...process.env,
+            HOME: dir,
+            T3CODE_HOME: dir,
+            T3CODE_COMPLETION_POLICY: enabled ? "policy" : undefined,
+            T3CODE_COMPLETION_POLICY_VERSION: "2",
+          },
+        },
+      );
+      expect(result.status).toBe(0);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reports an unexpected failure on stderr, so --json stdout stays empty", () => {
     const dir = makeTempDir();
     try {

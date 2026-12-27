@@ -2260,7 +2260,11 @@ it.layer(
       yield* manager.open(
         openInput({
           terminalId: "explicit",
-          env: { TMUX_PANE: "%9", T3CODE_THREAD_ID: "client-thread" },
+          env: {
+            TMUX_PANE: "%9",
+            T3CODE_THREAD_ID: "client-thread",
+            T3CODE_COMPLETION_POLICY: "override",
+          },
         }),
       );
       const spawnInput = ptyAdapter.spawnInputs[0];
@@ -2278,6 +2282,7 @@ it.layer(
       expect(spawnInput.env.ZELLIJ_SESSION_NAME).toBeUndefined();
       expect(spawnInput.env.ZELLIJ_CONFIG_DIR).toBe("/home/user/.config/zellij");
       expect(ptyAdapter.spawnInputs[1]?.env.TMUX_PANE).toBe("%9");
+      expect(ptyAdapter.spawnInputs[1]?.env).not.toHaveProperty("T3CODE_COMPLETION_POLICY");
     }),
   );
 

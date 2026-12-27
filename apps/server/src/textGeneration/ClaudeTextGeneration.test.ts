@@ -180,7 +180,12 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         yield* fs.writeFileString(
           path.join(home, "settings.json"),
           JSON.stringify({
-            env: { ENDPOINT: "user", SHARED: "user" },
+            env: {
+              ENDPOINT: "user",
+              SHARED: "user",
+              T3CODE_COMPLETION_POLICY: "user",
+              t3code_completion_policy_version: "2",
+            },
             permissions: { allow: ["Bash(touch:*)"], deny: ["Read(./private/**)"] },
           }),
         );

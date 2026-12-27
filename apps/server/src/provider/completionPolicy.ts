@@ -11,6 +11,8 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { completionPolicyConfigFor } from "./completionPolicyConfig.ts";
+
 const Request = Schema.Struct({
   version: Schema.Literal(1),
   cwd: Schema.String,
@@ -38,10 +40,7 @@ export type CompletionPolicy = (input: CompletionPolicyInput) => Effect.Effect<D
 const decisionPattern =
   /^[ \t\r\n]*\{[ \t\r\n]*"decision"[ \t\r\n]*:[ \t\r\n]*"(allow|verified|withhold)"[ \t\r\n]*\}[ \t\r\n]*$/u;
 
-const completionPolicyConfig = Effect.map(HostProcess.Environment, (env) => ({
-  command: env.T3CODE_COMPLETION_POLICY,
-  version: env.T3CODE_COMPLETION_POLICY_VERSION ?? "1",
-}));
+const completionPolicyConfig = Effect.map(HostProcess.Environment, completionPolicyConfigFor);
 export const completionPolicyEnabled = Effect.map(
   completionPolicyConfig,
   ({ command }) => command !== undefined,
