@@ -101,6 +101,7 @@ export const keepWorkingReviewChanged = (
     AND stream_id = ${threadId} AND sequence > ${afterSequence}
     AND event_type IN (
       'runtime-request.updated', 'subagent.updated', 'thread.metadata-updated',
+      'turn-item.updated', 'checkpoint.captured',
       'thread.runtime-mode-updated', 'thread.interaction-mode-updated',
       'thread.model-selection-updated', 'thread.provider-switched',
       'thread.tool-overrides-updated'

@@ -9,6 +9,7 @@ import {
   RuntimeRequestId,
   ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
   GuestMessageId,
   KeepWorkingError,
   KeepWorkingSetInput,
@@ -31,6 +32,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -148,6 +150,142 @@ const readThread = Effect.gen(function* () {
     "runs",
   ]);
 });
+
+it.effect.each(["no edit", "other file", "requested file", "status", "steer"] as const)(
+  "requires a real check after two DONE replies with %s",
+  (scenario) => {
+    const prompts: string[] = [];
+    return Effect.gen(function* () {
+      yield* seed;
+      const now = yield* DateTime.now;
+      const run = makeRun(threadId, RunId.make("run:initial"), now);
+      const sink = yield* EventSink.EventSinkV2;
+      yield* sink.write({
+        events: [
+          messageUpdatedEvent(
+            "event:explicit-request",
+            makeMessage(threadId, run.userMessageId, now, {
+              runId: run.id,
+              role: "user",
+              text: "Fix the parser. Change only parser.ts. Run the parser tests.",
+            }),
+          ),
+        ],
+      });
+      if (scenario === "status") yield* appendDirect(["Continue.", "Any update?"]);
+      if (scenario === "steer") {
+        yield* sink.write({
+          events: [
+            messageUpdatedEvent(
+              "event:steer",
+              makeMessage(
+                threadId,
+                MessageId.make("message:steer"),
+                DateTime.add(now, { seconds: 1 }),
+                {
+                  runId: run.id,
+                  role: "user",
+                  text: "Keep going.",
+                },
+              ),
+            ),
+          ],
+        });
+      }
+      if (scenario !== "no edit") {
+        yield* sink.write({
+          events: [
+            turnItemUpdatedEvent("event:edit", {
+              type: "file_change",
+              fileName: scenario === "other file" ? "unrelated.ts" : "parser.ts",
+              id: TurnItemId.make("item:edit"),
+              threadId,
+              runId: run.id,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: ProviderTurnId.make("turn:edit"),
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              additions: 1,
+              diffStr: "private fixture contents",
+            }),
+          ],
+        });
+      }
+      const afterSequence = yield* sink.latestSequence();
+      const control = yield* enable;
+      yield* TestClock.adjust("10 seconds");
+      yield* sink
+        .stream({ afterSequence, eventType: "run.created" })
+        .pipe(Stream.take(1), Stream.runDrain);
+      const { messages, runs } = yield* readThread;
+      assert.equal(prompts.length, 2);
+      assert.notInclude(prompts.join(" "), "private fixture contents");
+      assert.notInclude(prompts.join(" "), "unrelated.ts");
+      const snapshot = yield* control.get({ threadId });
+      assert.notEqual(snapshot.status, "complete");
+      assert.equal(runs.length, scenario === "status" ? 4 : 2, JSON.stringify(snapshot));
+      const automatic = messages.filter((message) => message.creationSource === "server");
+      assert.lengthOf(automatic, 1);
+      assert.include(automatic[0]!.text, "Independently check the original artifacts");
+      if (scenario !== "requested file" && scenario !== "other file") return;
+      const checkRun = runs.at(-1)!;
+      const later = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          turnItemUpdatedEvent("event:test", {
+            type: "command_execution",
+            id: TurnItemId.make("item:test"),
+            threadId,
+            runId: checkRun.id,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: ProviderTurnId.make("turn:check"),
+            nativeItemRef: { driver: TEST_PROVIDER_DRIVER, nativeId: "test", strength: "strong" },
+            parentItemId: null,
+            ordinal: 4,
+            status: "completed",
+            title: null,
+            startedAt: later,
+            completedAt: later,
+            updatedAt: later,
+            input: "node --test parser.test.ts",
+            exitCode: 0,
+            output: "1 passed",
+          }),
+          runEvent(
+            "event:checked",
+            "run.updated",
+            { ...checkRun, status: "completed", startedAt: later, completedAt: later },
+            later,
+          ),
+        ],
+      });
+      yield* TestClock.adjust("10 seconds");
+      const afterCheck = yield* control.get({ threadId });
+      assert.equal(prompts.length, 4);
+      assert.equal(
+        afterCheck.status === "complete",
+        scenario === "requested file",
+        JSON.stringify(afterCheck),
+      );
+      if (scenario === "other file") assert.include(prompts.at(-1)!, "Provider change · other");
+    }).pipe(
+      Effect.provide(
+        runtime((prompt) => {
+          prompts.push(prompt);
+          return Effect.succeed("DONE I fixed the parser and the tests passed.");
+        }),
+      ),
+    );
+  },
+);
 
 it.effect("services another thread while a slow review holds one of four slots", () => {
   const other = ThreadId.make("thread:other");
