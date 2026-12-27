@@ -153,6 +153,7 @@ const make = Effect.gen(function* () {
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const canImportMessage = yield* ImportedHistory.canImportMessage;
   const ceiling = settingsService.managedPolicy?.limits?.maxRuntimeMode;
   const importRecentAgentThreads = Effect.fn("importRecentAgentThreadsV2")(function* (
     input: AgentSessionImportInput,
@@ -296,12 +297,25 @@ const make = Effect.gen(function* () {
                   "messages",
                   "runs",
                 ]);
-                const changed = thread.messages.flatMap((message, index) =>
-                  stored[index]?.role === message.role && stored[index]?.text === message.text
-                    ? []
-                    : messageEvents({ threadId, index, message }),
-                );
-                if (changed.length === 0 && stored.length === thread.messages.length) return true;
+                // Skipping an unverified reply must not shift the id of a later user message.
+                const byId = canImportMessage("assistant")
+                  ? undefined
+                  : new Map(stored.map((message) => [message.id, message]));
+                const changed = thread.messages.flatMap((message, index) => {
+                  if (!canImportMessage(message.role)) return [];
+                  const previous =
+                    byId === undefined
+                      ? stored[index]
+                      : byId.get(ImportedHistory.importedMessageId(threadId, index));
+                  if (previous?.role === message.role && previous.text === message.text) return [];
+                  if (previous && !canImportMessage(previous.role)) return [];
+                  return messageEvents({ threadId, index, message });
+                });
+                if (
+                  changed.length === 0 &&
+                  (byId !== undefined || stored.length === thread.messages.length)
+                )
+                  return true;
                 if (runs.length > 0) {
                   // Turns run here shift positions against a capped transcript window, so match
                   // by content: only a transcript message the thread lacks counts as skipped.
@@ -311,6 +325,7 @@ const make = Effect.gen(function* () {
                     unmatched.set(key, (unmatched.get(key) ?? 0) + 1);
                   }
                   const holdsAll = thread.messages.every(({ role, text }) => {
+                    if (!canImportMessage(role)) return true;
                     const key = `${role}:${text}`;
                     const left = unmatched.get(key) ?? 0;
                     unmatched.set(key, left - 1);
@@ -436,7 +451,7 @@ const make = Effect.gen(function* () {
                 ]
               : []),
             ...thread.messages.flatMap((message, index) =>
-              messageEvents({ threadId, index, message }),
+              canImportMessage(message.role) ? messageEvents({ threadId, index, message }) : [],
             ),
             {
               id: EventId.make(`${IMPORT_EVENT_PREFIX}:provider-thread:${providerThreadId}`),
@@ -599,7 +614,7 @@ const make = Effect.gen(function* () {
         : [],
     );
     // Loading the session can take a while, and the thread is usable meanwhile.
-    return yield* commit(messages);
+    return yield* commit(messages.filter((message) => canImportMessage(message.role)));
   });
 
   return { importRecentAgentThreads, importNativeHistory };

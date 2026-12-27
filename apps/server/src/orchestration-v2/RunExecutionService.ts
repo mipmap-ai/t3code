@@ -1,3 +1,6 @@
+import { makeCompletionPolicy } from "../provider/completionPolicy.ts";
+import { captureCompletionContext } from "./completionContext.ts";
+import { carriesReply, makeCompletionGate } from "./completionGate.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -753,6 +756,8 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ProviderAdapter.ProviderAdapterError
   >;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
+  readonly completionStartedAt?: DateTime.Utc;
+  readonly loadCompletionTask?: () => Effect.Effect<string | undefined>;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
 }
@@ -799,6 +804,7 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
+    const completionPolicy = yield* makeCompletionPolicy();
     const launches = yield* DelegateLaunches.DelegateLaunches;
     const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const viewers = yield* ThreadViewers;
@@ -1343,6 +1349,27 @@ export const layer: Layer.Layer<
         if (responseStreamingMode === null) {
           return;
         }
+        const gate =
+          completionPolicy &&
+          (yield* makeCompletionGate({
+            policy: completionPolicy,
+            threadId: input.run.threadId,
+            attemptId: input.attemptId,
+            sessionId: input.providerSessionId,
+            context: yield* captureCompletionContext(input).pipe(
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Effect.provideService(Path.Path, path),
+            ),
+            loadTask: input.loadCompletionTask,
+            current: Effect.gen(function* () {
+              if (input.shouldStartProviderTurn && !(yield* input.shouldStartProviderTurn()))
+                return false;
+              return (
+                !input.hasUnpairedRunInterruptRequest ||
+                !(yield* input.hasUnpairedRunInterruptRequest())
+              );
+            }).pipe(Effect.orElseSucceed(() => false)),
+          }));
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
@@ -2010,24 +2037,42 @@ export const layer: Layer.Layer<
             runId: input.run.id,
             nodeId: input.rootNode.id,
             event: deliveredEvent,
-            ...(isRootProviderThreadUpdate
-              ? rootTerminalAlreadySeen
-                ? {
-                    writeIfProviderThreadOwner: {
-                      providerThreadId: input.providerThread.id,
-                      runId: input.run.id,
-                      activeAttemptId: input.attempt.id,
-                      expectedLastRunOrdinal: input.run.ordinal,
+            ...(gate && carriesReply(deliveredEvent)
+              ? {
+                  writeIfRunCurrent: {
+                    runId: input.run.id,
+                    activeAttemptId: input.attempt.id,
+                    expectedStatus: "running" as const,
+                    unlessInterruptRequested: {
+                      requestId: idAllocator.derive.runSignalTurnItem({
+                        runId: input.run.id,
+                        signal: "interrupt-request",
+                      }),
+                      resultId: idAllocator.derive.runSignalTurnItem({
+                        runId: input.run.id,
+                        signal: "interrupt-result",
+                      }),
                     },
-                  }
-                : {
-                    writeIfRunCurrent: {
-                      runId: input.run.id,
-                      activeAttemptId: input.attempt.id,
-                      expectedStatus: "running" as const,
-                    },
-                  }
-              : {}),
+                  },
+                }
+              : isRootProviderThreadUpdate
+                ? rootTerminalAlreadySeen
+                  ? {
+                      writeIfProviderThreadOwner: {
+                        providerThreadId: input.providerThread.id,
+                        runId: input.run.id,
+                        activeAttemptId: input.attempt.id,
+                        expectedLastRunOrdinal: input.run.ordinal,
+                      },
+                    }
+                  : {
+                      writeIfRunCurrent: {
+                        runId: input.run.id,
+                        activeAttemptId: input.attempt.id,
+                        expectedStatus: "running" as const,
+                      },
+                    }
+                : {}),
           });
           if (
             event.type === "turn.terminal" ||
@@ -2166,6 +2211,11 @@ export const layer: Layer.Layer<
           accepted: boolean;
         }) {
           if (!accepted) return;
+          if (gate) {
+            const checked = yield* gate.filter(event, (yield* Ref.get(latestTurnItemOrdinal)) + 1);
+            if (!checked) return;
+            event = checked;
+          }
           const now = DateTime.toEpochMillis(yield* DateTime.now);
           if (event.type === "turn.terminal") {
             yield* Ref.set(terminalEvent, event);
@@ -2333,6 +2383,8 @@ export const layer: Layer.Layer<
               event: ProviderAdapter.ProviderAdapterEvent | { readonly type: "idle_flush" },
             ) {
               if (event.type === "idle_flush" || (yield* Ref.get(rootTerminalSeen))) return false;
+              // A host check must never wait inside the shared database commit.
+              if (gate && carriesReply(event)) return false;
               // Tool lifecycles commit as worker mutations. Waiting on the stream's
               // earlier items here also keeps starts and completions in order.
               if (event.type === "node.updated" && event.node.kind === "tool_call") return false;
@@ -2615,7 +2667,12 @@ export const layer: Layer.Layer<
         // Install the consumer's finalizers before Stop can interrupt startup. Once we
         // submit the turn, the consumer must outlive the startup worker.
         const prepared = yield* Effect.acquireUseRelease(
-          Effect.forkDetach(consumeEvents, { startImmediately: true }),
+          Effect.forkDetach(
+            gate
+              ? gate.open.pipe(Effect.andThen(consumeEvents), Effect.ensuring(gate.close))
+              : consumeEvents,
+            { startImmediately: true },
+          ),
           (providerEventFiber) =>
             Effect.gen(function* () {
               yield* touchMcpCredential;

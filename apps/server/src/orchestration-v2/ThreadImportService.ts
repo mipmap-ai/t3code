@@ -97,6 +97,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const crypto = yield* Digest.Digest;
   const imports = yield* KeyedLock.make<ThreadId>();
+  const canImportMessage = yield* ImportedHistory.canImportMessage;
 
   /** The thread an import of `source` creates here, the same on every retry. */
   const importedThreadId = (source: OrchestratorMcpThreadImportInput["source"]) =>
@@ -117,12 +118,14 @@ const make = Effect.gen(function* () {
     messages: OrchestratorMcpThreadImportInput["messages"],
   ): ReadonlyArray<OrchestrationV2DomainEvent> =>
     messages.flatMap((message, index) =>
-      ImportedHistory.importedMessageEvents({
-        prefix: IMPORT_EVENT_PREFIX,
-        threadId,
-        index,
-        message,
-      }),
+      canImportMessage(message.role)
+        ? ImportedHistory.importedMessageEvents({
+            prefix: IMPORT_EVENT_PREFIX,
+            threadId,
+            index,
+            message,
+          })
+        : [],
     );
 
   const importThread: ThreadImportService["Service"]["importThread"] = Effect.fn(

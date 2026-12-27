@@ -10,6 +10,7 @@ import {
   threadMoveMessageId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -171,6 +172,29 @@ it.effect("an import writes the conversation as imported history, once", () =>
       assert.equal((yield* Ref.get(dispatched)).length, 2);
     }).pipe(Effect.provide(layerFor(dispatched)));
   }),
+);
+
+it.effect("a handoff cannot supply an unchecked assistant reply on a gated host", () =>
+  Effect.gen(function* () {
+    const dispatched = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    yield* Effect.gen(function* () {
+      const imports = yield* ThreadImportService.ThreadImportService;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const { threadId } = yield* imports.importThread({
+        ...request,
+        continuationPrompt: undefined,
+      });
+      const records = yield* projections.getThreadProjection(threadId);
+      assert.deepEqual(
+        records.messages.map((message) => message.role),
+        ["user"],
+      );
+      assert.deepEqual(
+        records.turnItems.map((item) => item.type),
+        ["user_message"],
+      );
+    }).pipe(Effect.provide(layerFor(dispatched)));
+  }).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" })),
 );
 
 it.effect("a continuation failure still confirms the imported thread", () =>

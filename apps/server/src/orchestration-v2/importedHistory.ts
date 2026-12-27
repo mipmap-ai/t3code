@@ -8,12 +8,25 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+
+import { completionPolicyEnabled } from "../provider/completionPolicy.ts";
 
 /** One message of a conversation that happened before its thread ran here. */
 export interface ImportedHistoryMessage {
   readonly role: "user" | "assistant" | "reasoning";
   readonly text: string;
   readonly createdAt: string;
+}
+
+// A native transcript or a handoff has no trusted run context or policy decision.
+export const canImportMessage = Effect.map(
+  completionPolicyEnabled,
+  (enabled) => (role: string) => !enabled || role === "user",
+);
+
+export function importedMessageId(threadId: ThreadId, index: number) {
+  return MessageId.make(`${threadId}:${String(index).padStart(6, "0")}`);
 }
 
 /**
@@ -28,7 +41,7 @@ export function importedMessageEvents(input: {
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
   const ordinal = input.index + 1;
   const suffix = String(input.index).padStart(6, "0");
-  const messageId = MessageId.make(`${input.threadId}:${suffix}`);
+  const messageId = importedMessageId(input.threadId, input.index);
   const turnItemId = TurnItemId.make(`${input.prefix}:turn-item:${input.threadId}:${suffix}`);
   const at = DateTime.makeUnsafe(input.message.createdAt);
   const common = {

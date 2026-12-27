@@ -612,8 +612,18 @@ describe("Ultra push", () => {
         exitCode: 0,
         output: "ULTRA_OUTCOME " + revision + " passed Playback resumed",
       };
-      const success = yield* resolveOutcome(watch, [proof], hash);
+      const success = yield* resolveOutcome(watch, [proof], hash, "completed");
       assert.equal(success.status, "passed");
+      const failedRun = resolveOutcome(watch, [proof], hash, "failed");
+      assert.equal(
+        (yield* failedRun.pipe(Effect.provideService(HostProcess.Environment, {}))).status,
+        "passed",
+      );
+      const blocked = yield* failedRun.pipe(
+        Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }),
+      );
+      assert.equal(blocked.status, "blocked");
+      assert.notInclude(blocked.detail, "Playback resumed");
       const failure = yield* resolveOutcome(
         watch,
         [
@@ -621,6 +631,7 @@ describe("Ultra push", () => {
           { ...proof, exitCode: 1, output: "ULTRA_OUTCOME " + revision + " failed Room silent" },
         ],
         hash,
+        "failed",
       );
       assert.equal(failure.status, "failed");
       for (const invalid of [
@@ -637,7 +648,7 @@ describe("Ultra push", () => {
         { output: proof.output.replace(revision, "b".repeat(40)) },
       ]) {
         assert.equal(
-          (yield* resolveOutcome(watch, [{ ...proof, ...invalid }], hash)).status,
+          (yield* resolveOutcome(watch, [{ ...proof, ...invalid }], hash, "completed")).status,
           "blocked",
         );
       }

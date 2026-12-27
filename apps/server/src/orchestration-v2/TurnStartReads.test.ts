@@ -21,6 +21,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { makeCompletionTask } from "./completionContext.ts";
 
 const layerDatabase = Layer.mergeAll(
   SqlitePersistence.layerMemory,
@@ -428,6 +429,30 @@ it.effect.each(["sqlite"] as const)(
         runsAfter.find((r) => r.id === oldRunId),
         runsBefore.find((r) => r.id === oldRunId),
       );
+      const task = yield* makeCompletionTask;
+      const continued = task(
+        runsAfter.find((r) => r.id === runId)!,
+        runsAfter,
+      );
+      assert.isUndefined(yield* continued.loadCompletionTask());
+      yield* store.apply({
+        id: EventId.make("retry-input"),
+        type: "message.updated",
+        threadId,
+        runId: retryId,
+        occurredAt: now,
+        payload: { ...message, id: MessageId.make("retry"), runId: retryId, text: "Retry" },
+      });
+      assert.include(yield* continued.loadCompletionTask(), "Original request");
+      yield* store.apply({
+        id: EventId.make("steer-input"),
+        type: "message.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: { ...message, id: MessageId.make("steer"), text: "Also test the fix" },
+      });
+      assert.include(yield* continued.loadCompletionTask(), "Also test the fix");
       const other = ThreadId.make("other");
       yield* putThread({ ...thread, id: other });
       assert.deepEqual((yield* store.getTurnStartContext(other, runId)).messages, []);

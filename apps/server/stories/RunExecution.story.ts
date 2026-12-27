@@ -6,6 +6,7 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Effect from "effect/Effect";
 import { CodexAppServerRequestError } from "effect-codex-app-server/errors";
@@ -257,6 +258,39 @@ describe("Spec: Run Execution", () => {
       name: "run-execution-paragraphs",
       responseStreamingMode: "paragraph",
     });
+
+    it.effect(
+      "withholds drafts through idle flush and replay when the host policy is unavailable",
+      () => {
+        const thread = Thread.ref("withheld-reply");
+        const text = "All tests passed.\n\nReady to ship.";
+        const reply = (streaming: boolean) =>
+          Story.emit(
+            Provider.noWait(Provider.assistantSnapshot(thread, { id: "reply", text, streaming })),
+          );
+        const withheld = Story.projection(thread, (projection) => {
+          assert.isUndefined(messageText(projection, "reply"));
+          assert.isFalse(
+            projection.turnItems.some(
+              (item) => item.type === "assistant_message" && item.messageId === "reply",
+            ),
+          );
+        });
+        return paragraphs(
+          Story.runningTurn(thread, "run tests"),
+          reply(true),
+          Story.advance("2 seconds"),
+          withheld,
+          reply(false),
+          Story.emit(Provider.noWait(Provider.turnCompleted(thread))),
+          Story.runs(thread, ["failed"]),
+          withheld,
+          Story.events(thread, (events) =>
+            assert.notInclude(JSON.stringify(events), "All tests passed."),
+          ),
+        ).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
+      },
+    );
 
     it.effect("flushes held text during a pause, and final text wins over a delayed append", () => {
       const t1 = Thread.ref("paragraph-pause");

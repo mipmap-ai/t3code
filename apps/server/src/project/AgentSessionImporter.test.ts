@@ -19,6 +19,7 @@ import {
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -630,6 +631,35 @@ it.effect("re-import brings a continued transcript into an import thread with no
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+it.effect("a gated re-import keeps old messages and adds only new user turns", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const source = candidate(CODEX_MODEL_SELECTION, "gated");
+    yield* (yield* makeImporter([source])).run;
+    source.thread.messages.push(
+      { role: "user", text: "Check again", createdAt: timestamp },
+      { role: "assistant", text: "All fixed", createdAt: timestamp },
+      { role: "user", text: "How?", createdAt: timestamp },
+    );
+    const importer = yield* makeImporter([source]).pipe(
+      Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }),
+    );
+    yield* importer.run;
+    yield* importer.run;
+    const records = yield* projections.getThreadRecords(importId(source), [
+      "messages",
+      "turnItems",
+    ]);
+    expect(records.messages.map((message) => message.text)).toEqual([
+      "Fix it",
+      "Fixed",
+      "Check again",
+      "How?",
+    ]);
+    expect(records.turnItems.filter((item) => item.type === "assistant_message")).toHaveLength(1);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect("re-import brings back a deleted import thread with its continued transcript", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -760,9 +790,9 @@ it.effect("re-import leaves an import thread that has runs at its stored message
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
-it.effect(
-  "copies native session history into the imported thread once, retrying a failed read",
-  () =>
+it.effect.each([false, true])(
+  "copies native session history once after a failed read (completion policy enabled: %s)",
+  (gated) =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const source = candidate(CODEX_MODEL_SELECTION, "native-history");
@@ -822,6 +852,11 @@ it.effect(
           resolved.push(instanceId);
           return adapter;
         }),
+      ).pipe(
+        Effect.provideService(
+          HostProcess.Environment,
+          gated ? { T3CODE_COMPLETION_POLICY: "" } : {},
+        ),
       );
 
       const importHistory = importer.importNativeHistory({
@@ -838,7 +873,7 @@ it.effect(
       ).toBeUndefined();
 
       failRead = false;
-      expect(yield* importHistory).toBe(3);
+      expect(yield* importHistory).toBe(gated ? 1 : 3);
       expect(resolved).toEqual([
         CODEX_MODEL_SELECTION.instanceId,
         CODEX_MODEL_SELECTION.instanceId,
@@ -863,8 +898,12 @@ it.effect(
         ]),
       ).toEqual([
         ["user_message", null, "Fix the build"],
-        ["reasoning", null, "Check the build log"],
-        ["assistant_message", null, "Fixed it"],
+        ...(gated
+          ? []
+          : [
+              ["reasoning", null, "Check the build log"],
+              ["assistant_message", null, "Fixed it"],
+            ]),
       ]);
     }).pipe(Effect.scoped, Effect.provide(persistence)),
 );

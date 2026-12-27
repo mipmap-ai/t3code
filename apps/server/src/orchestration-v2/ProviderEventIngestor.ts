@@ -230,11 +230,10 @@ export interface ProviderEventIngestorV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error>;
   readonly ingestNormalized: (
     input: ProviderEventIngestInput & {
-      readonly writeIfRunCurrent?: {
-        readonly runId: RunId;
-        readonly activeAttemptId: RunAttemptId;
-        readonly expectedStatus: OrchestrationV2Run["status"];
-      };
+      readonly writeIfRunCurrent?: Pick<
+        Parameters<EventSink.EventSinkV2Shape["writeIfRunCurrent"]>[0],
+        "runId" | "activeAttemptId" | "expectedStatus" | "unlessInterruptRequested"
+      >;
       readonly writeIfProviderThreadOwner?: {
         readonly providerThreadId: ProviderThreadId;
         readonly runId: RunId;
