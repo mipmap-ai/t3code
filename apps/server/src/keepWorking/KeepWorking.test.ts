@@ -151,7 +151,7 @@ const readThread = Effect.gen(function* () {
   ]);
 });
 
-it.effect.each(["no edit", "other file", "requested file"] as const)(
+it.effect.each(["no edit", "other file", "requested file", "status", "steer"] as const)(
   "requires a real check after two DONE replies with %s",
   (scenario) => {
     const prompts: string[] = [];
@@ -172,6 +172,26 @@ it.effect.each(["no edit", "other file", "requested file"] as const)(
           ),
         ],
       });
+      if (scenario === "status") yield* appendDirect(["Continue.", "Any update?"]);
+      if (scenario === "steer") {
+        yield* sink.write({
+          events: [
+            messageUpdatedEvent(
+              "event:steer",
+              makeMessage(
+                threadId,
+                MessageId.make("message:steer"),
+                DateTime.add(now, { seconds: 1 }),
+                {
+                  runId: run.id,
+                  role: "user",
+                  text: "Keep going.",
+                },
+              ),
+            ),
+          ],
+        });
+      }
       if (scenario !== "no edit") {
         yield* sink.write({
           events: [
@@ -210,10 +230,52 @@ it.effect.each(["no edit", "other file", "requested file"] as const)(
       assert.notInclude(prompts.join(" "), "unrelated.ts");
       const snapshot = yield* control.get({ threadId });
       assert.notEqual(snapshot.status, "complete");
-      assert.equal(runs.length, 2, JSON.stringify(snapshot));
+      assert.equal(runs.length, scenario === "status" ? 4 : 2, JSON.stringify(snapshot));
       const automatic = messages.filter((message) => message.creationSource === "server");
       assert.lengthOf(automatic, 1);
       assert.include(automatic[0]!.text, "Independently check the original artifacts");
+      if (scenario !== "requested file" && scenario !== "other file") return;
+      const checkRun = runs.at(-1)!;
+      const later = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          turnItemUpdatedEvent("event:test", {
+            type: "command_execution",
+            id: TurnItemId.make("item:test"),
+            threadId,
+            runId: checkRun.id,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: ProviderTurnId.make("turn:check"),
+            nativeItemRef: { driver: TEST_PROVIDER_DRIVER, nativeId: "test", strength: "strong" },
+            parentItemId: null,
+            ordinal: 4,
+            status: "completed",
+            title: null,
+            startedAt: later,
+            completedAt: later,
+            updatedAt: later,
+            input: "node --test parser.test.ts",
+            exitCode: 0,
+            output: "1 passed",
+          }),
+          runEvent(
+            "event:checked",
+            "run.updated",
+            { ...checkRun, status: "completed", startedAt: later, completedAt: later },
+            later,
+          ),
+        ],
+      });
+      yield* TestClock.adjust("10 seconds");
+      const afterCheck = yield* control.get({ threadId });
+      assert.equal(prompts.length, 4);
+      assert.equal(
+        afterCheck.status === "complete",
+        scenario === "requested file",
+        JSON.stringify(afterCheck),
+      );
+      if (scenario === "other file") assert.include(prompts.at(-1)!, "Provider change · other");
     }).pipe(
       Effect.provide(
         runtime((prompt) => {

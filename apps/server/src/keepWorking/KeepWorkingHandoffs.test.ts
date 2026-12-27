@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -166,7 +167,7 @@ const finish = Effect.fnUntraced(function* (
   }
 });
 
-it.effect.each(["enabled", "disabled"] as const)(
+it.effect.each(["enabled", "disabled", "retry", "single"] as const)(
   "collects two delegated results and integrates once only if Keep working stays enabled (%s)",
   (mode) => {
     const turns: McpToolkitSupport.ScriptedStartedTurn[] = [];
@@ -207,7 +208,8 @@ it.effect.each(["enabled", "disabled"] as const)(
       assert.lengthOf(reviews, 3);
 
       // Only the active provider turn has delegation tools. Start both before either returns.
-      for (const [index, task] of tasks.entries()) {
+      const launched = mode === "single" ? tasks.slice(0, 1) : tasks;
+      for (const [index, task] of launched.entries()) {
         yield* orchestrator.dispatch({
           type: "delegated_task.request",
           commandId: CommandId.make("delegate:" + index),
@@ -223,13 +225,15 @@ it.effect.each(["enabled", "disabled"] as const)(
           creationSource: "mcp",
         });
       }
-      yield* start(2);
+      yield* start(launched.length);
       const children = store.getThreadRecords(threadId, ["subagents"]);
       const { subagents } = yield* children;
-      assert.lengthOf(subagents, 2);
-      assert.notEqual(subagents[0]!.id, subagents[1]!.id);
-      assert.notEqual(subagents[0]!.childThreadId, subagents[1]!.childThreadId);
-      for (const { prompt, result } of tasks) {
+      assert.lengthOf(subagents, launched.length);
+      if (launched.length === 2) {
+        assert.notEqual(subagents[0]!.id, subagents[1]!.id);
+        assert.notEqual(subagents[0]!.childThreadId, subagents[1]!.childThreadId);
+      }
+      for (const { prompt, result } of launched) {
         const task = subagents.find((row) => row.prompt === prompt);
         assert.isDefined(task);
         const child = turns.find(({ turn }) => turn.threadId === task.childThreadId);
@@ -252,26 +256,33 @@ it.effect.each(["enabled", "disabled"] as const)(
         });
       }
       if (mode === "disabled") yield* control.set({ threadId, enabled: false });
-      yield* finish(parent, "Both reader reports collected.");
+      if (mode === "retry") {
+        // The dispatch receipt rotates this key after a race with a tool update.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE ultra_keep_working SET generation='rotated' WHERE thread_id=${threadId}`;
+      }
+      yield* finish(parent, "Collected the available reports.");
       yield* TestClock.adjust("10 seconds");
-      if (mode === "enabled") {
+      if (mode !== "disabled") {
         yield* start(1);
-        const integration = turns[3]!;
+        const integration = turns[1 + launched.length]!;
         assert.equal(integration.turn.threadId, threadId);
         assert.match(
           integration.turn.message.text,
-          /^Ultra · Keep working\nIntegrate the collected worker results/,
+          mode === "single"
+            ? /^Ultra · Keep working\nRecover the missing worker results/
+            : /^Ultra · Keep working\nIntegrate the collected worker results/,
         );
         assert.lengthOf(reviews, 4);
-        assert.include(reviews[3]!, "2 distinct worker results collected");
+        assert.include(reviews[3]!, `${launched.length} distinct worker results collected`);
         for (const { result } of tasks) assert.notInclude(reviews[3]!, result);
         yield* finish(integration, integrated);
       }
       yield* TestClock.adjust("2 minutes");
       yield* worker.drain();
-      assert.lengthOf(turns, mode === "enabled" ? 4 : 3);
+      assert.lengthOf(turns, launched.length + (mode === "disabled" ? 1 : 2));
       const history = yield* store.getThreadRecords(threadId, ["subagents", "messages"]);
-      assert.lengthOf(history.subagents, 2);
+      assert.lengthOf(history.subagents, launched.length);
       assert.deepEqual(
         history.messages
           .filter((message) => message.creationSource === "server")
@@ -282,7 +293,7 @@ it.effect.each(["enabled", "disabled"] as const)(
       );
       assert.equal(
         (yield* control.get({ threadId })).status,
-        mode === "enabled" ? "complete" : "off",
+        mode === "disabled" ? "off" : "complete",
       );
     }).pipe(Effect.provide(replay(turns, reviews)));
   },

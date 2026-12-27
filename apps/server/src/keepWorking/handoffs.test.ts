@@ -33,6 +33,7 @@ const run = (ordinal: number) => RunId.make(`run:${ordinal}`);
 const at = (ordinal: number) => DateTime.makeUnsafe(ordinal * 1000);
 const split = "Ultra · Keep working\nDelegate independent parts in parallel where supported.";
 const integrate = "Ultra · Keep working\nIntegrate the collected worker results.";
+const recover = "Ultra · Keep working\nRecover the missing worker results sequentially.";
 const report = "Private report /workspace/secret.txt";
 const { layerStores } = makePersistenceLayers();
 
@@ -44,6 +45,7 @@ const setup = Effect.gen(function* () {
     text: string,
     fields: Partial<OrchestrationV2ConversationMessage> = {},
     driver = "codex",
+    status: "completed" | "failed" = "completed",
   ) {
     const now = at(ordinal);
     const id = run(ordinal);
@@ -77,6 +79,8 @@ const setup = Effect.gen(function* () {
         "run.created",
         makeRun(threadId, id, now, {
           ordinal,
+          status,
+          completedAt: at(ordinal + 0.75),
           providerThreadId,
           userMessageId: message.id,
         }),
@@ -131,7 +135,7 @@ const setup = Effect.gen(function* () {
     task,
     turn,
     direct,
-    read: (last = 2, generation = "g") => collectHandoffs(sql, threadId, 1, last, generation),
+    read: (last = 2, first = 1) => collectHandoffs(sql, threadId, first, last),
   };
 });
 
@@ -166,19 +170,150 @@ it.effect("requires two distinct collected workers, then a subsequent integratio
   }).pipe(Effect.provide(layerStores)),
 );
 
-it.effect("ignores stale generations, other assignments, and unrelated child tasks", () =>
+it.effect("keeps a split through generation changes and nudges within the assignment", () =>
+  Effect.gen(function* () {
+    const { task, turn, read } = yield* setup;
+    yield* turn(2, split, { id: MessageId.make("keep-working:prior:run:1") });
+    yield* task("a");
+    yield* task("b");
+    assert.equal((yield* read()).status, "ready");
+    yield* turn(3, "Continue.", {
+      id: MessageId.make("request:3"),
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* turn(4, integrate);
+    assert.equal((yield* read(4)).status, "integrated");
+    assert.equal((yield* read(4, 3)).status, "none");
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("ignores unrelated tasks and rejects splits without a valid in-window source", () =>
   Effect.gen(function* () {
     const { task, turn, direct, read } = yield* setup;
-    assert.equal((yield* read(2, "old")).status, "none");
     yield* task("previous", { runId: run(1) });
     yield* task("other", { threadId: ThreadId.make("other") });
-    yield* task("native", { origin: "provider_native" });
     yield* turn(3, split, { creationSource: "mcp" });
     yield* task("external", { runId: run(3) });
     assert.equal((yield* read(3)).status, "unavailable");
     yield* direct(4);
-    yield* turn(5, split, { id: MessageId.make("keep-working:stale:run:4") });
-    assert.equal((yield* read(5)).status, "none");
+    yield* turn(5, split, { id: MessageId.make("keep-working:stale:run:2") });
+    yield* turn(6, split, { id: MessageId.make("keep-working::run:4") });
+    yield* turn(7, split, { id: MessageId.make("keep-working:fake:extra:run:4") });
+    assert.equal((yield* read(7, 4)).status, "none");
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("keeps workers launched by a failed split, but requires completed integration", () =>
+  Effect.gen(function* () {
+    const { task, turn, read } = yield* setup;
+    yield* turn(2, split, {}, "codex", "failed");
+    yield* turn(3, "Ultra · Keep working\nRecover from the transient failure.");
+    const completionDelivery = { state: "acknowledged", observedByRunId: run(3) } as const;
+    yield* task("a", { completionDelivery });
+    yield* task("b", { completionDelivery });
+    assert.equal((yield* read(3)).status, "ready");
+    yield* turn(4, integrate, {}, "codex", "failed");
+    assert.equal((yield* read(4)).status, "ready");
+    yield* turn(5, integrate);
+    assert.equal((yield* read(5)).status, "integrated");
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("preserves the original inline receipt on reread but invalidates a changed result", () =>
+  Effect.gen(function* () {
+    const { task, turn, read } = yield* setup;
+    yield* task("a");
+    yield* task("b", { completionDelivery: { state: "delivered", observedByRunId: null } });
+    yield* turn(
+      3,
+      `Delegated task b in child thread child:b [completed]:\n${report}`,
+      {
+        id: MessageId.make("wake"),
+        delegatedCompletion: { parentRunId: run(2), generation: 1, taskIds: [NodeId.make("b")] },
+      },
+      "claudeAgent",
+    );
+    yield* turn(4, integrate);
+    assert.equal((yield* read(4)).status, "integrated");
+    const reread = {
+      completionDelivery: { state: "acknowledged", observedByRunId: run(4) },
+      updatedAt: at(4.5),
+    } as const;
+    yield* task("b", reread);
+    assert.equal((yield* read(4)).status, "integrated");
+    yield* task("b", { ...reread, result: "Private report" });
+    assert.equal((yield* read(4)).status, "ready");
+    yield* task("b", { ...reread, completedAt: at(4.25) });
+    assert.equal((yield* read(4)).status, "ready");
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("only a completed dedicated recovery clears settled failures and missing receipts", () =>
+  Effect.gen(function* () {
+    const { task, turn, read } = yield* setup;
+    yield* task("a");
+    yield* turn(3, integrate);
+    assert.equal((yield* read(3)).status, "partial");
+    yield* turn(4, recover);
+    assert.equal((yield* read(4)).status, "recovered");
+    yield* task("a", {
+      completionDelivery: { state: "acknowledged", observedByRunId: run(4) },
+      updatedAt: at(4.5),
+    });
+    assert.equal((yield* read(4)).status, "recovered");
+    yield* task("a", {
+      result: "Late revision",
+      completionDelivery: { state: "acknowledged", observedByRunId: run(4) },
+      updatedAt: at(4.9),
+    });
+    assert.equal((yield* read(4)).status, "partial");
+    yield* task("b", { status: "failed", completedAt: at(5), updatedAt: at(5) });
+    yield* turn(5, recover, {}, "codex", "failed");
+    assert.equal((yield* read(5)).status, "failed");
+    yield* task("replacement", {
+      runId: run(6),
+      completionDelivery: { state: "acknowledged", observedByRunId: run(6) },
+      completedAt: at(6),
+      updatedAt: at(6),
+    });
+    yield* turn(6, "Ultra · Keep working\nInspect the failure.");
+    yield* turn(7, integrate);
+    assert.equal((yield* read(7)).status, "failed");
+    yield* turn(8, recover);
+    const recovered = yield* read(8);
+    assert.equal(recovered.status, "recovered");
+    assert.include(recovered.evidence[0]!, "2 distinct worker results");
+    yield* turn(9, "Ultra · Keep working\nVerify the combined result.");
+    yield* task("b", {
+      completionDelivery: { state: "acknowledged", observedByRunId: run(9) },
+      completedAt: at(8.5),
+      updatedAt: at(9),
+    });
+    assert.equal((yield* read(9)).status, "ready");
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("accounts for native work without assuming delivery or recovering while busy", () =>
+  Effect.gen(function* () {
+    const { task, turn, read } = yield* setup;
+    const native = { origin: "provider_native", completionDelivery: undefined } as const;
+    yield* task("native", native);
+    const partial = yield* read();
+    assert.equal(partial.status, "partial");
+    assert.include(partial.evidence[0]!, "0 distinct worker results");
+    yield* task("native", { ...native, status: "failed" });
+    assert.equal((yield* read()).status, "failed");
+    yield* turn(3, recover);
+    assert.equal((yield* read(3)).status, "recovered");
+    for (const status of ["pending", "running", "waiting"] as const) {
+      yield* task("native", { ...native, status, completedAt: null });
+      assert.equal((yield* read(3)).status, "partial");
+    }
+    yield* task("native", { ...native, completedAt: at(3.5), updatedAt: at(3.5) });
+    assert.equal((yield* read(3)).status, "partial");
+    yield* turn(4, recover);
+    assert.equal((yield* read(4)).status, "recovered");
   }).pipe(Effect.provide(layerStores)),
 );
 

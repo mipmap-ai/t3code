@@ -1,59 +1,31 @@
-import { canonicalJsonDigest, type ThreadId } from "@t3tools/contracts";
+import * as NodeUtil from "node:util";
+import { canonicalJsonDigest, type CheckpointRef, type ThreadId } from "@t3tools/contracts";
+import {
+  isAbsolutePath,
+  isWindowsAbsolutePath,
+  normalizeProjectPathForComparison,
+  workspaceRelativeFilePath,
+} from "@t3tools/shared/path";
 import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type * as SqlClient from "effect/sql/SqlClient";
 
+import { CheckpointStore } from "../checkpointing/CheckpointStore.ts";
+import { parseTurnDiffFilesFromNumstat } from "../checkpointing/Diffs.ts";
 import { verifierCommand } from "../relay/VerifiedOutcome.ts";
-import { outsideAssignment } from "./assignment.ts";
+import { directAssignmentMessage, outsideAssignment } from "./assignment.ts";
+import { isFollowUp } from "./nextAction.ts";
+import {
+  confirmedClaudeTest,
+  requestedChange,
+  relevantCheck,
+  verifyChange,
+  verifyTest,
+} from "./verificationPolicy.ts";
 
 const maxRecords = 256;
 const maxRuns = 64;
-
-function requestedChange(instruction: string) {
-  if (/\?|\b(?:not|never|without|unless|instead|avoid|if|don['’]t|no)\b/iu.test(instruction))
-    return;
-  const match =
-    /(?:^|[.!\n])\s*(?:please\s+)?(?:change|edit|fix|update|repair|create|modify)\s+(only\s+)?([`"']?)([\w./-]+\.\w+)\2(\s+only)?(?=[.!](?:\s|$)|\s*(?:$|\n))/iu.exec(
-      instruction,
-    );
-  if (!match) return;
-  const path = match[3]!.replace(/^\.\//u, "");
-  // Do not require a code test for prose, assets or unsupported languages.
-  if (path.startsWith("/") || path.includes("..") || !/\.(?:[cm]?[jt]sx?|py|go|rs)$/u.test(path))
-    return;
-  for (const [name] of instruction.matchAll(/(?<![\w/-])[\w/-]+(?:\.[\w-]+)+/gu)) {
-    if (name !== path) return;
-  }
-  return { path, only: !!(match[1] || match[4]) };
-}
-
-// Recognize a direct suite invocation or a test for the requested module. Never
-// interpret shell syntax, package setup, discovery flags, or arbitrary scripts.
-function relevantCheck(input: string, path: string) {
-  if (input.length > 1024 || /[^\w./ '"-]/u.test(input)) return;
-  const command = verifierCommand(input).replace(/ +/gu, " ");
-  if (command === "go test ./..." && path.endsWith(".go")) return command;
-  if (command === "cargo test" && path.endsWith(".rs")) return command;
-  if (path.endsWith(".go") || path.endsWith(".rs")) return;
-  const runner = path.endsWith(".py")
-    ? /^(?:python3? -m )?pytest(?: -q)?(?: ([\w./-]+))?$/u
-    : /^(?:(?:npm|pnpm|yarn|bun) (?:run )?test(?: (?:-- )?--run)?|vp test(?: run)?|(?:npx )?(?:vitest(?: run)?|jest)|node --test)(?: (?:-- )?([\w./-]+))?$/u;
-  const match = runner.exec(command);
-  if (!match) return;
-  const file = match[1];
-  if (!file) return command;
-  if (file.startsWith("-") || file.includes("..")) return;
-  const stem = path
-    .split("/")
-    .at(-1)!
-    .replace(/\.\w+$/u, "");
-  const name = file.split("/").at(-1)!;
-  if (path.endsWith(".py")) {
-    if (name === `test_${stem}.py` || name === `${stem}_test.py`) return command;
-  } else if (name.replace(/\.(?:test|spec)\.[cm]?[jt]sx?$/u, "") === stem && name !== stem) {
-    return command;
-  }
-}
 
 type Change = "none" | "named" | "other" | "named and other";
 function observation(paths: Set<string>, target: string): Change {
@@ -62,10 +34,80 @@ function observation(paths: Set<string>, target: string): Change {
   return paths.size === 1 ? "named" : "named and other";
 }
 
-const verifyChange =
-  "Confirm the requested file changed within the authorized scope, then verify the result. Report any missing evidence.";
-const verifyTest =
-  "Check the requested change with a relevant authorized test and verify its result. Report any blocker if that is unavailable.";
+const verifyPrompt =
+  "Ultra · Keep working\nIndependently check the original artifacts and report exact evidence for any missing requirements.";
+
+// A literal project test target can inform the two reviewers after an explicit
+// independent check. It never establishes relevance or a passing result here.
+function projectTest(input: string) {
+  const command = verifierCommand(input);
+  if (/^(?:make|just|task|\.\/gradlew) test$/u.test(command)) return command;
+}
+
+function relativePath(file: string, root?: string | null) {
+  const path = isAbsolutePath(file) ? workspaceRelativeFilePath(file, root) : file;
+  if (!path || path.split(/[/\\]/u).includes("..")) return;
+  const relative = root && isWindowsAbsolutePath(root) ? path.replaceAll("\\", "/") : path;
+  return relative.replace(/^\.\//u, "");
+}
+
+type Run = {
+  id: string;
+  ordinal: number;
+  direct: number;
+  prompt: string;
+  source: string | null;
+  automatic: number;
+  checkpoint: CheckpointRef | null;
+  baseline: CheckpointRef | null;
+  cwd: string | null;
+  scopeRoot: string | null;
+  path: string | null;
+};
+
+// Per-turn summaries are deltas. A path modified twice may have been restored,
+// or changed again. Only compare snapshots from one continuous assignment.
+const netChanges = Effect.fnUntraced(function* (
+  runs: Run[],
+  host: Set<string>,
+  root?: string | null,
+) {
+  const first = runs[0];
+  const last = runs.at(-1);
+  if (
+    !root ||
+    !first?.baseline ||
+    !last?.checkpoint ||
+    !runs.every(
+      (run, i) =>
+        run.scopeRoot &&
+        (i === 0 ||
+          (run.ordinal === runs[i - 1]!.ordinal + 1 && run.baseline === runs[i - 1]!.checkpoint)),
+    )
+  )
+    return;
+  const store = yield* Effect.serviceOption(CheckpointStore);
+  if (Option.isNone(store)) return;
+  const diff = yield* store.value
+    .diffCheckpoints({
+      cwd: root,
+      fromCheckpointRef: first.baseline,
+      toCheckpointRef: last.checkpoint,
+      ignoreWhitespace: false,
+      fallbackFromToHead: false,
+      filePaths: [...host],
+      format: "numstat",
+      maxOutputBytes: 256 * 1024,
+    })
+    .pipe(Effect.timeout("2 seconds"), Effect.option);
+  if (Option.isNone(diff)) return;
+  const paths = new Set<string>();
+  for (const file of parseTurnDiffFilesFromNumstat(diff.value)) {
+    paths.add(file.path);
+    if (file.previousPath) paths.add(file.previousPath);
+  }
+  for (const path of host) if (!paths.has(path)) host.delete(path);
+});
 
 export const collectVerification = Effect.fn("KeepWorking.collectVerification")(function* (
   sql: SqlClient.SqlClient,
@@ -73,6 +115,7 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
   firstOrdinal: number,
   lastOrdinal: number,
   instruction: string,
+  workspaceRoot?: string | null,
 ) {
   const request = requestedChange(instruction);
   if (!request) return { evidence: [], requiredCheck: null, fingerprint: "" };
@@ -84,44 +127,94 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
   };
   if (lastOrdinal - firstOrdinal >= maxRuns) return incomplete;
 
-  // The caller supplies the genuine assignment's run. Other turns must be
-  // server-authored continuations, never a guest, scheduled task or worker.
-  const runs = yield* sql<{
-    id: string;
-    ordinal: number;
-    ready: number;
-    path: string | null;
-  }>`
+  // Authenticate each wake against its original prompt and an already eligible
+  // owner. An unrelated scheduled job, guest or old answer cannot join the window.
+  const key = sql`substr(m.message_id,length('keep-working:')+1)`;
+  const rows = yield* sql<Run>`
     WITH eligible AS MATERIALIZED (
-      SELECT r.run_id, r.ordinal, json_extract(r.payload_json,'$.checkpointId') AS checkpoint
+      SELECT r.run_id AS id, r.ordinal, json_extract(r.payload_json,'$.checkpointId') AS capture,
+        m.direct, substr(json_extract(m.payload_json,'$.text'),1,512) AS prompt,
+        json_extract(s.payload_json,'$.cwd') AS cwd,
+        m.server AND m.message_id GLOB 'keep-working:*' AS automatic,
+        CASE WHEN m.server AND m.message_id GLOB 'keep-working:*' THEN
+          CASE WHEN instr(${key},':')>1 THEN substr(${key},instr(${key},':')+1) END
+          WHEN m.server THEN json_extract(m.payload_json,'$.delegatedCompletion.parentRunId')
+          WHEN m.message_id GLOB 'async-answer:*' AND json_extract(m.payload_json,'$.createdBy')='user' THEN (
+            SELECT n.run_id FROM orchestration_v2_projection_runtime_requests q
+            JOIN orchestration_v2_projection_nodes n ON n.node_id=q.node_id AND n.thread_id=q.thread_id
+            WHERE q.thread_id=r.thread_id AND q.runtime_request_id=substr(m.message_id,length('async-answer:')+1)
+              AND q.kind='user_input' AND q.status='resolved' AND q.resolved_at IS NOT NULL
+          ) END AS source
       FROM orchestration_v2_projection_runs r
+      JOIN (
+        SELECT *, (${directAssignmentMessage(sql)}) AS direct,
+          (json_extract(payload_json,'$.createdBy')='agent' AND json_extract(payload_json,'$.creationSource')='server') AS server
+        FROM orchestration_v2_projection_messages WHERE role='user'
+          AND json_extract(payload_json,'$.senderThreadId') IS NULL
+          AND json_extract(payload_json,'$.linkedSender') IS NULL
+          AND json_extract(payload_json,'$.context.guest') IS NULL
+          AND json_extract(payload_json,'$.scheduledTaskId') IS NULL
+      ) m ON m.thread_id=r.thread_id AND m.run_id=r.run_id AND m.message_id=COALESCE((
+        SELECT json_extract(p.payload_json,'$.messageId') FROM orchestration_v2_projection_turn_items p
+        WHERE p.thread_id=r.thread_id AND p.run_id=r.run_id AND p.type IN ('user_message','notification')
+        ORDER BY p.ordinal LIMIT 1
+      ),json_extract(r.payload_json,'$.userMessageId'))
+      LEFT JOIN orchestration_v2_projection_provider_threads t ON t.thread_id=r.thread_id AND t.provider_thread_id=r.provider_thread_id
+      LEFT JOIN orchestration_v2_projection_provider_sessions s ON s.provider_session_id=t.provider_session_id
       WHERE r.thread_id=${threadId} AND r.ordinal BETWEEN ${firstOrdinal} AND ${lastOrdinal}
-        AND r.status='completed' AND (r.ordinal=${firstOrdinal} OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_messages m
-          WHERE m.thread_id=r.thread_id AND m.run_id=r.run_id AND m.role='user'
-            AND m.message_id=COALESCE((
-              SELECT json_extract(prompt.payload_json,'$.messageId')
-              FROM orchestration_v2_projection_turn_items prompt
-              WHERE prompt.thread_id=r.thread_id AND prompt.run_id=r.run_id
-                AND prompt.type IN ('user_message','notification')
-              ORDER BY prompt.ordinal LIMIT 1
-            ),json_extract(r.payload_json,'$.userMessageId'))
-            AND m.message_id GLOB 'keep-working:*'
-            AND json_extract(m.payload_json,'$.createdBy')='agent'
-            AND json_extract(m.payload_json,'$.creationSource')='server'
-        ))
+        AND r.status IN ('completed','failed') AND json_extract(r.payload_json,'$.startedAt') IS NOT NULL
         AND NOT ${outsideAssignment(sql, threadId, sql`r.run_id`, "review")}
-      ORDER BY r.ordinal
     )
-    SELECT e.run_id AS id, e.ordinal, c.checkpoint_id IS NOT NULL AS ready,
-      json_extract(f.value,'$.path') AS path
+    SELECT e.*, json_extract(c.payload_json,'$.ref') AS checkpoint,
+      json_extract(b.payload_json,'$.ref') AS baseline,
+      json_extract(scope.payload_json,'$.cwd') AS scopeRoot, json_extract(f.value,'$.path') AS path
     FROM eligible e LEFT JOIN orchestration_v2_projection_checkpoints c
-      ON c.checkpoint_id=e.checkpoint AND c.thread_id=${threadId} AND c.run_id=e.run_id
-      AND c.status='ready' AND json_extract(c.payload_json,'$.conversationOnly') IS NOT TRUE
+      ON c.checkpoint_id=e.capture AND c.thread_id=${threadId} AND c.run_id=e.id
+      AND c.status='ready' AND c.app_run_ordinal=e.ordinal AND json_extract(c.payload_json,'$.conversationOnly') IS NOT TRUE
+    LEFT JOIN orchestration_v2_projection_checkpoint_scopes scope
+      ON scope.scope_id=c.scope_id AND scope.thread_id=c.thread_id AND scope.kind='root_run'
+    LEFT JOIN orchestration_v2_projection_checkpoints b
+      ON b.checkpoint_id=json_extract(c.payload_json,'$.parentCheckpointId') AND b.scope_id=c.scope_id AND b.thread_id=c.thread_id
+      AND b.status='ready' AND b.ordinal_within_scope=c.ordinal_within_scope-1
+      AND json_extract(b.payload_json,'$.conversationOnly') IS NOT TRUE
     LEFT JOIN json_each(c.payload_json,'$.files') f
-    LIMIT ${maxRecords + 1}`;
-  const ordinals = new Map(runs.map((run) => [run.id, run.ordinal]));
-  if (!runs.length || runs.length > maxRecords) return incomplete;
+    ORDER BY e.ordinal LIMIT ${maxRecords + 1}`;
+  if (rows.length > maxRecords) return incomplete;
+  const runs = new Map<string, Run>();
+  const host = new Set<string>();
+  let repeated = false;
+  let firstEdit = lastOrdinal;
+  let lastEdit = -1;
+  for (const row of rows) {
+    if (row.direct) {
+      if (row.ordinal !== firstOrdinal && (!runs.size || !isFollowUp(row.prompt)))
+        return incomplete;
+    } else if (!row.source || !runs.has(row.source)) continue;
+    if (
+      workspaceRoot &&
+      [row.cwd, row.scopeRoot].some(
+        (cwd) =>
+          cwd &&
+          normalizeProjectPathForComparison(cwd) !==
+            normalizeProjectPathForComparison(workspaceRoot),
+      )
+    )
+      continue;
+    runs.set(row.id, row);
+    if (row.path && row.scopeRoot) {
+      firstEdit = Math.min(firstEdit, row.ordinal);
+      repeated ||= host.has(row.path);
+      host.add(row.path);
+      lastEdit = row.ordinal;
+    }
+  }
+  if (!runs.size) return incomplete;
+  if (repeated)
+    yield* netChanges(
+      [...runs.values()].filter((run) => run.ordinal >= firstEdit && run.ordinal <= lastEdit),
+      host,
+      workspaceRoot,
+    );
 
   const items = yield* sql<{
     id: string;
@@ -133,6 +226,8 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
     ended: string | null;
     path: string | null;
     input: string | null;
+    driver: string | null;
+    oldPath: string | null;
     nativeId: string | null;
     providerTurn: string;
     updated: string;
@@ -146,6 +241,8 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       json_extract(i.payload_json,'$.completedAt') AS ended,
       COALESCE(json_extract(f.value,'$.path'), json_extract(i.payload_json,'$.fileName')) AS path,
       substr(json_extract(i.payload_json,'$.input'),1,1025) AS input,
+      json_extract(i.payload_json,'$.nativeItemRef.driver') AS driver,
+      json_extract(f.value,'$.oldPath') AS oldPath,
       json_extract(i.payload_json,'$.nativeItemRef.nativeId') AS nativeId,
       json_extract(i.payload_json,'$.exitCode') AS exitCode,
       json_extract(i.payload_json,'$.outputIndicatesFailure') AS failed,
@@ -153,8 +250,10 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
         char(10) || substr(json_extract(i.payload_json,'$.output'),-32768) AS output
     FROM orchestration_v2_projection_turn_items i
       INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
+    JOIN orchestration_v2_projection_runs owner ON owner.run_id=i.run_id AND owner.thread_id=i.thread_id
+      AND (i.provider_thread_id IS NULL OR i.provider_thread_id=owner.provider_thread_id)
     LEFT JOIN json_each(i.payload_json,'$.changes') f
-    WHERE i.thread_id=${threadId} AND i.run_id IN ${sql.in([...ordinals.keys()])}
+    WHERE i.thread_id=${threadId} AND i.run_id IN ${sql.in([...runs.keys()])}
       AND i.provider_turn_id IS NOT NULL
       AND json_extract(i.payload_json,'$.toolNonExecutionKind') IS NULL
       AND ((i.type='file_change' AND i.status='completed')
@@ -164,86 +263,100 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
     LIMIT ${maxRecords + 1}`;
   if (items.length > maxRecords) return incomplete;
 
-  const host = new Set<string>();
   const edits = new Set<string>();
-  let lastEdit = -1;
+  const changes = new Set(host);
   let position = -1;
   let ended = "";
-  for (const run of runs) {
-    if (!run.path) continue;
-    host.add(run.path);
-    lastEdit = Math.max(lastEdit, run.ordinal);
-  }
-  // A checkpoint has no per-file edit time. Only a provider edit can
-  // establish that a test in the same run was started after the change.
   const ordered = items.toSorted(
-    (a, b) => ordinals.get(a.run)! - ordinals.get(b.run)! || a.ordinal - b.ordinal,
+    (a, b) => runs.get(a.run)!.ordinal - runs.get(b.run)!.ordinal || a.ordinal - b.ordinal,
   );
   for (const item of ordered) {
     if (item.type !== "file_change" || !item.path) continue;
-    edits.add(item.path.replace(/^\.\//u, ""));
-    const run = ordinals.get(item.run)!;
-    if (run < lastEdit) continue;
-    lastEdit = run;
-    position = item.ordinal;
+    const run = runs.get(item.run)!;
+    for (const file of [item.path, item.oldPath]) {
+      if (!file) continue;
+      const path = relativePath(file, workspaceRoot);
+      edits.add(path ?? file);
+      // A ready snapshot with its baseline supersedes intermediate edits within
+      // that workspace. Never use it to dismiss a write outside the workspace.
+      const covered = run.scopeRoot && (run.baseline || (run.path && path === request.path));
+      if (!path || !covered) changes.add(path ?? file);
+    }
     if (item.ended && item.ended > ended) ended = item.ended;
+    if (run.ordinal < lastEdit) continue;
+    lastEdit = run.ordinal;
+    position = item.ordinal;
   }
 
   const failures = new Map<string, string>();
   let result: "none" | "passed" | "unknown" = "none";
+  let independent = false;
   for (const item of ordered) {
     if (lastEdit < 0 || item.type !== "command_execution" || !item.input) continue;
-    const command = relevantCheck(item.input, request.path);
+    const relevant = relevantCheck(item.input, request.path);
+    const command = relevant ?? projectTest(item.input);
     if (!command) continue;
-    const run = ordinals.get(item.run)!;
+    const owner = runs.get(item.run)!;
+    const run = owner.ordinal;
     if (
       run < lastEdit ||
       (run === lastEdit && (position < 0 || item.ordinal <= position)) ||
       (item.started && item.started < ended)
     )
       continue;
+    const output = NodeUtil.stripVTControlCharacters(item.output ?? "");
     const failed =
       item.status === "failed" ||
       (item.exitCode !== null && item.exitCode !== 0) ||
       commandIndicatesFailure({
         outputIndicatesFailure: !!item.failed,
-        output: item.output ?? "",
+        output,
       }) ||
-      /\b[1-9]\d* failed\b|no tests? (?:files? )?found|^\s*(?:FAIL(?:ED)?\b|AssertionError\b|not ok\b)/imu.test(
-        item.output ?? "",
+      /\b[1-9]\d* (?:failed|errors?|failures?)\b|no tests? (?:files? )?found|^\s*(?:FAIL(?:ED)?\b|ERROR\b|AssertionError\b|not ok\b|[#ℹ] (?:fail|cancelled) [1-9]\d*)/imu.test(
+        output,
       );
     if (failed) {
       failures.set(command, item.ended ?? "");
-    } else if (item.exitCode === 0) {
-      if ((failures.get(command) ?? "") <= (item.started ?? "")) failures.delete(command);
+      continue;
+    }
+    const succeeded =
+      item.exitCode === 0 ||
+      (relevant && item.driver === "claudeAgent" && confirmedClaudeTest(output));
+    if (succeeded && (failures.get(command) ?? "") <= (item.started ?? ""))
+      failures.delete(command);
+    if (relevant && succeeded) {
       result = "passed";
     } else {
+      independent =
+        !!owner.automatic &&
+        owner.prompt.startsWith(verifyPrompt) &&
+        (item.exitCode === 0 || !!output.trim());
       result = "unknown";
     }
   }
   const diff = observation(host, request.path);
   const reported = observation(edits, request.path);
-  const change = host.size ? diff : reported;
+  const change = observation(changes, request.path);
   const inScope = request.only
-    ? change === "named" && (reported === "none" || reported === "named")
+    ? change === "named"
     : change === "named" || change === "named and other";
   const check = failures.size ? "failed" : result;
   const evidence = [
-    `Host checkpoint · ${runs.some((run) => run.ready) ? diff : "unknown"}`,
+    `Host checkpoint · ${[...runs.values()].some((run) => run.checkpoint) ? diff : "unknown"}`,
     `Provider change · ${reported}`,
+    `Net change · ${change}`,
     `Relevant test after change · ${check}`,
   ];
   const requiredCheck = !inScope
     ? verifyChange
-    : check === "passed"
+    : check === "passed" || (check === "unknown" && independent)
       ? null
-      : check === "unknown"
-        ? "No test exit code was recorded. Verify using an authorized check that reports a result, or report the blocker if none is available."
-        : verifyTest;
+      : verifyTest;
   const fingerprint = canonicalJsonDigest([
     request,
-    runs,
+    rows,
     evidence,
+    requiredCheck,
     ordered.map(({ output: _, ...receipt }) => receipt),
   ]);
   return { evidence, requiredCheck, fingerprint };

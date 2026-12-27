@@ -1,13 +1,15 @@
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
-  CheckpointRef,
   CheckpointScopeId,
   EventId,
   MessageId,
   NodeId,
   type OrchestrationV2TurnItem,
+  ProviderDriverKind,
   ProviderTurnId,
+  ProviderThreadId,
+  RuntimeRequestId,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -18,7 +20,16 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import {
+  checkpointCapturedEvent,
+  checkpointScopeCreatedEvent,
+  checkpointStoreTestLayer,
+  makeCheckpoint,
+  makeCheckpointScope,
+} from "../../testkit/CheckpointFixtures.ts";
+import {
   TEST_PROVIDER_DRIVER,
+  makeNode,
+  nodeUpdatedEvent,
   makeMessage,
   makePersistenceLayers,
   makeRun,
@@ -35,25 +46,53 @@ const request = "Fix the sleep gap. Change only PlacementHistory.ts. Preserve re
 const { layerStores } = makePersistenceLayers();
 const at = (ordinal: number) => DateTime.makeUnsafe(ordinal * 1000);
 const run = (ordinal: number) => RunId.make("run:" + ordinal);
-const checkpointId = CheckpointId.make("checkpoint:edit");
+const scope = CheckpointScopeId.make("scope:root");
+const checkpointId = (ordinal: number) => CheckpointId.make("checkpoint:" + ordinal);
+const verify =
+  "Ultra · Keep working\nIndependently check the original artifacts and report exact evidence for any missing requirements.";
 type Command = Extract<OrchestrationV2TurnItem, { type: "command_execution" }>;
 
-const setup = Effect.gen(function* () {
+const setup = Effect.fnUntraced(function* (kinds: Record<number, string> = {}) {
   const store = yield* ProjectionStoreV2;
   const sql = yield* SqlClient.SqlClient;
-  for (const ordinal of [1, 2, 3, 4, 5]) {
+  const addRun = Effect.fnUntraced(function* (ordinal: number, kind = "auto", owner = ordinal - 1) {
     const id = run(ordinal);
-    const direct = ordinal === 1 || ordinal === 5;
+    const direct = ordinal === 1 || ordinal === 5 || kind === "continue";
+    const answer = kind === "answer";
     const message = makeMessage(
       threadId,
-      MessageId.make(direct ? "user:" + ordinal : "keep-working:g:" + run(ordinal - 1)),
+      MessageId.make(
+        direct
+          ? "user:" + ordinal
+          : answer
+            ? "async-answer:q"
+            : kind === "child"
+              ? "child:done"
+              : "keep-working:g" + ordinal + ":" + run(owner),
+      ),
       at(ordinal),
       {
         role: "user",
         runId: id,
-        createdBy: direct ? "user" : "agent",
+        createdBy: direct || answer ? "user" : "agent",
         creationSource: direct ? "web" : "server",
-        text: direct ? request : "Ultra · Keep working",
+        text:
+          kind === "verify"
+            ? verify
+            : kind === "continue"
+              ? "Continue."
+              : direct
+                ? request
+                : "Ultra · Keep working",
+        ...(kind === "child"
+          ? {
+              delegatedCompletion: {
+                parentRunId: run(owner),
+                generation: 1,
+                taskIds: [NodeId.make("child")],
+              },
+            }
+          : {}),
         ...(ordinal === 4 ? { scheduledTaskId: ScheduledTaskId.make("scheduled") } : {}),
       },
     );
@@ -64,12 +103,14 @@ const setup = Effect.gen(function* () {
         makeRun(threadId, id, at(ordinal), {
           ordinal,
           userMessageId: message.id,
-          checkpointId: ordinal === 2 ? checkpointId : null,
+          status: kind === "failed" ? "failed" : "completed",
+          checkpointId: checkpointId(ordinal),
         }),
       ),
     );
     yield* store.apply(messageUpdatedEvent("message:" + id, message));
-  }
+  });
+  for (const ordinal of [1, 2, 3, 4, 5]) yield* addRun(ordinal, kinds[ordinal]);
   const base = (turn: number, ordinal: number) => ({
     id: TurnItemId.make("item:" + ordinal),
     threadId,
@@ -112,33 +153,31 @@ const setup = Effect.gen(function* () {
         ...fields,
       }),
     );
-  const checkpoint = (paths: string[], status: "ready" | "missing" = "ready") =>
-    store.apply({
-      id: EventId.make("event:checkpoint"),
-      type: "checkpoint.captured",
-      threadId,
-      occurredAt: at(25),
-      payload: {
-        id: checkpointId,
-        threadId,
-        scopeId: CheckpointScopeId.make("scope:root"),
-        runId: run(2),
-        nodeId: NodeId.make("node:2"),
-        parentCheckpointId: null,
-        ordinalWithinScope: 2,
-        appRunOrdinal: 2,
-        ref: CheckpointRef.make("refs/t3/root/2"),
-        status,
-        files: paths.map((path) => ({ path, kind: "modified", additions: 1, deletions: 0 })),
-        capturedAt: at(25),
-      },
-    });
+  const checkpoint = (paths: string[], status: "ready" | "missing" = "ready", turn = 2) =>
+    store.apply(
+      checkpointCapturedEvent(
+        "capture:" + turn,
+        makeCheckpoint(threadId, scope, turn, at(turn * 10 + 5), {
+          id: checkpointId(turn),
+          runId: turn ? run(turn) : null,
+          appRunOrdinal: turn || null,
+          parentCheckpointId: turn ? checkpointId(turn - 1) : null,
+          status,
+          files: paths.map((path) => ({ path, kind: "modified", additions: 1, deletions: 0 })),
+        }),
+      ),
+    );
+  yield* store.apply(
+    checkpointScopeCreatedEvent("scope", makeCheckpointScope(threadId, scope, at(0))),
+  );
   return {
+    store,
+    addRun,
     edit,
     check,
     checkpoint,
     collect: (instruction = request, first = 1, last = 3) =>
-      collectVerification(sql, threadId, first, last, instruction),
+      collectVerification(sql, threadId, first, last, instruction, "/repo"),
   };
 });
 
@@ -146,12 +185,15 @@ it.effect(
   "keeps three edit states distinct across automatic turns and rechecks late failures",
   () =>
     Effect.gen(function* () {
-      const { collect, edit, check, checkpoint } = yield* setup;
-      yield* checkpoint([]);
+      const { collect, edit, check, checkpoint } = yield* setup();
+
       const absent = yield* collect();
       yield* edit("PlacementHistory.alt.ts");
       const wrong = yield* collect();
-      yield* edit(target);
+      yield* edit(target, 21);
+      yield* edit("PlacementHistory.alt.ts", 22);
+      yield* checkpoint([], "ready", 1);
+      yield* checkpoint([target]);
       const named = yield* collect();
       assert.equal(new Set([absent, wrong, named].map((r) => r.evidence.join())).size, 3);
       for (const result of [absent, wrong, named]) {
@@ -183,7 +225,7 @@ it.effect(
   "requires a real post-edit receipt on the assignment and reports absent exit codes as unknown",
   () =>
     Effect.gen(function* () {
-      const { collect, edit, check } = yield* setup;
+      const { collect, edit, check } = yield* setup();
       yield* edit(target);
       yield* check({}, 10, 1);
       yield* check({}, 40, 4);
@@ -200,6 +242,7 @@ it.effect(
           },
         },
         { providerTurnId: null },
+        { providerThreadId: ProviderThreadId.make("other") },
         { toolNonExecutionKind: "declined" },
         { startedAt: at(19) },
         { status: "failed" as const },
@@ -235,21 +278,22 @@ it.effect(
 
 it.effect("a passing test cannot substitute for the specific requested edit", () =>
   Effect.gen(function* () {
-    const { collect, edit, check } = yield* setup;
+    const { collect, edit, check } = yield* setup();
     yield* check({}, 22, 2);
     assert.isNotNull((yield* collect()).requiredCheck);
     yield* edit("elsewhere/PlacementHistory.ts");
     assert.isNotNull((yield* collect()).requiredCheck);
-    yield* edit("./PlacementHistory.ts");
-    assert.isNull((yield* collect()).requiredCheck);
-    yield* edit("another.ts", 21);
+    yield* edit("./PlacementHistory.ts", 21);
+    assert.isNotNull((yield* collect()).requiredCheck);
+    assert.isNull((yield* collect("Change PlacementHistory.ts.")).requiredCheck);
+    yield* edit("another.ts", 23);
     assert.isNotNull((yield* collect()).requiredCheck);
   }).pipe(Effect.provide(layerStores)),
 );
 
 it.effect("uses actual host changes, respects exact scope and ignores stale checkpoints", () =>
   Effect.gen(function* () {
-    const { collect, edit, check, checkpoint } = yield* setup;
+    const { collect, edit, check, checkpoint } = yield* setup();
     const instruction = "Please edit only `src/lib/parser.v2.ts`.";
     const path = "src/lib/parser.v2.ts";
     yield* check({ input: "pnpm test" });
@@ -271,7 +315,7 @@ it.effect("uses actual host changes, respects exact scope and ignores stale chec
 
 it.effect("leaves questions, prohibitions and ambiguous targets to ordinary review", () =>
   Effect.gen(function* () {
-    const { collect } = yield* setup;
+    const { collect } = yield* setup();
     for (const text of [
       "Change parser.ts?",
       "Edit README.md.",
@@ -292,7 +336,7 @@ it.effect("leaves questions, prohibitions and ambiguous targets to ordinary revi
 
 it.effect("requires a matching suite for Go and Rust work", () =>
   Effect.gen(function* () {
-    const { collect, check, checkpoint } = yield* setup;
+    const { collect, check, checkpoint } = yield* setup();
     for (const [file, input] of [
       ["parser.go", "go test ./..."],
       ["parser.rs", "cargo test"],
@@ -304,4 +348,187 @@ it.effect("requires a matching suite for Go and Rust work", () =>
       assert.isNull((yield* collect("Fix " + file + ".")).requiredCheck);
     }
   }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect(
+  "compares the initial and final host snapshots across separate edits, including a reverted target",
+  () =>
+    Effect.gen(function* () {
+      const { collect, edit, check, checkpoint } = yield* setup();
+      yield* checkpoint([], "ready", 0);
+      yield* edit("wrong.ts", 10, 1);
+      yield* checkpoint(["wrong.ts"], "ready", 1);
+      yield* edit(target, 20);
+      yield* edit("wrong.ts", 21);
+      yield* checkpoint(["wrong.ts", target]);
+      yield* check();
+      assert.isNotNull((yield* collect()).requiredCheck);
+      const compare = (paths: string[]) =>
+        collect().pipe(
+          Effect.provide(
+            checkpointStoreTestLayer({
+              diffCheckpoints: (input) => {
+                assert.equal(input.cwd, "/repo");
+                assert.equal(input.fromCheckpointRef, "refs/t3/test/scope:root/0");
+                assert.equal(input.toCheckpointRef, "refs/t3/test/scope:root/2");
+                assert.equal(input.ignoreWhitespace, false);
+                return Effect.succeed(paths.map((path) => "1\t1\t" + path + "\0").join(""));
+              },
+            }),
+          ),
+        );
+      assert.isNull((yield* compare([target])).requiredCheck);
+      assert.isNotNull((yield* compare([target, "wrong.ts"])).requiredCheck);
+      assert.isNotNull((yield* compare([])).requiredCheck);
+      yield* checkpoint([], "missing", 0);
+      assert.isNotNull((yield* compare([target])).requiredCheck);
+    }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("resolves absolute edits only inside the assignment workspace", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    yield* check();
+    yield* edit("/repo/../other/" + target, 19);
+    yield* edit("/repo-other/" + target);
+    assert.isNotNull((yield* collect()).requiredCheck);
+    yield* edit("/repo/" + target, 21);
+    assert.isNotNull((yield* collect()).requiredCheck);
+    assert.isNull((yield* collect("Edit PlacementHistory.ts.")).requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect.each(["failed", "child", "continue", "answer"])(
+  "keeps edits from a %s turn with a verified origin",
+  (kind) =>
+    Effect.gen(function* () {
+      const { collect, edit, check, store } = yield* setup({ [kind === "failed" ? 1 : 2]: kind });
+      yield* edit(target, 20, kind === "failed" ? 1 : 2);
+      yield* check();
+      if (kind === "answer") {
+        assert.isNotNull((yield* collect()).requiredCheck);
+        const id = RuntimeRequestId.make("q");
+        const nodeId = NodeId.make("question");
+        yield* store.apply(
+          nodeUpdatedEvent(
+            "question",
+            makeNode(threadId, nodeId, at(1), {
+              runId: run(1),
+              kind: "user_input_request",
+              runtimeRequestId: id,
+              status: "completed",
+            }),
+          ),
+        );
+        yield* store.apply({
+          id: EventId.make("resolved"),
+          type: "runtime-request.updated",
+          threadId,
+          runId: run(1),
+          occurredAt: at(2),
+          payload: {
+            id,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            status: "resolved",
+            createdAt: at(1),
+            resolvedAt: at(2),
+            responseCapability: { type: "message" },
+            kind: "user_input",
+            answers: { choice: "blue" },
+          },
+        });
+      }
+      assert.isNull((yield* collect()).requiredCheck);
+      if (kind === "child" || kind === "answer")
+        assert.isNotNull((yield* collect(request, 2, 3)).requiredCheck);
+    }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect(
+  "only accepts a positive exitless summary from strong native Claude on a relevant test",
+  () =>
+    Effect.gen(function* () {
+      const { collect, edit, check } = yield* setup();
+      yield* edit(target);
+      const nativeItemRef = {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        strength: "strong" as const,
+        nativeId: "claude-bash",
+      };
+      const receipt = { output: "Tests 2 passed (2)", exitCode: undefined };
+      yield* check(receipt);
+      assert.isNotNull((yield* collect()).requiredCheck);
+      yield* check({ ...receipt, nativeItemRef, input: "pwd" }, 31);
+      assert.isNotNull((yield* collect()).requiredCheck);
+      yield* check({ ...receipt, nativeItemRef, outputIndicatesFailure: true }, 32);
+      assert.isNotNull((yield* collect()).requiredCheck);
+      yield* check({ ...receipt, nativeItemRef: { ...nativeItemRef, nativeId: "rerun" } }, 33);
+      assert.include((yield* collect()).evidence, "Relevant test after change · passed");
+    }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect.each([{ input: "make test" }, { input: "npm test", exitCode: undefined }])(
+  "leaves an uncertain $input result to reviewers only with an independent receipt",
+  (fields) =>
+    Effect.gen(function* () {
+      const { collect, edit, check } = yield* setup({ 3: "verify" });
+      yield* edit(target);
+      yield* check(fields, 21, 2);
+      assert.isNotNull((yield* collect()).requiredCheck);
+      for (const [i, input] of [
+        "pwd",
+        "npm run test:list",
+        "make test && true",
+        "node --test Other.test.ts",
+      ].entries()) {
+        yield* check({ input }, 30 + i);
+        assert.isNotNull((yield* collect()).requiredCheck);
+      }
+      yield* check({ exitCode: undefined, output: "" }, 35);
+      assert.isNotNull((yield* collect()).requiredCheck);
+      yield* check(fields, 36);
+      const reviewed = yield* collect();
+      assert.isNull(reviewed.requiredCheck);
+      assert.include(reviewed.evidence, "Relevant test after change · unknown");
+      yield* check({ exitCode: 1 }, 37);
+      yield* check(fields, 38);
+      assert.isNotNull((yield* collect()).requiredCheck);
+    }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("excludes a scheduled turn's child and a different workspace's checkpoint", () =>
+  Effect.gen(function* () {
+    const { collect, store, addRun, edit, check, checkpoint } = yield* setup({ 5: "continue" });
+    yield* addRun(6, "child", 4);
+    yield* edit(target, 60, 6);
+    yield* check({}, 61, 6);
+    assert.include((yield* collect(request, 1, 6)).evidence, "Net change · none");
+    yield* store.apply(
+      checkpointScopeCreatedEvent(
+        "other",
+        makeCheckpointScope(threadId, scope, at(2), { cwd: "/other" }),
+      ),
+    );
+    yield* checkpoint([target]);
+    yield* check();
+    assert.isNotNull((yield* collect()).requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect(
+  "does not let a later successful check clear an unproven revert or a changed assignment",
+  () =>
+    Effect.gen(function* () {
+      const { edit, check, collect, checkpoint } = yield* setup();
+      yield* edit("wrong.ts", 10, 1);
+      yield* edit("wrong.ts", 11, 1);
+      yield* edit(target);
+      yield* checkpoint([target]);
+      yield* check();
+      assert.isNotNull((yield* collect()).requiredCheck);
+      assert.isNull((yield* collect("Edit PlacementHistory.ts.")).requiredCheck);
+      assert.isNotNull((yield* collect("Edit PlacementHistory.ts.", 1, 5)).requiredCheck);
+    }).pipe(Effect.provide(layerStores)),
 );

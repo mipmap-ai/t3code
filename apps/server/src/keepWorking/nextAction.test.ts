@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { nextAction } from "./nextAction.ts";
+import { isFollowUp, nextAction } from "./nextAction.ts";
 
 const done = { code: "DONE", detail: "All done" } as const;
 const parallel = { code: "PARALLEL", detail: "Split the remaining steps" } as const;
@@ -26,8 +26,11 @@ describe("Keep working completion gates", () => {
   it.each(["failed", "partial"] as const)(
     "never accepts %s child work as a successful handoff",
     (state) => {
-      expect(nextAction(done, state, null).code).toBe("VERIFY");
-      expect(nextAction(parallel, state, null).code).toBe("VERIFY");
+      expect(nextAction(done, state, null).code).toBe("RECOVER");
+      expect(nextAction(parallel, state, null).code).toBe("RECOVER");
+      expect(nextAction(done, "recovered", null)).toEqual(done);
+      expect(nextAction(parallel, "recovered", null).code).toBe("VERIFY");
+      expect(nextAction(done, "recovered", "Check tests.").code).toBe("VERIFY");
     },
   );
 
@@ -41,4 +44,24 @@ describe("Keep working completion gates", () => {
     expect(nextAction(done, "none", null)).toEqual(done);
     expect(nextAction(done, "unavailable", check)).toEqual(expected);
   });
+});
+
+it("keeps a bare nudge separate from an instruction that changes the assignment", () => {
+  for (const nudge of [
+    "Continue.",
+    "Keep working!",
+    "Any update?",
+    "Status?",
+    "What's the status?",
+  ]) {
+    expect(isFollowUp(nudge)).toBe(true);
+  }
+  for (const change of [
+    "Continue with a different task.",
+    "Update parser.ts.",
+    "Stop.",
+    "Status of the other project?",
+  ]) {
+    expect(isFollowUp(change)).toBe(false);
+  }
 });
