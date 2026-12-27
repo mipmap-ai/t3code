@@ -577,14 +577,106 @@ it.effect("requires a new check when a shell command follows a passing test in t
   }).pipe(Effect.provide(layerStores)),
 );
 
+it.effect.each([
+  {
+    input: "vp test run",
+    output: " Test Files  1 failed | 8 passed (9)\n      Tests  5 failed | 234 passed (239)",
+  },
+  {
+    input: "jest",
+    output: "Tests: 1 skipped, 5 passed, 6 total\nTest Suites: 1 failed, 1 passed, 2 total",
+  },
+  { input: "node --test", output: "# pass 1\n# fail 1" },
+  { input: "pytest", file: "parser.py", output: "=== 1 failed, 1 passed in 0.03s ===" },
+  {
+    input: "cargo test",
+    file: "parser.rs",
+    output: "test result: FAILED. 1 passed; 1 failed; 0 ignored;",
+  },
+  { input: "go test ./...", file: "parser.go", output: "FAIL\tmodule/pkg\t0.04s" },
+])(
+  "rejects an explicit $input failure summary even with zero exit",
+  ({ input, output, file = target }) =>
+    Effect.gen(function* () {
+      const { collect, edit, check } = yield* setup();
+      yield* edit(file);
+      yield* check({ input, output, exitCode: 0 });
+      const result = yield* collect("Fix " + file + ".");
+      assert.include(result.evidence, "Relevant test after change · failed");
+      assert.isNotNull(result.requiredCheck);
+    }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("keeps a failed parallel Bun process pending until the package script passes", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    const header = "bun test v1.3.10\n";
+    const end = "Ran 1 test across 1 file. [5ms]\n";
+    const pass = " 1 pass\n 0 fail\n" + end;
+    const mixed =
+      header +
+      header +
+      "bad.test.ts:\n(fail) wrong\n" +
+      end +
+      "Bailed out after 1 failure\n" +
+      pass;
+    const input = "npm test";
+    yield* check({ input, output: mixed }, 10, 1);
+    yield* edit(target);
+    yield* check({ input, output: mixed }, 31);
+    yield* check({ input: "bun test", output: mixed }, 32);
+    const pending = yield* collect();
+    assert.include(pending.evidence, "Relevant test after change · failed");
+    assert.include(
+      pending.evidence,
+      "Earlier failing test commands · 0 of 1 passed again after the last change",
+    );
+    assert.isNotNull(pending.requiredCheck);
+    yield* check({ input, output: header + pass }, 33);
+    const fixed = yield* collect();
+    assert.include(
+      fixed.evidence,
+      "Earlier failing test commands · 1 of 1 passed again after the last change",
+    );
+    assert.isNull(fixed.requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("clears a suite failure only after a nonoverlapping rerun of the same command", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    const input = "vp test run";
+    const output = "Tests 1 passed (1)";
+    yield* edit(target);
+    yield* check({ input, output: "Tests \u001B[31m1 failed\u001B[0m (1)", completedAt: at(35) });
+    yield* check({ input: input + " PlacementHistory.test.ts", output }, 31);
+    assert.isNotNull((yield* collect()).requiredCheck);
+    // A second failure can finish before the first. It must not move the
+    // boundary back and let an overlapping retry clear both.
+    yield* check({ input, exitCode: 1 }, 32);
+    yield* check({ input, output, startedAt: at(34) }, 37);
+    assert.isNotNull((yield* collect()).requiredCheck);
+    yield* check({ input, output, startedAt: null }, 38);
+    assert.isNotNull((yield* collect()).requiredCheck);
+    yield* check({ input, output }, 39);
+    assert.isNull((yield* collect()).requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
+
 it.effect("uses the exit status when successful tests log expected error messages", () =>
   Effect.gen(function* () {
     const { collect, edit, check } = yield* setup();
     yield* edit(target);
-    yield* check({
-      output: "Error: bad row\n✓ reports 2 errors\n✓ handles ENOENT\nTests 2 passed (2)",
-    });
-    assert.isNull((yield* collect()).requiredCheck);
+    for (const output of [
+      "Error: bad row\n✓ reports 2 errors\n✓ handles ENOENT\nTests 2 passed (2)",
+      "stderr | parser.test.ts > rejects bad input\nAssertionError: expected\n1 failed request\nTests 1 passed (1)",
+      "FAIL expected fixture\n✓ handles 1 failed request\nTests 1 passed (1)",
+      "stderr | child run\n1 failed\nTests 1 passed (1)",
+      "stderr | parser.test.ts > parses a failure\nTests 1 failed (1)\n\nTests 1 passed (1)",
+    ]) {
+      yield* check({ output });
+      assert.isNull((yield* collect()).requiredCheck, output);
+    }
     yield* check({ input: "just test", exitCode: undefined }, 31);
     assert.isNull((yield* collect()).requiredCheck);
     yield* check({ output: "No tests found" }, 32);
@@ -663,5 +755,74 @@ it.effect.each([
     assert.isNotNull((yield* collect("Fix " + file + ".")).requiredCheck);
     yield* check({ input, output: passed + "\n" + empty }, 31);
     assert.isNull((yield* collect("Fix " + file + ".")).requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("retains failing examples across edits without treating other successes as reruns", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    const input = "vp test run PlacementHistory.test.ts";
+    yield* check(
+      { input, output: "private output\nTests 5 failed | 234 passed (239)", exitCode: 1 },
+      10,
+      1,
+    );
+    yield* edit(target);
+    yield* check({ input: "node --test", output: "# pass 2\n# fail 0" });
+    const partial = yield* collect();
+    assert.include(
+      partial.evidence,
+      "Earlier failing test commands · 0 of 1 passed again after the last change",
+    );
+    assert.notInclude(partial.evidence.join(), "private");
+    assert.notInclude(partial.evidence.join(), "PlacementHistory");
+    // A substitute can be valid. Reviewers decide whether it covered the example.
+    assert.isNull(partial.requiredCheck);
+    yield* check({ input, output: "Tests 239 passed (239)" }, 31);
+    const rerun = yield* collect();
+    assert.include(
+      rerun.evidence,
+      "Earlier failing test commands · 1 of 1 passed again after the last change",
+    );
+    assert.notEqual(partial.fingerprint, rerun.fingerprint);
+    yield* edit(target, 32, 3);
+    assert.include(
+      (yield* collect()).evidence,
+      "Earlier failing test commands · 0 of 1 passed again after the last change",
+    );
+    assert.notInclude((yield* collect(request, 5, 5)).evidence.join(), "Earlier failing");
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("does not turn foreign, weak or expected failure text into a prior defect", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    const failure = { output: "Tests 1 failed (1)", exitCode: 1 };
+    yield* check({ ...failure, nativeItemRef: null }, 10, 1);
+    yield* check({ ...failure, input: "vp test run unrelated.test.ts" }, 11, 1);
+    yield* check({ output: "FAIL expected fixture\nTests 2 passed (2)" }, 12, 1);
+    yield* edit(target);
+    yield* check();
+    assert.notInclude((yield* collect()).evidence.join(), "Earlier failing");
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect("reads a trimmed native result once, without synthesizing another failure", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    yield* edit("parser.py");
+    yield* check({
+      input: "pytest -q",
+      output: "1 failed in 0.03s\n.\n1 passed in 0.02s",
+      nativeItemRef: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        strength: "strong",
+        nativeId: "native-pytest",
+      },
+      exitCode: undefined,
+    });
+    const result = yield* collect("Fix parser.py.");
+    assert.include(result.evidence, "Relevant test after change · passed");
+    assert.isNull(result.requiredCheck);
   }).pipe(Effect.provide(layerStores)),
 );

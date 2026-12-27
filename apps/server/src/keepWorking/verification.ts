@@ -19,6 +19,7 @@ import { workspaceCheckpointPaths } from "./checkpointPaths.ts";
 import { isFollowUp } from "./nextAction.ts";
 import {
   confirmedClaudeTest,
+  failedTestSummary,
   noTestsFound,
   testOutputFailed,
   requestedChange,
@@ -220,6 +221,9 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       workspaceRoot,
     );
 
+  // Only split long reports. Overlapping slices can turn a logged example
+  // into a second, seemingly independent failure after the real summary.
+  const report = sql`json_extract(i.payload_json,'$.output')`;
   const items = yield* sql<{
     id: string;
     run: string;
@@ -252,8 +256,9 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       json_extract(i.payload_json,'$.nativeItemRef.strength') AS strength,
       json_extract(i.payload_json,'$.exitCode') AS exitCode,
       json_extract(i.payload_json,'$.outputIndicatesFailure') AS failed,
-      substr(json_extract(i.payload_json,'$.output'),1,32768) ||
-        char(10) || substr(json_extract(i.payload_json,'$.output'),-32768) AS output
+      CASE WHEN length(${report}) > 65536
+        THEN substr(${report},1,32768) || char(10) || substr(${report},-32768)
+        ELSE ${report} END AS output
     FROM orchestration_v2_projection_turn_items i
       INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
     JOIN orchestration_v2_projection_runs owner ON owner.run_id=i.run_id AND owner.thread_id=i.thread_id
@@ -314,6 +319,11 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
   }
 
   const failures = new Map<string, string>();
+  // Preserve the red side of a repair across edits without forwarding commands
+  // or output. Another check may cover the same behavior, so this is context
+  // for the reviewers, never an instruction to run a particular command.
+  const earlierFailures = new Map<string, string>();
+  const reruns = new Set<string>();
   let result: "none" | "passed" | "unknown" = "none";
   let independent = false;
   for (const item of ordered) {
@@ -327,8 +337,20 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       run < lastEdit ||
       (run === lastEdit && (position < 0 || item.ordinal <= position)) ||
       (item.started && item.started < ended)
-    )
+    ) {
+      if (
+        relevant &&
+        item.nativeId &&
+        item.strength === "strong" &&
+        (item.status === "completed" || item.status === "failed") &&
+        failedTestSummary(NodeUtil.stripVTControlCharacters(item.output ?? ""), relevant)
+      ) {
+        const finished = item.ended ?? item.updated;
+        if (finished > (earlierFailures.get(relevant) ?? ""))
+          earlierFailures.set(relevant, finished);
+      }
       continue;
+    }
     if (
       !command ||
       !item.nativeId ||
@@ -338,6 +360,7 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       // A checkpoint records the turn's net changes, not when shell writes
       // occurred. Require a fresh test if a later command may have edited them.
       if (run === lastEdit) {
+        reruns.clear();
         independent = false;
         result = "none";
       }
@@ -346,21 +369,31 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
     const output = NodeUtil.stripVTControlCharacters(item.output ?? "");
     const succeeded =
       item.exitCode === 0 ||
-      (item.exitCode === null && item.driver === "claudeAgent" && confirmedClaudeTest(output));
+      (item.exitCode === null &&
+        item.driver === "claudeAgent" &&
+        confirmedClaudeTest(output, relevant));
     const failed =
       item.status === "failed" ||
       !!item.failed ||
       noTestsFound(output) ||
+      (item.exitCode === 0 && failedTestSummary(output, relevant)) ||
       (!succeeded &&
         (commandIndicatesFailure({ exitCode: item.exitCode ?? undefined, output }) ||
           testOutputFailed(output)));
     if (failed) {
-      failures.set(command, item.ended ?? "");
+      // Parallel failures can finish out of ordinal order. A successful
+      // rerun must start after every failure of this command has finished.
+      const finished = item.ended ?? item.updated;
+      if (finished > (failures.get(command) ?? "")) failures.set(command, finished);
+      reruns.delete(command);
       continue;
     }
-    if (succeeded && (failures.get(command) ?? "") <= (item.started ?? ""))
+    if (succeeded && item.started && (failures.get(command) ?? "") <= item.started)
       failures.delete(command);
     if (relevant && succeeded) {
+      const previous = earlierFailures.get(relevant);
+      if (previous && item.started && previous <= item.started && !failures.has(relevant))
+        reruns.add(relevant);
       result = "passed";
     } else if (result !== "passed") {
       // A project-level target can leave relevance for the reviewers, but
@@ -382,6 +415,10 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
     `Net change · ${change}`,
     `Relevant test after change · ${check}`,
   ];
+  if (earlierFailures.size)
+    evidence.push(
+      `Earlier failing test commands · ${reruns.size} of ${earlierFailures.size} passed again after the last change`,
+    );
   const requiredCheck = !inScope
     ? verifyChange
     : check === "passed" || (check === "unknown" && independent)
