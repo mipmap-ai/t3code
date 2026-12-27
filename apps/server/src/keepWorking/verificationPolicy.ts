@@ -143,11 +143,14 @@ function bunPassAt(lines: readonly string[], index: number) {
 // A test may log a complete report from another run. Only remove a nested
 // report when a capture or an unfinished Bun run encloses it, and the next
 // line shows the outer test passing. Never erase two consecutive runs.
-function capturedReports(output: string) {
+function capturedReports(output: string, command?: string) {
   // A trimmed tool result loses the first Jest console header's indentation.
   output = output.replace(/^console\./u, "  console.");
   if (!/^(?:std(?:out|err) \| |bun test v|  console\.)/mu.test(output)) return output;
   const lines = output.split(/\r?\n/u);
+  // A package script can interleave independent runners, even with exit 0.
+  // Only a direct Bun command validated by relevantCheck establishes nesting.
+  const directBun = /(?:^| && )bun test(?: |$)/u.test(command ?? "");
   const bunEnd = /^Ran \d+ tests? across \d+ files?\./u;
   let previous = "";
   let bun = false;
@@ -164,7 +167,7 @@ function capturedReports(output: string) {
       if (!resumed) bun = false;
     }
     if (/^bun test v/u.test(line)) {
-      start = bun && /(?:^bun test v|:\s*$)/u.test(previous) ? i : -1;
+      start = directBun && bun && /(?:^bun test v|:\s*$)/u.test(previous) ? i : -1;
       bun = true;
     } else if (/^[ \t]*RUN[ \t]+v/u.test(line)) {
       start = /^std(?:out|err) \| /u.test(previous) ? i : -1;
@@ -212,8 +215,8 @@ function withoutNodeSamples(output: string) {
 
 // Short samples can also appear without a complete nested report. Require
 // a real passing summary outside the sample before discarding it.
-function withoutChildSummary(output: string) {
-  const report = withoutNodeSamples(capturedReports(output))
+function withoutChildSummary(output: string, command?: string) {
+  const report = withoutNodeSamples(capturedReports(output, command))
     .replace(
       /^std(?:out|err) \| .+\r?\n(?:\r?\n)?[ \t]*Test Files[ \t]+[1-9]\d* failed[^\r\n]*\r?\n(?:\r?\n)?[ \t]*Tests[ \t]+[1-9]\d* failed[^\r\n]*\r?\n(?=\r?\n)/gmu,
       "",
@@ -258,8 +261,8 @@ function bunSummary(output: string) {
 // A successful shell wrapper can hide a failed suite. Only a runner's
 // structured final counts can contradict exit 0. Individual failures,
 // assertions and stderr can be expected output from passing tests.
-export function failedTestSummary(output: string) {
-  output = withoutChildSummary(output);
+export function failedTestSummary(output: string, command?: string) {
+  output = withoutChildSummary(output, command);
   return (
     /^[ \t]*(?:Test Files|Tests)[ \t]+[1-9]\d* failed(?: \| \d+ (?:passed|skipped|todo))* \(\d+\)[ \t]*$/mu.test(
       output,
@@ -322,9 +325,9 @@ function passingSummary(text: string) {
 
 // Claude's native Bash result reports tool status and stdout/stderr but no
 // exit code. Only consider runner summaries after the collector checks status.
-export function confirmedClaudeTest(output: string): boolean {
-  const text = withoutChildSummary(NodeUtil.stripVTControlCharacters(output));
-  return passingSummary(text) && !testOutputFailed(text) && !failedTestSummary(text);
+export function confirmedClaudeTest(output: string, command?: string): boolean {
+  const text = withoutChildSummary(NodeUtil.stripVTControlCharacters(output), command);
+  return passingSummary(text) && !testOutputFailed(text) && !failedTestSummary(text, command);
 }
 
 export const verifyChange =

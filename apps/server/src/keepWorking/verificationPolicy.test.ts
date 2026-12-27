@@ -276,8 +276,9 @@ it("only ignores nested reports inside the runner's own capture boundaries", () 
     jestLog + "\n\nPASS outer.test.ts\nTests: 1 passed, 1 total",
     jestLog.trimStart() + "\n\nPASS outer.test.ts\nTests: 1 passed, 1 total",
   ]) {
-    assert.isFalse(failedTestSummary(output));
-    assert.isTrue(confirmedClaudeTest(output), output);
+    const command = output.startsWith("bun test ") ? "bun test" : undefined;
+    assert.isFalse(failedTestSummary(output, command));
+    assert.isTrue(confirmedClaudeTest(output, command), output);
   }
   for (const output of [
     vitestFailure + "\n\n" + vitestPass,
@@ -401,8 +402,8 @@ it("blocks Bun bailouts at the runner boundary even alongside a later pass", () 
     failed,
     passed,
   ].join("\n");
-  assert.isFalse(failedTestSummary(nested));
-  assert.isTrue(confirmedClaudeTest(nested));
+  assert.isFalse(failedTestSummary(nested, "bun test"));
+  assert.isTrue(confirmedClaudeTest(nested, "bun test"));
   for (const text of [
     failed,
     failed + "\n" + passed,
@@ -425,8 +426,16 @@ it.each(["", "outer.test.ts:\n"])("handles Bun's quiet output with outer label %
   for (const end of [fail, "(fail) b\n" + summary + "\nBailed out after 1 failure"]) {
     const child = header + "child.test.ts:\n" + end + "\n\n";
     const nested = header + label + child + pass;
-    assert.isTrue(confirmedClaudeTest(nested));
-    assert.isFalse(failedTestSummary(nested));
+    for (const command of ["bun test", "cd lib && bun test outer.test.ts"]) {
+      assert.isTrue(confirmedClaudeTest(nested, command));
+      assert.isFalse(failedTestSummary(nested, command));
+    }
+    // Two independent Bun processes in a package script can produce the
+    // same output, even when one or both print progress.
+    for (const command of [undefined, "npm test", "bun run test", "cd lib && bun run test:unit"]) {
+      assert.isFalse(confirmedClaudeTest(nested, command));
+      assert.isTrue(failedTestSummary(nested, command));
+    }
     for (const mixed of [
       child + pass,
       child + nested,
@@ -436,8 +445,8 @@ it.each(["", "outer.test.ts:\n"])("handles Bun's quiet output with outer label %
       header + label + child + " 1 pass\n 0 fail\n" + header + pass,
       header + label + child + header + pass,
     ]) {
-      assert.isFalse(confirmedClaudeTest(mixed), mixed);
-      assert.isTrue(failedTestSummary(mixed), mixed);
+      assert.isFalse(confirmedClaudeTest(mixed, "bun test"), mixed);
+      assert.isTrue(failedTestSummary(mixed, "bun test"), mixed);
     }
   }
 });

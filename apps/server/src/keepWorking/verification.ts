@@ -343,7 +343,7 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
         item.nativeId &&
         item.strength === "strong" &&
         (item.status === "completed" || item.status === "failed") &&
-        failedTestSummary(NodeUtil.stripVTControlCharacters(item.output ?? ""))
+        failedTestSummary(NodeUtil.stripVTControlCharacters(item.output ?? ""), relevant)
       ) {
         const finished = item.ended ?? item.updated;
         if (finished > (earlierFailures.get(relevant) ?? ""))
@@ -369,12 +369,14 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
     const output = NodeUtil.stripVTControlCharacters(item.output ?? "");
     const succeeded =
       item.exitCode === 0 ||
-      (item.exitCode === null && item.driver === "claudeAgent" && confirmedClaudeTest(output));
+      (item.exitCode === null &&
+        item.driver === "claudeAgent" &&
+        confirmedClaudeTest(output, relevant));
     const failed =
       item.status === "failed" ||
       !!item.failed ||
       noTestsFound(output) ||
-      (item.exitCode === 0 && failedTestSummary(output)) ||
+      (item.exitCode === 0 && failedTestSummary(output, relevant)) ||
       (!succeeded &&
         (commandIndicatesFailure({ exitCode: item.exitCode ?? undefined, output }) ||
           testOutputFailed(output)));

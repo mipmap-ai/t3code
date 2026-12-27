@@ -607,6 +607,41 @@ it.effect.each([
     }).pipe(Effect.provide(layerStores)),
 );
 
+it.effect("keeps a failed parallel Bun process pending until the package script passes", () =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    const header = "bun test v1.3.10\n";
+    const end = "Ran 1 test across 1 file. [5ms]\n";
+    const pass = " 1 pass\n 0 fail\n" + end;
+    const mixed =
+      header +
+      header +
+      "bad.test.ts:\n(fail) wrong\n" +
+      end +
+      "Bailed out after 1 failure\n" +
+      pass;
+    const input = "npm test";
+    yield* check({ input, output: mixed }, 10, 1);
+    yield* edit(target);
+    yield* check({ input, output: mixed }, 31);
+    yield* check({ input: "bun test", output: mixed }, 32);
+    const pending = yield* collect();
+    assert.include(pending.evidence, "Relevant test after change · failed");
+    assert.include(
+      pending.evidence,
+      "Earlier failing test commands · 0 of 1 passed again after the last change",
+    );
+    assert.isNotNull(pending.requiredCheck);
+    yield* check({ input, output: header + pass }, 33);
+    const fixed = yield* collect();
+    assert.include(
+      fixed.evidence,
+      "Earlier failing test commands · 1 of 1 passed again after the last change",
+    );
+    assert.isNull(fixed.requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
+
 it.effect("clears a suite failure only after a nonoverlapping rerun of the same command", () =>
   Effect.gen(function* () {
     const { collect, edit, check } = yield* setup();
