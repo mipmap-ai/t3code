@@ -11,6 +11,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as EventSink from "./EventSink.ts";
@@ -21,6 +22,7 @@ import {
   runEvent,
   messageUpdatedEvent,
   threadCreatedEvent,
+  turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -190,6 +192,7 @@ it.effect.each([
   "disable",
   "reenable",
   "subagent.updated",
+  "turn-item.updated",
   "thread.metadata-updated",
   "thread.runtime-mode-updated",
   "thread.model-selection-updated",
@@ -278,6 +281,34 @@ it.effect.each([
                 decision,
               },
             },
+          ],
+        });
+        return;
+      }
+      if (decision === "turn-item.updated") {
+        // A command can finish after the review but before the dispatch commits.
+        yield* sink.write({
+          events: [
+            turnItemUpdatedEvent("late-check", {
+              type: "command_execution",
+              id: TurnItemId.make("item:late-check"),
+              threadId,
+              runId: run.id,
+              nodeId: rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "failed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              input: "npm test",
+              exitCode: 1,
+              output: "1 failed",
+            }),
           ],
         });
         return;
