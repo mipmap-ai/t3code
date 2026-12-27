@@ -22,9 +22,10 @@ export function outboundToolMessages(item: DynamicTool): ReadonlyArray<string> |
   const sent = sentMessageFromToolItem(item);
   // Code Mode can expose the call in its script before returning the nested tool result.
   if (item.toolName === "execute") {
+    if (sent !== undefined) return [sent];
     const code = field(item.input, "code");
     if (typeof code === "string" && /send_to_user|t3_bots_notify/.test(code)) return [];
-    return sent === undefined ? undefined : [sent];
+    return undefined;
   }
   if (
     name !== SEND_TO_USER_TOOL_NAME &&

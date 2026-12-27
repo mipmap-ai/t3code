@@ -188,7 +188,7 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
           ? item
           : undefined;
     if (child) {
-      const text = [child.progress, child.result].filter(Boolean).join("\n\n");
+      const text = [child.title, child.progress, child.result].filter(Boolean).join("\n\n");
       const key = "child:" + ("subagentId" in child ? child.subagentId : child.id);
       if (!text) mirror = undefined;
       if (text && !(yield* checkPair(key, text, event.type))) return withoutReply(event);
@@ -215,13 +215,17 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
       if (isThreadRead(tool.toolName, tool.input)) return withoutReply(event);
       const messages = outboundToolMessages(tool);
       if (!messages) return event;
-      if (
-        messages.length === 0 ||
-        tool.status !== "completed" ||
-        !(yield* Effect.forEach(messages, (text) => check(text))).every(Boolean)
-      ) {
-        if (tool.status === "completed") withheld = true;
-        return withoutReply(event);
+      if (messages.length === 0 || tool.status !== "completed") return withoutReply(event);
+      const allowed = (yield* Effect.forEach(messages, (text) => check(text))).every(Boolean);
+      withheld = !allowed;
+      if (!allowed) return withoutReply(event);
+      // Code Mode emits nested sends as separate items and removes duplicates
+      // from its return value. Only a remaining checked result belongs here.
+      if (tool.toolName === "execute") {
+        return {
+          ...event,
+          turnItem: { ...tool, title: null, input: null, output: { sentMessage: messages[0] } },
+        };
       }
     }
     if (event.type === "turn.terminal") yield* unbind;

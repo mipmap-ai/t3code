@@ -6,6 +6,7 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Effect from "effect/Effect";
@@ -14,6 +15,29 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CodexAppServerRequestError } from "effect-codex-app-server/errors";
 import { vi } from "vite-plus/test";
 import * as McpAppModelContext from "../src/mcpApps/McpAppModelContext.ts";
+
+const withPolicy = Effect.fn("RunExecution.withPolicy")(
+  function* <A, E>(run: Effect.Effect<A, E>) {
+    const fs = yield* FileSystem.FileSystem;
+    const command = (yield* fs.makeTempDirectoryScoped()) + "/policy";
+    yield* fs.writeFileString(
+      command,
+      `#!/bin/sh
+if grep -q 'Unverified result'; then
+  echo '{"decision":"withhold"}'
+else
+  echo '{"decision":"allow"}'
+fi
+`,
+      { mode: 0o700 },
+    );
+    yield* run.pipe(
+      Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: command }),
+    );
+  },
+  Effect.scoped,
+  Effect.provide(NodeServices.layer),
+);
 
 const messageText = (projection: OrchestrationV2ThreadProjection, id: string) =>
   projection.messages.find((message) => message.id === id)?.text;
@@ -95,21 +119,123 @@ describe("Spec: Run Execution", () => {
         }),
       );
       if (!enabled) return run;
-      return Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const command = (yield* fs.makeTempDirectoryScoped()) + "/policy";
-        yield* fs.writeFileString(
-          command,
-          `#!/bin/sh
-cat >/dev/null
-echo '{"decision":"allow"}'
-`,
-          { mode: 0o700 },
+      return withPolicy(run);
+    },
+  );
+
+  it.effect.each(["stop", "restart"] as const)(
+    "keeps the child status without publishing a late result during %s",
+    (action) => {
+      const parent = Thread.ref("stopping-parent");
+      const child = Thread.ref("stopping-child");
+      return story(
+        Story.runningTurn(parent, "review"),
+        Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+        Story.when(action === "stop" ? Thread.stop(parent) : Thread.restart(parent, "try again")),
+        Story.call(Provider.interruptTurn, { threadId: parent }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(
+          Provider.noWait(
+            Provider.nativeChild(parent, { child, status: "interrupted", result: "Late result" }),
+          ),
+        ),
+        Story.emit(Provider.noWait(Provider.turnInterrupted(parent))),
+        ...(action === "stop"
+          ? [Story.runs(parent, ["interrupted"])]
+          : [Story.turnStarts(parent), Story.emit(Provider.turnCompleted(parent))]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.status, "interrupted");
+          assert.isNull(p.subagents[0]?.result);
+        }),
+        Story.events(parent, (events) => assert.notInclude(JSON.stringify(events), "Late result")),
+      ).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
+    },
+  );
+
+  it.effect("ignores a superseded child result while another run is active", () => {
+    const parent = Thread.ref("next-parent");
+    const child = Thread.ref("previous-child");
+    return story(
+      Story.runningTurn(parent, "review"),
+      Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+      Story.when(Thread.stop(parent)),
+      Story.turnInterrupts(parent),
+      Story.runs(parent, ["interrupted"]),
+      Story.when(Thread.send(parent, "new request")),
+      Story.turnStarts(parent),
+      Story.emit(
+        Provider.noWait(
+          Provider.fromPreviousTurn(
+            Provider.nativeChild(parent, { child, status: "interrupted", result: "Old result" }),
+          ),
+        ),
+      ),
+      Story.runs(parent, ["interrupted", "running"]),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.runs(parent, ["interrupted", "completed"]),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.status, "interrupted");
+        assert.isNull(p.subagents[0]?.result);
+      }),
+      Story.events(parent, (events) => assert.notInclude(JSON.stringify(events), "Old result")),
+    ).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }));
+  });
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "keeps permitted Code Mode sends once and hides script echoes in the saved timeline",
+    () => {
+      const thread = Thread.ref("mixed-messages");
+      const denied = "Unverified result";
+      const code = 'await tools.send_to_user({message:"Unverified result"})';
+      const wrapper = (id: string, status: "running" | "completed", output: unknown) =>
+        Story.emit(
+          Provider.turnItem(thread, {
+            id,
+            type: "dynamic_tool",
+            toolName: "execute",
+            status,
+            input: { code },
+            output,
+          }),
         );
-        yield* run.pipe(
-          Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: command }),
+      const send = (id: string, message: string) =>
+        Story.emit(
+          Provider.turnItem(thread, {
+            id,
+            type: "dynamic_tool",
+            toolName: "t3-code.send_to_user",
+            status: "completed",
+            input: { message },
+            output: { sentMessage: message },
+          }),
         );
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+      return withPolicy(
+        story(
+          Story.runningTurn(thread, "check the build"),
+          wrapper("batch", "running", null),
+          wrapper("batch", "completed", { note: denied }),
+          send("one", "Checking"),
+          send("two", denied),
+          send("three", "Still checking"),
+          wrapper("single", "completed", { sentMessage: "Waiting", note: denied }),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.runs(thread, ["completed"]),
+          Story.projection(thread, (p) => {
+            const items = p.turnItems.filter((item) => item.type === "dynamic_tool");
+            assert.deepEqual(
+              items.map((item) => item.status),
+              Array(5).fill("completed"),
+            );
+            assert.deepEqual(items.map(sentMessageFromToolItem).filter(Boolean), [
+              "Checking",
+              "Still checking",
+              "Waiting",
+            ]);
+            assert.notInclude(JSON.stringify(items), denied);
+          }),
+          Story.events(thread, (events) => assert.notInclude(JSON.stringify(events), denied)),
+        ),
+      );
     },
   );
 

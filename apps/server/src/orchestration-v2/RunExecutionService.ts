@@ -1,6 +1,6 @@
 import { makeCompletionPolicy } from "../provider/completionPolicy.ts";
 import { captureCompletionContext } from "./completionContext.ts";
-import { carriesReply, makeCompletionGate } from "./completionGate.ts";
+import { carriesReply, makeCompletionGate, withoutReply } from "./completionGate.ts";
 import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
@@ -2018,7 +2018,15 @@ export const layer: Layer.Layer<
                 ? event.providerTurn.id
                 : undefined;
           firstRootProviderTurnId ??= rootProviderTurnId;
+          const destination = {
+            providerSessionId: input.providerSessionId,
+            providerInstanceId: input.run.providerInstanceId,
+            threadId: input.run.threadId,
+            runId: input.run.id,
+            nodeId: input.rootNode.id,
+          };
           const storedEvents = yield* providerEventIngestor.ingestNormalized({
+            ...destination,
             analyticsContext: nativeChildTurn
               ? {
                   ...analyticsContext,
@@ -2033,11 +2041,6 @@ export const layer: Layer.Layer<
                       ? "continuation"
                       : input.attempt.reason,
                 },
-            providerSessionId: input.providerSessionId,
-            providerInstanceId: input.run.providerInstanceId,
-            threadId: input.run.threadId,
-            runId: input.run.id,
-            nodeId: input.rootNode.id,
             event: deliveredEvent,
             ...(gate && carriesReply(deliveredEvent)
               ? {
@@ -2076,6 +2079,27 @@ export const layer: Layer.Layer<
                     }
                 : {}),
           });
+          // Stop or restart can win the guard after the check. Settle the
+          // owned child before retiring it from lifecycle tracking, without prose.
+          if (
+            gate &&
+            storedEvents.length === 0 &&
+            (deliveredEvent.type === "subagent.updated" ||
+              (deliveredEvent.type === "turn_item.updated" &&
+                deliveredEvent.turnItem.type === "subagent"))
+          ) {
+            const status =
+              deliveredEvent.type === "subagent.updated"
+                ? deliveredEvent.subagent.status
+                : deliveredEvent.turnItem.status;
+            const safe = withoutReply(deliveredEvent);
+            if (safe && !isOrchestrationV2WorkActive(status)) {
+              return (yield* providerEventIngestor.ingestNormalized({
+                ...destination,
+                event: safe,
+              })).length;
+            }
+          }
           if (
             event.type === "turn.terminal" ||
             (event.type === "turn_item.updated" && event.turnItem.type === "error")
