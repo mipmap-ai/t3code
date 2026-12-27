@@ -122,6 +122,8 @@ const encodeRememberedRuntimeModes = Schema.encodeSync(RememberedRuntimeModes);
 const REFRESH_FAILED =
   "Could not refresh Antigravity models. The previous model list is unchanged.";
 const PYTHON_SOCKS_REQUIRED = "python-socks is required to use a SOCKS proxy";
+const TEXT_GENERATION_UNAVAILABLE =
+  "Antigravity text generation is unavailable for profiles with hooks or MCP configuration. Select another system model.";
 
 const INSTALLING_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
   "downloading",
@@ -755,8 +757,18 @@ export const AntigravityDriver: ProviderDriver<
       | { readonly identity: ExternalExecutableIdentity; readonly version: string }
       | undefined;
 
+    const isTextGenerationProfileAvailable = isAntigravityTextGenerationAvailable(
+      profileDirectory,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.orElseSucceed(() => false),
+    );
+
     const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
-      input: AntigravityAdapterRuntimeInput,
+      input: AntigravityAdapterRuntimeInput & {
+        readonly requireTextGenerationProfile?: boolean;
+      },
     ): Effect.fn.Return<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
       AcpErrors.AcpError | ProviderSetupError,
@@ -764,7 +776,12 @@ export const AntigravityDriver: ProviderDriver<
     > {
       // `buildAntigravityAcpSpawnInput` sets `extendEnv: false`, so thread variables only reach the
       // agent's shell through `baseEnv`.
-      const { processEnvironment: threadEnvironment, profileMcpLogFile, ...runtimeInput } = input;
+      const {
+        processEnvironment: threadEnvironment,
+        profileMcpLogFile,
+        requireTextGenerationProfile,
+        ...runtimeInput
+      } = input;
       const { executable, spawn, profileMcpNames } = yield* prepareSpawn(
         runtimeInput.cwd,
         threadEnvironment === undefined
@@ -772,6 +789,14 @@ export const AntigravityDriver: ProviderDriver<
           : { ...processEnvironment, ...threadEnvironment },
         profileMcpLogFile,
       );
+      // `prepareSpawn` can link or copy user MCP configuration; refuse before spawning the helper process.
+      if (requireTextGenerationProfile && !(yield* isTextGenerationProfileAvailable)) {
+        return yield* new ProviderSetupError({
+          instanceId,
+          operation: "start",
+          detail: TEXT_GENERATION_UNAVAILABLE,
+        });
+      }
       const { makeAntigravityAcpRuntime } = yield* loadAcpSupport;
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
@@ -1168,11 +1193,7 @@ export const AntigravityDriver: ProviderDriver<
           Effect.catch(() => Effect.logWarning("Could not save Antigravity permission modes.")),
         ),
       ...(rememberedMetadata ? { rememberedMetadata } : {}),
-      supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.orElseSucceed(() => false),
-      ),
+      supportsTextGeneration: isTextGenerationProfileAvailable,
     }).pipe(
       Effect.mapError(
         (cause) =>
@@ -1266,6 +1287,7 @@ export const AntigravityDriver: ProviderDriver<
               makeRuntime({
                 cwd,
                 mcpServers: [],
+                requireTextGenerationProfile: true,
               }),
           }),
         ),

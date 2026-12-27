@@ -89,6 +89,24 @@ export const keepWorkingReviewSequence = (sql: SqlClient.SqlClient, threadId: Th
     WHERE application_event_version = 2 AND aggregate_kind = 'thread' AND stream_id = ${threadId}
   `.pipe(Effect.map((rows) => rows[0]!.sequence));
 
+// Match events that invalidate an in-flight Keep working review by sequence
+// because concurrent updates can preserve or share the previous timestamp.
+export const keepWorkingReviewChanged = (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  afterSequence: number,
+) => sql`EXISTS (
+  SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
+  WHERE application_event_version = 2 AND aggregate_kind = 'thread'
+    AND stream_id = ${threadId} AND sequence > ${afterSequence}
+    AND event_type IN (
+      'runtime-request.updated', 'subagent.updated', 'thread.metadata-updated',
+      'thread.runtime-mode-updated', 'thread.interaction-mode-updated',
+      'thread.model-selection-updated', 'thread.provider-switched',
+      'thread.tool-overrides-updated'
+    )
+)`;
+
 export interface KeepWorkingProgress {
   readonly source: RunId;
   readonly action: string;
@@ -1236,15 +1254,7 @@ const layerBase: Layer.Layer<
           // because concurrent events can share a timestamp.
           if (input.keepWorkingReviewSequence !== undefined) {
             const [changed] = yield* sql`
-              SELECT 1 FROM orchestration_events INDEXED BY idx_orchestration_events_agent_stream_sequence
-              WHERE application_event_version = 2 AND aggregate_kind = 'thread'
-                AND stream_id = ${input.threadId} AND sequence > ${input.keepWorkingReviewSequence}
-                AND event_type IN (
-                  'runtime-request.updated', 'subagent.updated', 'thread.metadata-updated',
-                  'thread.runtime-mode-updated', 'thread.interaction-mode-updated',
-                  'thread.model-selection-updated', 'thread.provider-switched',
-                  'thread.tool-overrides-updated'
-                ) LIMIT 1
+              SELECT 1 WHERE ${keepWorkingReviewChanged(sql, input.threadId, input.keepWorkingReviewSequence)}
             `;
             if (changed) {
               // The old command stays rejected. Re-read the decision on the next
