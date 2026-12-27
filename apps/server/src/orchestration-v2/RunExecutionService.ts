@@ -2025,6 +2025,23 @@ export const layer: Layer.Layer<
             runId: input.run.id,
             nodeId: input.rootNode.id,
           };
+          const guarded = gate && carriesReply(deliveredEvent);
+          const work =
+            guarded &&
+            (deliveredEvent.type === "subagent.updated"
+              ? deliveredEvent.subagent
+              : deliveredEvent.type === "turn_item.updated" &&
+                  (deliveredEvent.turnItem.type === "subagent" ||
+                    deliveredEvent.turnItem.type === "dynamic_tool")
+                ? deliveredEvent.turnItem
+                : undefined);
+          const runGuard = guarded
+            ? {
+                runId: input.run.id,
+                activeAttemptId: input.attempt.id,
+                expectedStatus: (yield* Ref.get(terminalEvent))?.status ?? ("running" as const),
+              }
+            : undefined;
           const storedEvents = yield* providerEventIngestor.ingestNormalized({
             ...destination,
             analyticsContext: nativeChildTurn
@@ -2042,12 +2059,11 @@ export const layer: Layer.Layer<
                       : input.attempt.reason,
                 },
             event: deliveredEvent,
-            ...(gate && carriesReply(deliveredEvent)
+            ...(runGuard
               ? {
                   writeIfRunCurrent: {
-                    runId: input.run.id,
-                    activeAttemptId: input.attempt.id,
-                    expectedStatus: (yield* Ref.get(terminalEvent))?.status ?? ("running" as const),
+                    ...runGuard,
+                    guardProviderWork: Boolean(work),
                     unlessInterruptRequested: {
                       requestId: idAllocator.derive.runSignalTurnItem({
                         runId: input.run.id,
@@ -2079,26 +2095,21 @@ export const layer: Layer.Layer<
                     }
                 : {}),
           });
-          // Stop or restart can win the guard after the check. Settle the
-          // owned child before retiring it from lifecycle tracking, without prose.
+          // A concurrent interrupt can block publication. Only settle work
+          // still active under this attempt, without replacing a saved result.
           if (
-            gate &&
+            runGuard &&
+            work &&
             storedEvents.length === 0 &&
-            (deliveredEvent.type === "subagent.updated" ||
-              (deliveredEvent.type === "turn_item.updated" &&
-                deliveredEvent.turnItem.type === "subagent"))
+            !isOrchestrationV2WorkActive(work.status)
           ) {
-            const status =
-              deliveredEvent.type === "subagent.updated"
-                ? deliveredEvent.subagent.status
-                : deliveredEvent.turnItem.status;
             const safe = withoutReply(deliveredEvent);
-            if (safe && !isOrchestrationV2WorkActive(status)) {
+            if (safe)
               return (yield* providerEventIngestor.ingestNormalized({
                 ...destination,
                 event: safe,
+                settleActiveWork: true,
               })).length;
-            }
           }
           if (
             event.type === "turn.terminal" ||

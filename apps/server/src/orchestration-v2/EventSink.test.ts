@@ -1755,6 +1755,44 @@ it.layer(layerTest)("EventSinkV2 streaming, guards, and atomicity", (it) => {
       }),
   );
 
+  it.effect("refuses a delayed provider update once a newer run owns the item", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("resumed-work");
+      const activeAttemptId = RunAttemptId.make("first-attempt");
+      const first = makeRun(threadId, RunId.make("first"), now, { activeAttemptId });
+      const second = makeRun(threadId, RunId.make("second"), now, {
+        ordinal: 2,
+        status: "running",
+      });
+      const item = makeDynamicToolItem(threadId, TurnItemId.make("resumed"), now, {
+        runId: second.id,
+        status: "running",
+      });
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("created", makeThread(threadId, now)),
+          runEvent("one", "run.created", first),
+          runEvent("two", "run.created", second),
+          turnItemUpdatedEvent("resumed", item),
+        ],
+      });
+      const stale = yield* sink.writeIfRunCurrent({
+        threadId,
+        runId: first.id,
+        activeAttemptId,
+        expectedStatus: "completed",
+        guardProviderWork: true,
+        events: [
+          turnItemUpdatedEvent("delayed", { ...item, runId: first.id, status: "completed" }),
+        ],
+      });
+      assert.isFalse(stale.committed);
+      assert.isEmpty(stale.storedEvents);
+    }),
+  );
+
   it.effect("does not publish a stale provider start after an interrupt wins", () =>
     Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;

@@ -1,6 +1,7 @@
 import type { RunAttemptId, ThreadId } from "@t3tools/contracts";
 import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -215,7 +216,16 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
       if (isThreadRead(tool.toolName, tool.input)) return withoutReply(event);
       const messages = outboundToolMessages(tool);
       if (!messages) return event;
-      if (messages.length === 0 || tool.status !== "completed") return withoutReply(event);
+      if (tool.status !== "completed") return withoutReply(event);
+      if (messages.length === 0) {
+        // A nested message may share a wrapper with a separately rendered page.
+        const page = htmlRenderFromToolItem(tool);
+        if (!page || !(yield* check(page.title))) return withoutReply(event);
+        return {
+          ...event,
+          turnItem: { ...tool, title: null, input: null, output: { htmlRender: page } },
+        };
+      }
       const allowed = (yield* Effect.forEach(messages, (text) => check(text))).every(Boolean);
       withheld = !allowed;
       if (!allowed) return withoutReply(event);

@@ -230,9 +230,14 @@ export interface ProviderEventIngestorV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error>;
   readonly ingestNormalized: (
     input: ProviderEventIngestInput & {
+      readonly settleActiveWork?: boolean;
       readonly writeIfRunCurrent?: Pick<
         Parameters<EventSink.EventSinkV2Shape["writeIfRunCurrent"]>[0],
-        "runId" | "activeAttemptId" | "expectedStatus" | "unlessInterruptRequested"
+        | "runId"
+        | "activeAttemptId"
+        | "expectedStatus"
+        | "unlessInterruptRequested"
+        | "guardProviderWork"
       >;
       readonly writeIfProviderThreadOwner?: {
         readonly providerThreadId: ProviderThreadId;
@@ -953,6 +958,46 @@ export const layer: Layer.Layer<
                 eventCount: events.length,
                 cause,
               });
+            // A restart already owns the run. Only retire the matching
+            // old work item if it is still active and unchanged at commit.
+            if (input.settleActiveWork) {
+              const event = events[0];
+              if (events.length !== 1 || !event) return [];
+              if (event.type === "subagent.updated") {
+                const next = event.payload;
+                const {
+                  subagents: [expected],
+                } = yield* projections
+                  .getThreadRecords(next.threadId, ["subagents"], { subagentIds: [next.id] })
+                  .pipe(Effect.mapError(mapWriteError));
+                if (
+                  !expected ||
+                  !isOrchestrationV2WorkActive(expected.status) ||
+                  expected.runId !== next.runId ||
+                  expected.parentNodeId !== next.parentNodeId
+                )
+                  return [];
+                return (yield* eventSink
+                  .writeIfSubagentUnchanged({ expected, events })
+                  .pipe(retryLockTimeout, Effect.mapError(mapWriteError))).storedEvents;
+              }
+              if (event.type !== "turn-item.updated") return [];
+              const next = event.payload;
+              const expected = yield* projections
+                .getTurnItem({ threadId: next.threadId, itemId: next.id })
+                .pipe(Effect.mapError(mapWriteError));
+              if (
+                !expected ||
+                !isOrchestrationV2WorkActive(expected.status) ||
+                expected.runId !== next.runId ||
+                expected.nodeId !== next.nodeId ||
+                expected.providerTurnId !== next.providerTurnId
+              )
+                return [];
+              return (yield* eventSink
+                .writeIfTurnItemUnchanged({ expected, events })
+                .pipe(retryLockTimeout, Effect.mapError(mapWriteError))).storedEvents;
+            }
             if (input.writeIfProviderThreadOwner !== undefined) {
               const ownerResult = yield* eventSink
                 .writeIfProviderThreadOwner({

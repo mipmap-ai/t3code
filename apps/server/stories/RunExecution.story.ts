@@ -6,7 +6,7 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
-import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Effect from "effect/Effect";
@@ -152,6 +152,50 @@ describe("Spec: Run Execution", () => {
     },
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "restart keeps a settled child report and retires the interrupted message tool",
+    () => {
+      const parent = Thread.ref("restart-replay");
+      const child = Thread.ref("settled-child");
+      const report = Provider.nativeChild(parent, {
+        child,
+        status: "completed",
+        result: "Accepted report",
+      });
+      const tool = (status: "running" | "interrupted") =>
+        Provider.turnItem(parent, {
+          id: "send",
+          type: "dynamic_tool",
+          toolName: "send_to_user",
+          status,
+          input: { message: "Unverified result" },
+        });
+      return withPolicy(
+        story(
+          Story.runningTurn(parent, "review"),
+          Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+          Story.emit(report),
+          Story.emit(tool("running")),
+          Story.when(Thread.restart(parent, "try again")),
+          Story.call(Provider.interruptTurn, { threadId: parent }),
+          Story.succeed(Provider.interruptTurn),
+          Story.emit(Provider.noWait(report)),
+          Story.emit(Provider.noWait(tool("interrupted"))),
+          Story.emit(Provider.noWait(Provider.turnInterrupted(parent))),
+          Story.turnStarts(parent),
+          Story.emit(Provider.turnCompleted(parent)),
+          Story.projection(parent, (p) => {
+            assert.equal(p.subagents[0]?.result, "Accepted report");
+            assert.equal(p.turnItems.find((item) => item.id === "send")?.status, "interrupted");
+          }),
+          Story.events(parent, (events) =>
+            assert.notInclude(JSON.stringify(events), "Unverified result"),
+          ),
+        ),
+      );
+    },
+  );
+
   it.effect("ignores a superseded child result while another run is active", () => {
     const parent = Thread.ref("next-parent");
     const child = Thread.ref("previous-child");
@@ -186,6 +230,7 @@ describe("Spec: Run Execution", () => {
     () => {
       const thread = Thread.ref("mixed-messages");
       const denied = "Unverified result";
+      const page = { attachmentId: "chart", title: "Build history", height: 240 };
       const code = 'await tools.send_to_user({message:"Unverified result"})';
       const wrapper = (id: string, status: "running" | "completed", output: unknown) =>
         Story.emit(
@@ -213,7 +258,7 @@ describe("Spec: Run Execution", () => {
         story(
           Story.runningTurn(thread, "check the build"),
           wrapper("batch", "running", null),
-          wrapper("batch", "completed", { note: denied }),
+          wrapper("batch", "completed", { note: denied, htmlRender: page }),
           send("one", "Checking"),
           send("two", denied),
           send("three", "Still checking"),
@@ -226,6 +271,7 @@ describe("Spec: Run Execution", () => {
               items.map((item) => item.status),
               Array(5).fill("completed"),
             );
+            assert.deepEqual(items.map(htmlRenderFromToolItem).filter(Boolean), [page]);
             assert.deepEqual(items.map(sentMessageFromToolItem).filter(Boolean), [
               "Checking",
               "Still checking",

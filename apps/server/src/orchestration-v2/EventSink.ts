@@ -206,6 +206,8 @@ export interface EventSinkV2Shape {
     readonly runId: RunId;
     readonly activeAttemptId: RunAttemptId;
     readonly expectedStatus: OrchestrationV2Run["status"];
+    /** A resumed child or tool may change owners while a provider update waits. */
+    readonly guardProviderWork?: boolean;
     /** Also refuse while this run interrupt request is stored without its result. */
     readonly unlessInterruptRequested?: {
       readonly requestId: OrchestrationV2TurnItem["id"];
@@ -957,6 +959,30 @@ const layerBase: Layer.Layer<
         ? Effect.succeed([])
         : effectOutbox.cancelUnsettled({ threadId, ...cancellation });
 
+    const ownsProviderWork = Effect.fnUntraced(function* (
+      input: Parameters<EventSinkV2Shape["writeIfRunCurrent"]>[0],
+      ordinal: number,
+    ) {
+      const event = input.events[0];
+      if (input.events.length !== 1 || !event) return false;
+      const work =
+        event.type === "subagent.updated"
+          ? sql`SELECT run_id FROM orchestration_v2_projection_subagents WHERE subagent_id = ${event.payload.id}`
+          : event.type === "turn-item.updated"
+            ? sql`SELECT run_id FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${event.payload.id}`
+            : undefined;
+      if (!work) return false;
+      const [owner] = yield* sql<{ run_id: string | null; ordinal: number | null }>`
+        SELECT work.run_id, owner.ordinal FROM (${work}) AS work
+        LEFT JOIN orchestration_v2_projection_runs AS owner ON owner.run_id = work.run_id
+      `;
+      return (
+        !owner ||
+        owner.run_id === input.runId ||
+        (owner.ordinal !== null && owner.ordinal < ordinal)
+      );
+    });
+
     const writeIfRunCurrentEffect = Effect.fn("orchestrationV2.EventSink.writeIfRunCurrent")(
       function* (input: Parameters<EventSinkV2Shape["writeIfRunCurrent"]>[0]) {
         yield* Effect.annotateCurrentSpan({
@@ -970,11 +996,12 @@ const layerBase: Layer.Layer<
           [input.threadId, ...projectedThreadIds(input.events)],
           Effect.gen(function* () {
             const rows = yield* sql<{
+              readonly ordinal: number;
               readonly status: string;
               readonly active_attempt_id: string | null;
             }>`
             SELECT
-              status,
+              ordinal, status,
               json_extract(payload_json, '$.activeAttemptId') AS active_attempt_id
             FROM orchestration_v2_projection_runs
             WHERE run_id = ${input.runId}
@@ -985,7 +1012,8 @@ const layerBase: Layer.Layer<
             if (
               current === undefined ||
               current.status !== input.expectedStatus ||
-              current.active_attempt_id !== input.activeAttemptId
+              current.active_attempt_id !== input.activeAttemptId ||
+              (input.guardProviderWork && !(yield* ownsProviderWork(input, current.ordinal)))
             ) {
               return {
                 committed: false as const,
