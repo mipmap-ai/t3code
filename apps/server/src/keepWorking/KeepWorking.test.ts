@@ -10,6 +10,9 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   GuestMessageId,
+  KeepWorkingError,
+  KeepWorkingSetInput,
+  KeepWorkingSnapshot,
   MessageId,
   type ModelSelection,
   ProviderInstanceId,
@@ -19,6 +22,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -26,6 +30,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -53,6 +58,7 @@ import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -61,6 +67,8 @@ import * as KeepWorking from "./KeepWorking.ts";
 const threadId = ThreadId.make("thread:keep-working");
 const at = "2026-11-06T12:00:00.000Z";
 const assignment = "Build the parser and exercise it.";
+const decodeKeepWorkingSetInput = Schema.decodeUnknownEffect(KeepWorkingSetInput);
+const decodeKeepWorkingSnapshot = Schema.decodeUnknownEffect(KeepWorkingSnapshot);
 
 function runtime(
   answer: (prompt: string, modelSelection: ModelSelection) => Effect.Effect<string>,
@@ -2226,6 +2234,488 @@ it.effect("persists the retry limit before an accepted dispatch returns", () =>
     assert.equal((yield* readThread).runs.length, 2);
     assert.equal((yield* control.get({ threadId })).detail, "Retry failed.");
   }).pipe(Effect.provide(runtime(() => Effect.die("Unexpected review")))),
+);
+
+it.effect(
+  "rejects a delayed desktop enable after another client turned Keep working on and off, and accepts a fresh re-enable",
+  () =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      const desktopOff = yield* control.get({ threadId });
+      assert.equal(desktopOff.enabled, false);
+      assert.equal(desktopOff.revision, "0");
+
+      const otherOn = yield* control.set({
+        threadId,
+        enabled: true,
+        expectedRevision: desktopOff.revision!,
+      });
+      assert.equal(otherOn.enabled, true);
+      assert.equal(otherOn.revision, "1");
+
+      const otherOff = yield* control.set({ threadId, enabled: false });
+      assert.equal(otherOff.enabled, false);
+      assert.equal(otherOff.status, "off");
+      assert.equal(otherOff.revision, "2");
+
+      const staleError = yield* Effect.flip(
+        control.set({
+          threadId,
+          enabled: true,
+          expectedRevision: desktopOff.revision!,
+        }),
+      );
+      assert.instanceOf(staleError, KeepWorkingError);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+      const afterStale = yield* control.get({ threadId });
+      assert.equal(afterStale.enabled, false);
+      assert.equal(afterStale.status, "off");
+      assert.equal(afterStale.revision, "2");
+
+      const freshOn = yield* control.set({
+        threadId,
+        enabled: true,
+        expectedRevision: afterStale.revision!,
+      });
+      assert.equal(freshOn.enabled, true);
+      assert.equal(freshOn.revision, "3");
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Exercise the parser.")))),
+);
+
+it.effect(
+  "rejects a delayed mobile enable tapped against a stale off snapshot before another client disabled it",
+  () =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      const staleMobileOff = yield* control.get({ threadId });
+      assert.equal(staleMobileOff.revision, "0");
+
+      yield* control.set({
+        threadId,
+        enabled: true,
+        expectedRevision: staleMobileOff.revision!,
+      });
+      // Mobile taps On against staleMobileOff while Keep working is On, then the other client turns Off
+      // before mobile's delayed RPC reaches the server.
+      const disabled = yield* control.set({ threadId, enabled: false });
+      assert.equal(disabled.enabled, false);
+      assert.equal(disabled.revision, "2");
+
+      const staleError = yield* Effect.flip(
+        control.set({
+          threadId,
+          enabled: true,
+          expectedRevision: staleMobileOff.revision!,
+        }),
+      );
+      assert.instanceOf(staleError, KeepWorkingError);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+      assert.equal((yield* control.get({ threadId })).status, "off");
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Exercise the parser.")))),
+);
+
+it.effect(
+  "accepts explicit off while already off or stale and invalidates earlier off enable tokens",
+  () =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      const staleOff = yield* control.get({ threadId });
+      assert.equal(staleOff.revision, "0");
+
+      const offWhileOff = yield* control.set({ threadId, enabled: false });
+      assert.equal(offWhileOff.enabled, false);
+      assert.equal(offWhileOff.revision, "1");
+
+      const staleOffWhileOff = yield* control.set({
+        threadId,
+        enabled: false,
+        expectedRevision: "stale",
+      });
+      assert.equal(staleOffWhileOff.enabled, false);
+      assert.equal(staleOffWhileOff.revision, "2");
+
+      const rejected = yield* Effect.flip(
+        control.set({
+          threadId,
+          enabled: true,
+          expectedRevision: staleOff.revision!,
+        }),
+      );
+      assert.instanceOf(rejected, KeepWorkingError);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+
+      const enabled = yield* control.set({
+        threadId,
+        enabled: true,
+        expectedRevision: staleOffWhileOff.revision!,
+      });
+      assert.equal(enabled.enabled, true);
+      assert.equal(enabled.revision, "3");
+
+      const staleDisableWhileOn = yield* control.set({
+        threadId,
+        enabled: false,
+        expectedRevision: "0",
+      });
+      assert.equal(staleDisableWhileOn.enabled, false);
+      assert.equal(staleDisableWhileOn.revision, "4");
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Exercise the parser.")))),
+);
+
+it.effect("keeps duplicate enable idempotent without resetting an active Keep working row", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const sql = yield* SqlClient.SqlClient;
+    const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+    const initialOff = yield* control.get({ threadId });
+
+    yield* control.set({
+      threadId,
+      enabled: true,
+      expectedRevision: initialOff.revision!,
+    });
+    yield* TestClock.adjust("5 seconds");
+    const [before] = yield* sql<{
+      generation: string;
+      status: string;
+      detail: string;
+      due_ms: number | null;
+    }>`SELECT generation, status, detail, due_ms FROM ultra_keep_working WHERE thread_id = ${threadId}`;
+    assert.equal(before?.status, "waiting");
+    assert.equal(before?.detail, "Check build 42.");
+
+    const duplicate = yield* control.set({
+      threadId,
+      enabled: true,
+      expectedRevision: initialOff.revision!,
+    });
+    assert.equal(duplicate.enabled, true);
+    assert.equal(duplicate.status, "waiting");
+    assert.equal(duplicate.detail, "Check build 42.");
+    assert.equal(duplicate.revision, "1");
+
+    const [after] = yield* sql<{
+      generation: string;
+      status: string;
+      detail: string;
+      due_ms: number | null;
+    }>`SELECT generation, status, detail, due_ms FROM ultra_keep_working WHERE thread_id = ${threadId}`;
+    assert.deepEqual(after, before);
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check build 42.")))),
+);
+
+it.effect(
+  "preserves off revision across automatic disarm and server restart so outdated tokens stay rejected",
+  () =>
+    Effect.gen(function* () {
+      yield* seed;
+      let staleRevision = "";
+      yield* Effect.gen(function* () {
+        const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+        const off = yield* control.get({ threadId });
+        staleRevision = off.revision!;
+        assert.equal(staleRevision, "0");
+        yield* control.set({
+          threadId,
+          enabled: true,
+          expectedRevision: staleRevision,
+        });
+        yield* (yield* ThreadManagement.ThreadManagementService).forceStopThread({ threadId });
+        const disarmed = yield* control.get({ threadId });
+        assert.equal(disarmed.enabled, false);
+        assert.equal(disarmed.revision, "2");
+      }).pipe(Effect.scoped);
+
+      const restarted = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      const afterRestart = yield* restarted.get({ threadId });
+      assert.equal(afterRestart.enabled, false);
+      assert.equal(afterRestart.revision, "2");
+
+      const staleError = yield* Effect.flip(
+        restarted.set({
+          threadId,
+          enabled: true,
+          expectedRevision: staleRevision,
+        }),
+      );
+      assert.instanceOf(staleError, KeepWorkingError);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+
+      const fresh = yield* restarted.set({
+        threadId,
+        enabled: true,
+        expectedRevision: afterRestart.revision!,
+      });
+      assert.equal(fresh.enabled, true);
+      assert.equal(fresh.revision, "3");
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Exercise the parser.")))),
+);
+
+it.effect(
+  "scopes Keep working revisions per thread so other threads do not invalidate enables",
+  () =>
+    Effect.gen(function* () {
+      yield* seed;
+      const other = ThreadId.make("thread:independent");
+      const now = yield* DateTime.now;
+      const otherThread = makeThread(other, now, {
+        projectId: makeThread(threadId, now).projectId,
+      });
+      const otherRun = makeRun(other, RunId.make("run:independent"), now);
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          threadCreatedEvent("event:independent-thread", otherThread, now),
+          runEvent("event:independent-run", "run.created", otherRun, now),
+          messageUpdatedEvent(
+            "event:independent-request",
+            makeMessage(other, otherRun.userMessageId, now, {
+              role: "user",
+              runId: otherRun.id,
+              text: assignment,
+            }),
+          ),
+          messageUpdatedEvent(
+            "event:independent-answer",
+            makeMessage(other, MessageId.make("message:independent-reply"), now, {
+              runId: otherRun.id,
+              text: "Done part one.",
+            }),
+          ),
+        ],
+      });
+
+      const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      const firstOff = yield* control.get({ threadId });
+      assert.equal(firstOff.revision, "0");
+
+      yield* control.set({ threadId: other, enabled: true, expectedRevision: "0" });
+      const otherOff = yield* control.set({ threadId: other, enabled: false });
+      assert.equal(otherOff.revision, "2");
+
+      const firstOn = yield* control.set({
+        threadId,
+        enabled: true,
+        expectedRevision: firstOff.revision!,
+      });
+      assert.equal(firstOn.enabled, true);
+      assert.equal(firstOn.revision, "1");
+      assert.equal((yield* control.get({ threadId: other })).enabled, false);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Exercise the parser.")))),
+);
+
+it.effect("preserves legacy Keep working contract compatibility and optionalKey validation", () =>
+  Effect.gen(function* () {
+    assert.deepEqual(yield* decodeKeepWorkingSetInput({ threadId, enabled: true }), {
+      threadId,
+      enabled: true,
+    });
+    assert.deepEqual(
+      yield* decodeKeepWorkingSetInput({
+        threadId,
+        enabled: true,
+        expectedRevision: "0",
+      }),
+      { threadId, enabled: true, expectedRevision: "0" },
+    );
+    assert.isTrue(
+      yield* Effect.isFailure(
+        decodeKeepWorkingSetInput({
+          threadId,
+          enabled: true,
+          expectedRevision: undefined,
+        }),
+      ),
+    );
+    assert.deepEqual(
+      yield* decodeKeepWorkingSnapshot({
+        threadId,
+        enabled: false,
+        status: "off",
+        detail: "",
+        nextCheckAt: null,
+      }),
+      {
+        threadId,
+        enabled: false,
+        status: "off",
+        detail: "",
+        nextCheckAt: null,
+      },
+    );
+    assert.isTrue(
+      yield* Effect.isFailure(
+        decodeKeepWorkingSnapshot({
+          threadId,
+          enabled: false,
+          status: "off",
+          detail: "",
+          nextCheckAt: null,
+          revision: undefined,
+        }),
+      ),
+    );
+
+    yield* seed;
+    const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+    const initialOff = yield* control.get({ threadId });
+    assert.equal(initialOff.revision, "0");
+
+    // Legacy clients omit expectedRevision and still turn Keep working on while advancing revision.
+    const legacyOn = yield* control.set({ threadId, enabled: true });
+    assert.equal(legacyOn.enabled, true);
+    assert.equal(legacyOn.revision, "1");
+    const legacyOff = yield* control.set({ threadId, enabled: false });
+    assert.equal(legacyOff.revision, "2");
+
+    // A revision-aware stale request is still blocked after legacy activity.
+    assert.instanceOf(
+      yield* Effect.flip(
+        control.set({ threadId, enabled: true, expectedRevision: initialOff.revision! }),
+      ),
+      KeepWorkingError,
+    );
+
+    // Another legacy enable still works without expectedRevision.
+    const legacyReenable = yield* control.set({ threadId, enabled: true });
+    assert.equal(legacyReenable.enabled, true);
+    assert.equal(legacyReenable.revision, "3");
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Exercise the parser.")))),
+);
+
+it.effect("seeds durable revision 1 for active rows when migrating from 178 to 179", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 178 });
+    yield* sql`
+      INSERT INTO ultra_keep_working
+      VALUES (${threadId}, 'existing-gen', NULL, 'queued', '', 0, 0, '', 0, NULL)
+    `;
+    yield* runMigrations();
+    const rows = yield* sql<{ thread_id: ThreadId; revision: number }>`
+      SELECT thread_id, revision FROM ultra_keep_working_revisions WHERE thread_id = ${threadId}
+    `;
+    assert.deepEqual(rows, [{ thread_id: threadId, revision: 1 }]);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect.each(["forceStop", "settleReopen", "archiveUnarchive"] as const)(
+  "invalidates an in-flight enable after disarm while off (%s) and still allows fresh re-enable",
+  (kind) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      const initialOff = yield* control.get({ threadId });
+      assert.equal(initialOff.enabled, false);
+      assert.equal(initialOff.revision, "0");
+
+      const now = yield* DateTime.now;
+      const thread = yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(threadId);
+      if (kind === "forceStop") {
+        yield* (yield* ThreadManagement.ThreadManagementService).forceStopThread({ threadId });
+      } else if (kind === "settleReopen") {
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:settle-while-off"),
+              threadId,
+              type: "thread.settled",
+              occurredAt: now,
+              payload: { ...thread, settledOverride: "settled", settledAt: now },
+            },
+          ],
+        });
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:reopen-after-settle"),
+              threadId,
+              type: "thread.unsettled",
+              occurredAt: now,
+              payload: { ...thread, settledOverride: "active", settledAt: null },
+            },
+          ],
+        });
+      } else {
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:archive-while-off"),
+              threadId,
+              type: "thread.archived",
+              occurredAt: now,
+              payload: { ...thread, archivedAt: now },
+            },
+          ],
+        });
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:unarchive-after-archive"),
+              threadId,
+              type: "thread.unarchived",
+              occurredAt: now,
+              payload: { ...thread, archivedAt: null },
+            },
+          ],
+        });
+      }
+
+      // Negative: delayed On(0) captured before the disarm must be rejected with zero +5s dispatches.
+      const rejected = yield* Effect.flip(
+        control.set({
+          threadId,
+          enabled: true,
+          expectedRevision: initialOff.revision!,
+        }),
+      );
+      assert.instanceOf(rejected, KeepWorkingError);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+
+      const postDisarm = yield* control.get({ threadId });
+      assert.equal(postDisarm.enabled, false);
+      assert.equal(postDisarm.revision, "1");
+
+      // Positive: fresh re-enable carrying the post-disarm off revision succeeds and dispatches.
+      const reenabled = yield* control.set({
+        threadId,
+        enabled: true,
+        expectedRevision: postDisarm.revision!,
+      });
+      assert.equal(reenabled.enabled, true);
+      assert.equal(reenabled.revision, "2");
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Exercise the parser.")))),
+);
+
+it.effect("rolls back standalone disarm atomically if revision update fails", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TRIGGER fail_revision_bump BEFORE UPDATE ON ultra_keep_working_revisions
+      BEGIN SELECT RAISE(ABORT, 'revision failed'); END`;
+    yield* Effect.flip((yield* EventSink.EventSinkV2).disarmKeepWorking(threadId));
+    const state = yield* control.get({ threadId });
+    assert.equal(state.enabled, true);
+    assert.equal(state.revision, "1");
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check build 42.")))),
 );
 
 it.effect.each(["INPUT", "BLOCKED", "DONE", "WAIT", "CONTINUE", "EMPTY"] as const)(

@@ -497,6 +497,7 @@ const migrationEntries = [
   [176, "UltraScheduledTaskRunsOn", () => import("./Migrations/176_UltraScheduledTaskRunsOn.ts")],
   [177, "UltraBotRunModelChoice", () => import("./Migrations/177_UltraBotRunModelChoice.ts")],
   [178, "KeepWorking", () => import("./Migrations/178_KeepWorking.ts")],
+  [179, "UltraKeepWorkingRevisions", () => import("./Migrations/179_UltraKeepWorkingRevisions.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

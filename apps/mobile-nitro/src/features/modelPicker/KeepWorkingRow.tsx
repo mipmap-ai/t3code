@@ -24,11 +24,16 @@ export function KeepWorkingRow({ environmentId, threadId }: ScopedThreadRef) {
   const disabled = !allowed || saving || !state;
 
   const toggle = async () => {
-    if (disabled) return;
+    if (disabled || !state) return;
+    const enabled = !state.enabled;
     setSaving(true);
     const result = await runAtomCommand(appAtomRegistry, serverEnvironment.setKeepWorking, {
       environmentId,
-      input: { threadId, enabled: !state.enabled },
+      input: {
+        threadId,
+        enabled,
+        ...(enabled && state.revision !== undefined ? { expectedRevision: state.revision } : {}),
+      },
     });
     setFailed(result._tag === "Failure");
     setSaving(false);

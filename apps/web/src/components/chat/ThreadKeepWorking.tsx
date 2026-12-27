@@ -32,9 +32,18 @@ export function ThreadKeepWorking({ environmentId, threadId }: ScopedThreadRef) 
   if (!supported || !allowed || (!state && !query.error)) return null;
 
   const change = async (enabled: boolean) => {
-    if (saving || !query.isSuccess) return;
+    if (saving || !state) return;
     setSaving(true);
-    const result = await setKeepWorking({ environmentId, input: { threadId, enabled } });
+    const result = await setKeepWorking({
+      environmentId,
+      input: {
+        threadId,
+        enabled,
+        ...(enabled && !state.enabled && state.revision !== undefined
+          ? { expectedRevision: state.revision }
+          : {}),
+      },
+    });
     setFailed(result._tag === "Failure");
     setSaving(false);
   };

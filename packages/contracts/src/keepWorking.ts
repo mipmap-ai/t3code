@@ -9,6 +9,7 @@ export type KeepWorkingGetInput = typeof KeepWorkingGetInput.Type;
 export const KeepWorkingSetInput = Schema.Struct({
   threadId: ThreadId,
   enabled: Schema.Boolean,
+  expectedRevision: Schema.optionalKey(Schema.String),
 });
 export type KeepWorkingSetInput = typeof KeepWorkingSetInput.Type;
 
@@ -26,6 +27,7 @@ export const KeepWorkingSnapshot = Schema.Struct({
   ]),
   detail: Schema.String,
   nextCheckAt: Schema.NullOr(IsoDateTime),
+  revision: Schema.optionalKey(Schema.String),
 });
 export type KeepWorkingSnapshot = typeof KeepWorkingSnapshot.Type;
 

@@ -148,6 +148,24 @@ const checkRunsOnRevisions = Effect.gen(function* () {
   Effect.catchTags({ RollBack: ({ problem }) => Effect.succeed(problem) }),
 );
 
+/** Backfilled Keep working revisions must match all and only active threads at revision 1. */
+export const checkKeepWorkingRevisions = Effect.gen(function* () {
+  const mismatched = yield* count(`
+    SELECT COUNT(*) AS count FROM (
+      SELECT w.thread_id FROM ultra_keep_working w
+      LEFT JOIN ultra_keep_working_revisions r ON r.thread_id = w.thread_id
+      WHERE r.thread_id IS NULL OR r.revision <> 1
+      UNION ALL
+      SELECT r.thread_id FROM ultra_keep_working_revisions r
+      LEFT JOIN ultra_keep_working w ON w.thread_id = r.thread_id
+      WHERE w.thread_id IS NULL OR r.revision <> 1
+    )
+  `);
+  return mismatched === 0
+    ? undefined
+    : "Keep working revisions do not match active Keep working threads";
+});
+
 /**
  * Keyed by name, because a number can change until it ships. A rule applies only when the upgrade
  * runs its migration: a database that starts after it may have been changed by its user since.
@@ -188,4 +206,8 @@ export const MIGRATION_RULES: {
   },
   UltraTaskRevisionSendMode: { check: checkRevisions },
   UltraScheduledTaskRunsOn: { check: checkRunsOnRevisions },
+  UltraKeepWorkingRevisions: {
+    fills: ["ultra_keep_working_revisions"],
+    check: checkKeepWorkingRevisions,
+  },
 };
