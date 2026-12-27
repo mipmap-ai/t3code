@@ -95,6 +95,18 @@ export function relevantCheck(input: string, path: string, workspaceRoot?: strin
 }
 
 export function noTestsFound(output: string) {
+  // Cargo also prints empty doc-test groups and Go lists packages with
+  // no tests alongside real successes. Require evidence that all were empty.
+  if (
+    /^(?:running 0 tests|test result: ok\. 0 passed;)/mu.test(output) &&
+    !/^test result: ok\. [1-9]\d* passed;/mu.test(output)
+  )
+    return true;
+  if (
+    /^(?:\?|ok)[ \t]+\S+.*\[no test(?: files|s to run)\]/mu.test(output) &&
+    !/^ok[ \t]+\S+[ \t]+(?:\d+\.\d+s|\(cached\))[ \t]*$/mu.test(output)
+  )
+    return true;
   return /^[ \t]*(?:no tests? (?:files? )?found|no tests? (?:ran|collected))\b/imu.test(output);
 }
 

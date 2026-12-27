@@ -233,6 +233,7 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
     driver: string | null;
     oldPath: string | null;
     nativeId: string | null;
+    strength: string | null;
     providerTurn: string;
     updated: string;
     exitCode: number | null;
@@ -248,6 +249,7 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       json_extract(i.payload_json,'$.nativeItemRef.driver') AS driver,
       json_extract(f.value,'$.oldPath') AS oldPath,
       json_extract(i.payload_json,'$.nativeItemRef.nativeId') AS nativeId,
+      json_extract(i.payload_json,'$.nativeItemRef.strength') AS strength,
       json_extract(i.payload_json,'$.exitCode') AS exitCode,
       json_extract(i.payload_json,'$.outputIndicatesFailure') AS failed,
       substr(json_extract(i.payload_json,'$.output'),1,32768) ||
@@ -261,20 +263,27 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       AND i.provider_turn_id IS NOT NULL
       AND json_extract(i.payload_json,'$.toolNonExecutionKind') IS NULL
       AND ((i.type='file_change' AND i.status='completed')
-        OR (i.type='command_execution' AND i.status IN ('completed','failed')
-          AND json_extract(i.payload_json,'$.nativeItemRef.strength')='strong'
-          AND json_extract(i.payload_json,'$.nativeItemRef.nativeId') IS NOT NULL
-          -- Keep possible tests and the last shell operation in each turn.
-          -- A long run of unrelated reads must not exhaust the receipt limit.
-          AND (json_extract(i.payload_json,'$.input') LIKE '%test%'
-            OR json_extract(i.payload_json,'$.input') LIKE '%jest%'
-            OR i.turn_item_id IN (
-              SELECT (SELECT cmd.turn_item_id FROM orchestration_v2_projection_turn_items cmd
-                WHERE cmd.thread_id=r.thread_id AND cmd.run_id=r.run_id AND cmd.type='command_execution'
-                ORDER BY cmd.ordinal DESC LIMIT 1)
-              FROM orchestration_v2_projection_runs r
-              WHERE r.thread_id=${threadId} AND r.run_id IN ${sql.in([...runs.keys()])}
-            ))))
+        OR (i.type='command_execution' AND i.turn_item_id IN (
+          -- Keep test candidates plus the last other shell command per run.
+          -- Declined or foreign commands cannot hide an earlier shell write.
+          WITH commands AS (
+            SELECT cmd.turn_item_id AS id, cmd.run_id, cmd.ordinal,
+              COALESCE(json_extract(cmd.payload_json,'$.input'),'') AS command
+            FROM orchestration_v2_projection_turn_items cmd
+              INDEXED BY orchestration_v2_projection_turn_items_run_ordinal_idx
+            JOIN orchestration_v2_projection_runs r ON r.thread_id=cmd.thread_id AND r.run_id=cmd.run_id
+            WHERE cmd.thread_id=${threadId} AND cmd.run_id IN ${sql.in([...runs.keys()])}
+              AND cmd.type='command_execution' AND cmd.provider_turn_id IS NOT NULL
+              AND (cmd.provider_thread_id IS NULL OR cmd.provider_thread_id=r.provider_thread_id)
+              AND json_extract(cmd.payload_json,'$.toolNonExecutionKind') IS NULL
+          ), ranked AS (
+            SELECT id, command LIKE '%test%' OR command LIKE '%jest%' AS candidate,
+              row_number() OVER (PARTITION BY run_id, (command LIKE '%test%' OR command LIKE '%jest%')
+                ORDER BY ordinal DESC) AS position
+            FROM commands
+          )
+          SELECT id FROM ranked WHERE candidate OR position=1
+        )))
     LIMIT ${maxRecords + 1}`;
   if (items.length > maxRecords) return incomplete;
 
@@ -308,9 +317,9 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
   let result: "none" | "passed" | "unknown" = "none";
   let independent = false;
   for (const item of ordered) {
-    if (lastEdit < 0 || item.type !== "command_execution" || !item.input) continue;
-    const relevant = relevantCheck(item.input, request.path, workspaceRoot);
-    const command = relevant ?? projectTest(item.input);
+    if (lastEdit < 0 || item.type !== "command_execution") continue;
+    const relevant = relevantCheck(item.input ?? "", request.path, workspaceRoot);
+    const command = relevant ?? projectTest(item.input ?? "");
 
     const owner = runs.get(item.run)!;
     const run = owner.ordinal;
@@ -320,7 +329,12 @@ export const collectVerification = Effect.fn("KeepWorking.collectVerification")(
       (item.started && item.started < ended)
     )
       continue;
-    if (!command) {
+    if (
+      !command ||
+      !item.nativeId ||
+      item.strength !== "strong" ||
+      (item.status !== "completed" && item.status !== "failed")
+    ) {
       // A checkpoint records the turn's net changes, not when shell writes
       // occurred. Require a fresh test if a later command may have edited them.
       if (run === lastEdit) {

@@ -601,3 +601,67 @@ it.effect("keeps successful evidence after a long run of unrelated commands", ()
     assert.isNull((yield* collect()).requiredCheck);
   }).pipe(Effect.provide(layerStores)),
 );
+
+it.effect.each([
+  "declined",
+  "interrupted",
+  "weak",
+  "project test",
+  "different session",
+  "interrupted write",
+])("never hides a post-test write behind a %s receipt", (kind) =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    yield* edit(target);
+    yield* check({}, 21, 2);
+    yield* check(
+      {
+        input: "sed -i s/old/new/ PlacementHistory.ts",
+        status: kind === "interrupted write" ? "interrupted" : "completed",
+      },
+      22,
+      2,
+    );
+    if (kind !== "interrupted write")
+      yield* check(
+        {
+          input: kind === "project test" ? "make test" : "git push",
+          ...(kind === "declined" ? { toolNonExecutionKind: "declined" as const } : {}),
+          ...(kind === "interrupted" ? { status: "interrupted" as const } : {}),
+          ...(kind === "weak" ? { nativeItemRef: null } : {}),
+          ...(kind === "different session"
+            ? { providerThreadId: ProviderThreadId.make("different") }
+            : {}),
+        },
+        23,
+        2,
+      );
+    assert.isNotNull((yield* collect()).requiredCheck);
+    yield* check();
+    assert.isNull((yield* collect()).requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
+
+it.effect.each([
+  {
+    file: "src/parser.rs",
+    input: "cargo test parser",
+    empty: "running 0 tests\ntest result: ok. 0 passed; 0 failed; 7 filtered out",
+    passed: "running 1 test\ntest result: ok. 1 passed; 0 failed;",
+  },
+  {
+    file: "pkg/parser.go",
+    input: "go test ./pkg",
+    empty: "?   example.com/pkg [no test files]",
+    passed: "ok   example.com/pkg 0.027s",
+  },
+])("requires a nonempty suite for $input", ({ file, input, empty, passed }) =>
+  Effect.gen(function* () {
+    const { collect, edit, check } = yield* setup();
+    yield* edit(file);
+    yield* check({ input, output: empty });
+    assert.isNotNull((yield* collect("Fix " + file + ".")).requiredCheck);
+    yield* check({ input, output: passed + "\n" + empty }, 31);
+    assert.isNull((yield* collect("Fix " + file + ".")).requiredCheck);
+  }).pipe(Effect.provide(layerStores)),
+);
