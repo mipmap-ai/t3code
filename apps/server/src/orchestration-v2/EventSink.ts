@@ -656,8 +656,16 @@ const layerBase: Layer.Layer<
       );
     });
 
-    const disarmKeepWorking = (threadId: ThreadId) =>
-      sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`.pipe(Effect.asVoid);
+    const disarmKeepWorking = Effect.fn("EventSinkV2.disarmKeepWorking")(function* (
+      threadId: ThreadId,
+    ) {
+      yield* sql`DELETE FROM ultra_keep_working WHERE thread_id = ${threadId}`;
+      yield* sql`
+        INSERT INTO ultra_keep_working_revisions (thread_id, revision)
+        VALUES (${threadId}, 1)
+        ON CONFLICT(thread_id) DO UPDATE SET revision = revision + 1
+      `;
+    });
 
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
@@ -1713,9 +1721,9 @@ const layerBase: Layer.Layer<
 
     return EventSinkV2.of({
       disarmKeepWorking: (threadId) =>
-        disarmKeepWorking(threadId).pipe(
-          Effect.mapError((cause) => new EventSinkWriteError({ eventCount: 0, cause })),
-        ),
+        sql
+          .withTransaction(disarmKeepWorking(threadId))
+          .pipe(Effect.mapError((cause) => new EventSinkWriteError({ eventCount: 0, cause }))),
       consumeProviderEvents: coordinator.consume,
       withProviderBatch,
       write: (input) =>

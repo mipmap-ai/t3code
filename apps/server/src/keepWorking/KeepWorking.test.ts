@@ -2433,13 +2433,13 @@ it.effect(
         yield* (yield* ThreadManagement.ThreadManagementService).forceStopThread({ threadId });
         const disarmed = yield* control.get({ threadId });
         assert.equal(disarmed.enabled, false);
-        assert.equal(disarmed.revision, "1");
+        assert.equal(disarmed.revision, "2");
       }).pipe(Effect.scoped);
 
       const restarted = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
       const afterRestart = yield* restarted.get({ threadId });
       assert.equal(afterRestart.enabled, false);
-      assert.equal(afterRestart.revision, "1");
+      assert.equal(afterRestart.revision, "2");
 
       const staleError = yield* Effect.flip(
         restarted.set({
@@ -2458,7 +2458,7 @@ it.effect(
         expectedRevision: afterRestart.revision!,
       });
       assert.equal(fresh.enabled, true);
-      assert.equal(fresh.revision, "2");
+      assert.equal(fresh.revision, "3");
     }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Exercise the parser.")))),
 );
 
@@ -2607,4 +2607,109 @@ it.effect("seeds durable revision 1 for active rows when migrating from 178 to 1
     `;
     assert.deepEqual(rows, [{ thread_id: threadId, revision: 1 }]);
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect.each(["forceStop", "settleReopen", "archiveUnarchive"] as const)(
+  "invalidates an in-flight enable after disarm while off (%s) and still allows fresh re-enable",
+  (kind) =>
+    Effect.gen(function* () {
+      yield* seed;
+      const control = Context.get(yield* Layer.build(worker), KeepWorking.KeepWorking);
+      const initialOff = yield* control.get({ threadId });
+      assert.equal(initialOff.enabled, false);
+      assert.equal(initialOff.revision, "0");
+
+      const now = yield* DateTime.now;
+      const thread = yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(threadId);
+      if (kind === "forceStop") {
+        yield* (yield* ThreadManagement.ThreadManagementService).forceStopThread({ threadId });
+      } else if (kind === "settleReopen") {
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:settle-while-off"),
+              threadId,
+              type: "thread.settled",
+              occurredAt: now,
+              payload: { ...thread, settledOverride: "settled", settledAt: now },
+            },
+          ],
+        });
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:reopen-after-settle"),
+              threadId,
+              type: "thread.unsettled",
+              occurredAt: now,
+              payload: { ...thread, settledOverride: "active", settledAt: null },
+            },
+          ],
+        });
+      } else {
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:archive-while-off"),
+              threadId,
+              type: "thread.archived",
+              occurredAt: now,
+              payload: { ...thread, archivedAt: now },
+            },
+          ],
+        });
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:unarchive-after-archive"),
+              threadId,
+              type: "thread.unarchived",
+              occurredAt: now,
+              payload: { ...thread, archivedAt: null },
+            },
+          ],
+        });
+      }
+
+      // Negative: delayed On(0) captured before the disarm must be rejected with zero +5s dispatches.
+      const rejected = yield* Effect.flip(
+        control.set({
+          threadId,
+          enabled: true,
+          expectedRevision: initialOff.revision!,
+        }),
+      );
+      assert.instanceOf(rejected, KeepWorkingError);
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 1);
+
+      const postDisarm = yield* control.get({ threadId });
+      assert.equal(postDisarm.enabled, false);
+      assert.equal(postDisarm.revision, "1");
+
+      // Positive: fresh re-enable carrying the post-disarm off revision succeeds and dispatches.
+      const reenabled = yield* control.set({
+        threadId,
+        enabled: true,
+        expectedRevision: postDisarm.revision!,
+      });
+      assert.equal(reenabled.enabled, true);
+      assert.equal(reenabled.revision, "2");
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* readThread).runs.length, 2);
+    }).pipe(Effect.provide(runtime(() => Effect.succeed("CONTINUE Exercise the parser.")))),
+);
+
+it.effect("rolls back standalone disarm atomically if revision update fails", () =>
+  Effect.gen(function* () {
+    yield* seed;
+    const control = yield* enable;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TRIGGER fail_revision_bump BEFORE UPDATE ON ultra_keep_working_revisions
+      BEGIN SELECT RAISE(ABORT, 'revision failed'); END`;
+    yield* Effect.flip((yield* EventSink.EventSinkV2).disarmKeepWorking(threadId));
+    const state = yield* control.get({ threadId });
+    assert.equal(state.enabled, true);
+    assert.equal(state.revision, "1");
+  }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check build 42.")))),
 );
