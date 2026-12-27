@@ -217,26 +217,29 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
       const messages = outboundToolMessages(tool);
       if (!messages) return event;
       if (tool.status !== "completed") return withoutReply(event);
-      if (messages.length === 0) {
-        // A nested message may share a wrapper with a separately rendered page.
-        const page = htmlRenderFromToolItem(tool);
-        if (!page || !(yield* check(page.title))) return withoutReply(event);
-        return {
-          ...event,
-          turnItem: { ...tool, title: null, input: null, output: { htmlRender: page } },
-        };
-      }
-      const allowed = (yield* Effect.forEach(messages, (text) => check(text))).every(Boolean);
-      withheld = !allowed;
-      if (!allowed) return withoutReply(event);
-      // Code Mode emits nested sends as separate items and removes duplicates
-      // from its return value. Only a remaining checked result belongs here.
-      if (tool.toolName === "execute") {
-        return {
-          ...event,
-          turnItem: { ...tool, title: null, input: null, output: { sentMessage: messages[0] } },
-        };
-      }
+      const allowed =
+        messages.length > 0 &&
+        (yield* Effect.forEach(messages, (text) => check(text))).every(Boolean);
+      if (messages.length > 0) withheld = !allowed;
+      if (tool.toolName !== "execute") return allowed ? event : withoutReply(event);
+
+      // Code Mode can return a page alongside a message. Keep only checked
+      // fields, since the script and remaining output may echo a denied send.
+      const page = htmlRenderFromToolItem(tool);
+      const showPage = page && (yield* check(page.title));
+      if (!allowed && !showPage) return withoutReply(event);
+      return {
+        ...event,
+        turnItem: {
+          ...tool,
+          title: null,
+          input: null,
+          output: {
+            ...(allowed && { sentMessage: messages[0] }),
+            ...(showPage && { htmlRender: page }),
+          },
+        },
+      };
     }
     if (event.type === "turn.terminal") yield* unbind;
     if (

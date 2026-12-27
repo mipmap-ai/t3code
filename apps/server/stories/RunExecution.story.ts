@@ -196,6 +196,59 @@ describe("Spec: Run Execution", () => {
     },
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "keeps checked workflow member results without a run id across restart",
+    () => {
+      const root = Thread.ref("workflow-root");
+      const parent = Thread.ref("coordinator");
+      const member = Thread.ref("member");
+      const denied = Thread.ref("denied");
+      const report = (child: typeof member, result?: string) =>
+        Provider.nativeChild(root, {
+          child,
+          parent,
+          status: result ? "completed" : "running",
+          ...(result && { result }),
+        });
+      const check = Story.projection(parent, (p) => {
+        const accepted = p.subagents.find((s) => s.childThreadId === member);
+        assert.isNull(accepted?.runId);
+        assert.equal(accepted?.result, "Accepted report");
+        const withheld = p.subagents.find((s) => s.childThreadId === denied);
+        assert.equal(withheld?.status, "completed");
+        assert.isNull(withheld?.result);
+      });
+      return withPolicy(
+        story(
+          Story.runningTurn(root, "run a review workflow"),
+          Story.emit(
+            Provider.nativeChild(root, {
+              child: parent,
+              status: "running",
+              members: [member, denied],
+            }),
+          ),
+          Story.emit(report(member)),
+          Story.emit(report(member, "Accepted report")),
+          Story.emit(report(denied)),
+          Story.emit(report(denied, "Unverified result")),
+          check,
+          Story.when(Thread.restart(root, "try again")),
+          Story.call(Provider.interruptTurn, { threadId: root }),
+          Story.succeed(Provider.interruptTurn),
+          Story.emit(Provider.noWait(report(denied, "Unverified result"))),
+          Story.emit(Provider.noWait(Provider.turnInterrupted(root))),
+          Story.turnStarts(root),
+          Story.emit(Provider.turnCompleted(root)),
+          check,
+          Story.events(parent, (events) =>
+            assert.notInclude(JSON.stringify(events), "Unverified result"),
+          ),
+        ),
+      );
+    },
+  );
+
   it.effect("ignores a superseded child result while another run is active", () => {
     const parent = Thread.ref("next-parent");
     const child = Thread.ref("previous-child");
@@ -262,7 +315,11 @@ describe("Spec: Run Execution", () => {
           send("one", "Checking"),
           send("two", denied),
           send("three", "Still checking"),
-          wrapper("single", "completed", { sentMessage: "Waiting", note: denied }),
+          wrapper("single", "completed", {
+            sentMessage: "Waiting",
+            note: denied,
+            htmlRender: { ...page, attachmentId: "chart2" },
+          }),
           Story.emit(Provider.turnCompleted(thread)),
           Story.runs(thread, ["completed"]),
           Story.projection(thread, (p) => {
@@ -271,7 +328,10 @@ describe("Spec: Run Execution", () => {
               items.map((item) => item.status),
               Array(5).fill("completed"),
             );
-            assert.deepEqual(items.map(htmlRenderFromToolItem).filter(Boolean), [page]);
+            assert.deepEqual(items.map(htmlRenderFromToolItem).filter(Boolean), [
+              page,
+              { ...page, attachmentId: "chart2" },
+            ]);
             assert.deepEqual(items.map(sentMessageFromToolItem).filter(Boolean), [
               "Checking",
               "Still checking",

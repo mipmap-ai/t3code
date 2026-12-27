@@ -978,6 +978,8 @@ const layerBase: Layer.Layer<
       `;
       return (
         !owner ||
+        // Workflow members and their tools can belong to a child thread without a run.
+        owner.run_id === null ||
         owner.run_id === input.runId ||
         (owner.ordinal !== null && owner.ordinal < ordinal)
       );
