@@ -1349,6 +1349,7 @@ export const layer: Layer.Layer<
         if (responseStreamingMode === null) {
           return;
         }
+        const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const gate =
           completionPolicy &&
           (yield* makeCompletionGate({
@@ -1362,6 +1363,8 @@ export const layer: Layer.Layer<
             ),
             loadTask: input.loadCompletionTask,
             current: Effect.gen(function* () {
+              const terminal = yield* Ref.get(terminalEvent);
+              if (terminal) return terminal.status === "completed" || childTurnsContinue(terminal);
               if (input.shouldStartProviderTurn && !(yield* input.shouldStartProviderTurn()))
                 return false;
               return (
@@ -1370,7 +1373,6 @@ export const layer: Layer.Layer<
               );
             }).pipe(Effect.orElseSucceed(() => false)),
           }));
-        const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
         const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(null);
@@ -2042,7 +2044,7 @@ export const layer: Layer.Layer<
                   writeIfRunCurrent: {
                     runId: input.run.id,
                     activeAttemptId: input.attempt.id,
-                    expectedStatus: "running" as const,
+                    expectedStatus: (yield* Ref.get(terminalEvent))?.status ?? ("running" as const),
                     unlessInterruptRequested: {
                       requestId: idAllocator.derive.runSignalTurnItem({
                         runId: input.run.id,
@@ -2212,6 +2214,13 @@ export const layer: Layer.Layer<
         }) {
           if (!accepted) return;
           if (gate) {
+            if (
+              (yield* Ref.get(rootTerminalSeen)) &&
+              streamedThreadId(event) === input.run.threadId &&
+              (event.type === "message.updated" ||
+                (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message"))
+            )
+              return;
             const checked = yield* gate.filter(event, (yield* Ref.get(latestTurnItemOrdinal)) + 1);
             if (!checked) return;
             event = checked;

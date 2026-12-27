@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { outboundToolMessages } from "./outboundToolMessages.ts";
+import { isThreadRead, outboundToolMessages } from "./outboundToolMessages.ts";
 
 it("checks both the tool input and the message a client can render on replay", () => {
   assert.deepEqual(
@@ -33,4 +33,18 @@ it("withholds Code Mode scripts invoking message tools and checks wrapped result
     outboundToolMessages({ toolName, input, output: JSON.stringify({ sentMessage: "Ready" }) }),
     ["Ready"],
   );
+});
+
+it("recognizes provider names and nested Code Mode calls that read another thread", () => {
+  for (const name of [
+    "t3_thread_read",
+    "mcp__t3_code__t3_thread_read",
+    "t3-code.t3_thread_read",
+    "t3-code-session_1_t3_thread_read",
+  ]) {
+    assert.isTrue(isThreadRead(name));
+  }
+  assert.isTrue(isThreadRead("execute", { code: "return tools.t3_thread_read(args)" }));
+  assert.isFalse(isThreadRead("execute", { code: "return tools.t3_thread_list(args)" }));
+  assert.isFalse(isThreadRead("other.t3_thread_read"));
 });

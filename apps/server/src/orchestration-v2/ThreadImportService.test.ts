@@ -182,6 +182,17 @@ it.effect("a handoff cannot supply an unchecked assistant reply on a gated host"
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const { threadId } = yield* imports.importThread({
         ...request,
+        messages: [
+          ...history,
+          {
+            role: "assistant",
+            text: "Subagent reports success",
+            createdAt: "2026-10-06T10:02:00.000Z",
+          },
+        ],
+        workspace: () =>
+          Effect.succeed({ worktreePath: "/workspace", branch: "main", undo: Effect.void }),
+        subagentBranches: [{ branch: "subagent-work", commit: "a".repeat(40) }],
         continuationPrompt: undefined,
       });
       const records = yield* projections.getThreadProjection(threadId);
@@ -191,8 +202,11 @@ it.effect("a handoff cannot supply an unchecked assistant reply on a gated host"
       );
       assert.deepEqual(
         records.turnItems.map((item) => item.type),
-        ["user_message"],
+        ["user_message", "system_notice"],
       );
+      assert.deepEqual(records.thread.movedSubagentBranches, ["subagent-work"]);
+      const notice = records.turnItems.find((item) => item.type === "system_notice");
+      assert.include(notice?.message, "subagent branches are available");
     }).pipe(Effect.provide(layerFor(dispatched)));
   }).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" })),
 );

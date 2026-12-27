@@ -9,6 +9,8 @@ import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CodexAppServerRequestError } from "effect-codex-app-server/errors";
 import { vi } from "vite-plus/test";
 import * as McpAppModelContext from "../src/mcpApps/McpAppModelContext.ts";
@@ -52,45 +54,64 @@ describe("Spec: Run Execution", () => {
     );
   });
 
-  it.effect("keeps ingesting an owned native child after the root turn completes", () => {
-    const parent = Thread.ref("native-child-parent");
-    const child = Thread.ref("native-child");
-    return story(
-      Story.runningTurn(parent, "spawn a reviewer"),
-      Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
-      Story.emit(Provider.nativeChildTurn(parent, { child, ordinal: 1, status: "running" })),
-      Story.browserFocus(parent, true),
+  it.effect.each(HostProcess.Platform.defaultValue() === "win32" ? [false] : [false, true])(
+    "keeps ingesting an owned native child after the root turn completes (policy %s)",
+    (enabled) => {
+      const parent = Thread.ref("native-child-parent");
+      const child = Thread.ref("native-child");
+      const run = story(
+        Story.runningTurn(parent, "spawn a reviewer"),
+        Story.emit(Provider.nativeChild(parent, { child, status: "running" })),
+        Story.emit(Provider.nativeChildTurn(parent, { child, ordinal: 1, status: "running" })),
+        Story.browserFocus(parent, true),
 
-      // The root finishes while its child keeps working.
-      Story.emit(Provider.turnCompleted(parent)),
-      Story.runs(parent, ["completed"]),
-      Story.browserFocus(parent, true),
+        // The root finishes while its child keeps working.
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.runs(parent, ["completed"]),
+        Story.browserFocus(parent, true),
 
-      // The child's later output still lands on its own thread.
-      Story.emit(
-        Provider.assistantSnapshot(parent, {
-          id: "native-child-reply",
-          child,
-          text: "REVIEW_DONE",
-          streaming: false,
+        // The child's later output still lands on its own thread.
+        Story.emit(
+          Provider.assistantSnapshot(parent, {
+            id: "native-child-reply",
+            child,
+            text: "REVIEW_DONE",
+            streaming: false,
+          }),
+        ),
+        Story.emit(Provider.nativeChildTurn(parent, { child, ordinal: 1, status: "completed" })),
+        Story.emit(
+          Provider.nativeChild(parent, { child, status: "completed", result: "REVIEW_DONE" }),
+        ),
+        Story.browserFocus(parent, false),
+        Story.projection(child, (p) => {
+          assert.include(
+            p.messages.map((message) => message.text),
+            "REVIEW_DONE",
+          );
         }),
-      ),
-      Story.emit(Provider.nativeChildTurn(parent, { child, ordinal: 1, status: "completed" })),
-      Story.emit(
-        Provider.nativeChild(parent, { child, status: "completed", result: "REVIEW_DONE" }),
-      ),
-      Story.browserFocus(parent, false),
-      Story.projection(child, (p) => {
-        assert.include(
-          p.messages.map((message) => message.text),
-          "REVIEW_DONE",
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.status, "completed");
+        }),
+      );
+      if (!enabled) return run;
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const command = (yield* fs.makeTempDirectoryScoped()) + "/policy";
+        yield* fs.writeFileString(
+          command,
+          `#!/bin/sh
+cat >/dev/null
+echo '{"decision":"allow"}'
+`,
+          { mode: 0o700 },
         );
-      }),
-      Story.projection(parent, (p) => {
-        assert.equal(p.subagents[0]?.status, "completed");
-      }),
-    );
-  });
+        yield* run.pipe(
+          Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: command }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+    },
+  );
 
   it.effect(
     "ingests a workflow member enrolled before the root ended, but not an unrelated late child",

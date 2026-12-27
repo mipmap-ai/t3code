@@ -37,7 +37,9 @@ export function importedMessageEvents(input: {
   readonly prefix: string;
   readonly threadId: ThreadId;
   readonly index: number;
-  readonly message: ImportedHistoryMessage;
+  readonly message:
+    | ImportedHistoryMessage
+    | { readonly role: "system_notice"; readonly text: string; readonly createdAt: string };
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
   const ordinal = input.index + 1;
   const suffix = String(input.index).padStart(6, "0");
@@ -67,6 +69,9 @@ export function importedMessageEvents(input: {
     occurredAt: at,
     payload,
   });
+  if (input.message.role === "system_notice") {
+    return [turnItemEvent({ ...common, type: "system_notice", message: input.message.text })];
+  }
   if (input.message.role === "reasoning") {
     return [
       turnItemEvent({ ...common, type: "reasoning", text: input.message.text, streaming: false }),

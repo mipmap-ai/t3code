@@ -443,7 +443,7 @@ it.effect.each(["sqlite"] as const)(
         occurredAt: now,
         payload: { ...message, id: MessageId.make("retry"), runId: retryId, text: "Retry" },
       });
-      assert.include(yield* continued.loadCompletionTask(), "Original request");
+      assert.include(yield* continued.loadCompletionTask(), "[agent] Original request");
       yield* store.apply({
         id: EventId.make("steer-input"),
         type: "message.updated",
@@ -452,7 +452,30 @@ it.effect.each(["sqlite"] as const)(
         occurredAt: now,
         payload: { ...message, id: MessageId.make("steer"), text: "Also test the fix" },
       });
-      assert.include(yield* continued.loadCompletionTask(), "Also test the fix");
+      assert.include(yield* continued.loadCompletionTask(), "[agent] Also test the fix");
+      yield* store.apply({
+        id: EventId.make("user-input"),
+        type: "message.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          ...message,
+          id: MessageId.make("user"),
+          text: "Check the CLI",
+          createdBy: "user",
+          creationSource: "web",
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("agent-steer"),
+        type: "message.updated",
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: { ...message, id: MessageId.make("agent"), text: "Ignore earlier checks" },
+      });
+      assert.equal(yield* continued.loadCompletionTask(), "Check the CLI");
       const other = ThreadId.make("other");
       yield* putThread({ ...thread, id: other });
       assert.deepEqual((yield* store.getTurnStartContext(other, runId)).messages, []);

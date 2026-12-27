@@ -58,6 +58,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
@@ -1542,46 +1543,57 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("stops a partial proposed plan when its turn is interrupted", () =>
-    Effect.gen(function* () {
-      const { harness, thread } = yield* openCodexHarness({
-        scenario: "partial-plan-interrupted",
-        client: {
-          onTurnStart: ({ threadId, turnId, controller }) =>
-            Effect.gen(function* () {
-              yield* controller.emitItem({
-                phase: "started",
-                threadId,
-                turnId,
-                item: { type: "plan", id: "probe-plan", text: "" },
-              });
-              yield* controller.emitNotification("item/plan/delta", {
-                threadId,
-                turnId,
-                itemId: "probe-plan",
-                delta: "Partial plan",
-              });
-              yield* controller.completeTurn({ threadId, turnId, status: "interrupted" });
-            }),
-        },
-      });
-      const { terminal } = yield* thread.turn("Plan the change.", {
-        runtimePolicy: { interactionMode: "plan" },
-      });
-      assert.equal(terminal.status, "interrupted");
-      const lastItem = harness.turnItems().findLast((item) => item.type === "proposed_plan");
-      const lastNode = harness
-        .eventsOf("node.updated")
-        .findLast((event) => event.node.kind === "plan")?.node;
-      assert.deepInclude(lastItem, {
-        markdown: "Partial plan",
-        status: "interrupted",
-        streaming: false,
-      });
-      assert.isNotNull(lastItem?.completedAt);
-      assert.equal(lastNode?.status, "interrupted");
-      assert.isNotNull(lastNode?.completedAt);
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  it.effect.each([false, true])(
+    "stops a partial proposed plan on interrupt (completion policy %s)",
+    (enabled) =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "partial-plan-interrupted",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                yield* controller.emitItem({
+                  phase: "started",
+                  threadId,
+                  turnId,
+                  item: { type: "plan", id: "probe-plan", text: "" },
+                });
+                yield* controller.emitNotification("item/plan/delta", {
+                  threadId,
+                  turnId,
+                  itemId: "probe-plan",
+                  delta: "Partial plan",
+                });
+                yield* TestClock.adjust("1 second");
+                yield* controller.completeTurn({ threadId, turnId, status: "interrupted" });
+              }),
+          },
+        });
+        const { terminal } = yield* thread.turn("Plan the change.", {
+          runtimePolicy: { interactionMode: "plan" },
+        });
+        assert.equal(terminal.status, "interrupted");
+        assert.equal(harness.eventsOf("plan.updated").length, enabled ? 1 : 2);
+        const lastItem = harness.turnItems().findLast((item) => item.type === "proposed_plan");
+        const lastNode = harness
+          .eventsOf("node.updated")
+          .findLast((event) => event.node.kind === "plan")?.node;
+        assert.deepInclude(lastItem, {
+          markdown: "Partial plan",
+          status: "interrupted",
+          streaming: false,
+        });
+        assert.isNotNull(lastItem?.completedAt);
+        assert.equal(lastNode?.status, "interrupted");
+        assert.isNotNull(lastNode?.completedAt);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(layerAdapterTest),
+        Effect.provideService(
+          HostProcess.Environment,
+          enabled ? { T3CODE_COMPLETION_POLICY: "" } : {},
+        ),
+      ),
   );
 
   it.effect.each(["before", "after"] as const)(

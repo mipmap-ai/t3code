@@ -52,14 +52,14 @@ const item = {
   startedAt: now,
   completedAt: now,
 };
-const setup = (policy: CompletionPolicy) =>
+const setup = (policy: CompletionPolicy, loadTask = () => Effect.succeed("Check the build")) =>
   makeCompletionGate({
     threadId,
     attemptId,
     sessionId: "session",
     context: { cwd: "/", startRevision: null, startedAtMs: 0 },
     current: Effect.succeed(true),
-    loadTask: () => Effect.succeed("Check the build"),
+    loadTask,
     policy,
   });
 
@@ -127,5 +127,22 @@ it.effect("Stop revokes a pending tool decision and rejects a stale provider ses
         }),
       () => gate.close,
     );
+  }),
+);
+
+it.effect("rechecks a pending decision after a steer and refuses a stale pass", () =>
+  Effect.gen(function* () {
+    let current = "Check the build";
+    const seen: string[] = [];
+    const gate = yield* setup(
+      ({ task }) => {
+        seen.push(task);
+        current = "Also check the tests";
+        return Effect.succeed(task === current ? "withhold" : "verified");
+      },
+      () => Effect.succeed(current),
+    );
+    assert.isUndefined(yield* gate.filter(reply("Done", "one"), 1));
+    assert.deepEqual(seen, ["Check the build", "Also check the tests"]);
   }),
 );

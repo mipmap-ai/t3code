@@ -9,6 +9,13 @@ type DynamicTool = Pick<
   "toolName" | "input" | "output"
 >;
 
+export function isThreadRead(toolName: string | null, input?: unknown): boolean {
+  if (resolveT3McpToolId(toolName) === "t3_thread_read") return true;
+  if (toolName !== "execute") return false;
+  const code = field(input, "code");
+  return typeof code === "string" && code.includes("t3_thread_read");
+}
+
 /** An empty list identifies a message call whose arguments must stay hidden. */
 export function outboundToolMessages(item: DynamicTool): ReadonlyArray<string> | undefined {
   const name = resolveT3McpToolId(item.toolName);

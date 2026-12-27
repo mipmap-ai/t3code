@@ -13,6 +13,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -322,6 +323,74 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
     }),
   );
 });
+
+it.effect.each(["completed", "interrupted"] as const)(
+  "withholds a remote %s report without trusted task context before recording or offering it",
+  (status) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seedLiveThread("remote-result");
+      const recorded = yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make("command:remote-delegate"),
+        parentThreadId: parent.threadId,
+        parentRunId: parent.runId,
+        parentNodeId: parent.rootNodeId,
+        task: "Run the suite there.",
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+        remoteChild,
+        completionWake: "always",
+      });
+      const task = recorded.storedEvents.find(
+        ({ event }) => event.type === "subagent.updated",
+      )?.event;
+      assert.ok(task?.type === "subagent.updated");
+      const taskId = task.payload.id;
+      const result = "All remote tests passed.";
+      const report = {
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make("command:remote-complete"),
+        parentThreadId: parent.threadId,
+        taskId,
+        status,
+        result,
+        stoppedThere: "stopped",
+      } as const;
+      const receipt = yield* orchestrator.dispatch(report);
+      yield* orchestrator.dispatch(report);
+      const later = yield* orchestrator
+        .dispatch({
+          ...report,
+          commandId: CommandId.make("command:remote-correction"),
+          result: "Correction: one check failed.",
+        })
+        .pipe(Effect.flip);
+      assert.equal(later._tag, "OrchestratorDispatchError");
+      const projection = yield* orchestrator.getThreadProjection(parent.threadId);
+      assert.lengthOf(projection.subagents, 1);
+      const remote = projection.subagents[0]!;
+      assert.equal(remote.status, status);
+      assert.include(remote.result, "withheld");
+      assert.deepEqual(remote.remoteChild, { ...remoteChild, stoppedThere: true });
+      assert.equal(projection.nodes.find((node) => node.id === taskId)?.status, status);
+      const item = projection.turnItems.find((item) => item.nodeId === taskId);
+      assert.ok(item?.type === "subagent");
+      assert.equal(item.status, status);
+      assert.equal(item.result, remote.result);
+      assert.deepEqual(item.remoteChild, remoteChild);
+      assert.deepEqual(
+        yield* (yield* ProjectionStore.ProjectionStoreV2).getOpenRemoteDelegatedTasks,
+        [],
+      );
+      const offers = yield* Ref.get(yield* Offers);
+      assert.equal(offers.length, 1);
+      assert.notInclude(JSON.stringify([receipt, projection, offers]), result);
+    }).pipe(
+      Effect.provide(layerTest),
+      Effect.provideService(HostProcess.Environment, { T3CODE_COMPLETION_POLICY: "" }),
+    ),
+);
 
 it.effect("keeps a remotely delegated worker open until its restart continuation settles", () =>
   Effect.gen(function* () {

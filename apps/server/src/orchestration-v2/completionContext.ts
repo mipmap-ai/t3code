@@ -61,9 +61,12 @@ export const makeCompletionTask = Effect.gen(function* () {
           messageRoles: ["user"],
         });
         const seen = new Set(messages.map((message) => message.runId));
-        return source.runIds.every((id) => seen.has(id))
-          ? messages.map((message) => message.text).join("\n\n")
-          : undefined;
+        if (!source.runIds.every((id) => seen.has(id))) return undefined;
+        // Agent steers, wakes and delegated results also have role "user".
+        const requests = messages.filter((message) => message.createdBy === "user");
+        return requests.length > 0
+          ? requests.map((message) => message.text).join("\n\n")
+          : messages.map((message) => `[${message.createdBy}] ${message.text}`).join("\n\n");
       },
       Effect.orElseSucceed(() => undefined),
     ),

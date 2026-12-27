@@ -251,6 +251,7 @@ import {
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { completionPolicyEnabled } from "../provider/completionPolicy.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { BackgroundCompactions } from "./BackgroundCompactionService.ts";
@@ -1945,6 +1946,7 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
 
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const checkpointService = yield* CheckpointServiceV2;
+  const requireCompletionCheck = yield* completionPolicyEnabled;
   const commandPolicy = yield* CommandPolicyV2;
   const contextHandoffService = yield* ContextHandoffServiceV2;
   const eventSink = yield* EventSinkV2;
@@ -12600,11 +12602,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
     const now = yield* DateTime.now;
+    // A remote receipt identifies the task and its terminal state, but carries
+    // neither a trusted decision nor the checkout context to verify its text.
+    const result = requireCompletionCheck
+      ? "Remote result withheld. This host could not verify it."
+      : command.result;
     const updatedTask: OrchestrationV2Subagent = {
       ...task,
       remoteChild,
       status: command.status,
-      result: command.result,
+      result,
       ...(command.executedModel === undefined ? {} : { executedModel: command.executedModel }),
       completedAt: now,
       updatedAt: now,
@@ -12664,7 +12671,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: {
           ...item,
           status: command.status,
-          result: command.result,
+          result,
           completedAt: now,
           updatedAt: now,
         } as OrchestrationV2TurnItem,

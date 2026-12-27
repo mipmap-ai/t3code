@@ -2,6 +2,7 @@ import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStr
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -46,6 +47,7 @@ export const makeCompletionPolicy = Effect.fn("CompletionPolicy.make")(function*
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const windows = (yield* HostProcess.Platform) === "win32";
+  const uid = yield* HostProcess.UserId;
   const childEnv = windows
     ? { SystemRoot: env.SystemRoot, USERPROFILE: env.USERPROFILE }
     : { HOME: env.HOME, PATH: "/usr/bin:/bin" };
@@ -54,6 +56,29 @@ export const makeCompletionPolicy = Effect.fn("CompletionPolicy.make")(function*
     const relative = path.relative(root, file);
     return relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
   };
+
+  const trustedPath = Effect.fn("CompletionPolicy.trustedPath")(function* (file: string) {
+    if (uid === undefined || path.normalize(file) !== file) return false;
+    let entry = file;
+    while (true) {
+      const info = yield* fs.lstat(entry);
+      const owner = Option.getOrUndefined(info.uid);
+      if (owner !== 0 && owner !== uid) return false;
+      // Permit system aliases such as /tmp and its root-owned sticky directory
+      // when the executable itself lives inside a protected subdirectory.
+      const alias = entry !== file && owner === 0 && info.type === "SymbolicLink";
+      const sticky =
+        owner === 0 &&
+        info.type === "Directory" &&
+        (info.mode & 0o1000) !== 0 &&
+        entry !== path.dirname(file);
+      if (!alias && !sticky && (info.mode & 0o022) !== 0) return false;
+      if (!alias && info.type !== (entry === file ? "File" : "Directory")) return false;
+      const parent = path.dirname(entry);
+      if (parent === entry) return true;
+      entry = parent;
+    }
+  });
 
   const check: CompletionPolicy = Effect.fn("CompletionPolicy.check")(
     function* (
@@ -67,10 +92,10 @@ export const makeCompletionPolicy = Effect.fn("CompletionPolicy.make")(function*
       if (!outside(cwd, configured) || !outside(workspace, executable)) {
         return "withhold";
       }
-      const stat = yield* fs.stat(executable);
-      if (stat.type !== "File" || (!windows && (stat.mode & 0o022) !== 0)) {
+      if (windows && (yield* fs.stat(executable)).type !== "File") return "withhold";
+      if (!windows && !(yield* trustedPath(configured))) return "withhold";
+      if (!windows && executable !== configured && !(yield* trustedPath(executable)))
         return "withhold";
-      }
 
       const request = yield* encodeRequest({ ...input, version: 1 });
       const child = yield* spawner.spawn(

@@ -1,14 +1,18 @@
 import type { RunAttemptId, ThreadId } from "@t3tools/contracts";
 import type { ProviderAdapterEvent } from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import { completionPolicyEnabled } from "../provider/completionPolicy.ts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 
-import type { CompletionPolicy, CompletionPolicyInput } from "../provider/completionPolicy.ts";
-import { outboundToolMessages } from "./outboundToolMessages.ts";
+import {
+  completionPolicyEnabled,
+  type CompletionPolicy,
+  type CompletionPolicyInput,
+} from "../provider/completionPolicy.ts";
+import { carriesArtifact, filterArtifact } from "./completionArtifacts.ts";
+import { isThreadRead, outboundToolMessages } from "./outboundToolMessages.ts";
 
 interface ActiveGate {
   readonly sessionId: string;
@@ -42,6 +46,7 @@ export const cancelCompletionCheck = Effect.fn("CompletionGate.cancel")(function
 });
 
 export function carriesReply(event: ProviderAdapterEvent) {
+  if (carriesArtifact(event)) return true;
   if (event.type === "message.updated") return event.message.role === "assistant";
   if (event.type === "subagent.updated") return true;
   if (event.type !== "turn_item.updated") return false;
@@ -50,8 +55,25 @@ export function carriesReply(event: ProviderAdapterEvent) {
     item.type === "assistant_message" ||
     item.type === "notification" ||
     item.type === "subagent" ||
-    (item.type === "dynamic_tool" && outboundToolMessages(item) !== undefined)
+    (item.type === "dynamic_tool" &&
+      (isThreadRead(item.toolName, item.input) || outboundToolMessages(item) !== undefined))
   );
+}
+
+// A late session update can settle a child without a run available to check its prose.
+export function withoutReply(event: ProviderAdapterEvent): ProviderAdapterEvent | undefined {
+  if (event.type === "subagent.updated") {
+    const { progress: _progress, ...child } = event.subagent;
+    return { ...event, subagent: { ...child, title: null, result: null } };
+  }
+  if (event.type === "turn_item.updated" && event.turnItem.type === "subagent") {
+    const { progress: _progress, ...child } = event.turnItem;
+    return { ...event, turnItem: { ...child, title: null, result: null } };
+  }
+  if (event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool") {
+    return { ...event, turnItem: { ...event.turnItem, title: null, input: null, output: null } };
+  }
+  return undefined;
 }
 
 export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (input: {
@@ -71,25 +93,30 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
   let sequence = 0;
   const check = Effect.fn("CompletionGate.check")(function* (text: string, key?: string) {
     if (!input.context || !input.loadTask || (yield* Deferred.isDone(cancelled))) return false;
-    const task = yield* input.loadTask();
-    if (task === undefined || !(yield* input.current)) return false;
+    let task = yield* input.loadTask();
     const id = key ?? String(sequence++);
     // Check the exact transcript that would be visible, including earlier
     // segments across tools. A rejected draft never becomes part of a retry.
     const proposed = new Map(approved).set(id, text);
-    const decision = yield* Effect.raceFirst(
-      input.policy({ ...input.context, task, text: [...proposed.values()].join("\n\n") }),
-      Deferred.await(cancelled).pipe(Effect.as("withhold" as const)),
-    );
-    if (
-      decision === "withhold" ||
-      (yield* Deferred.isDone(cancelled)) ||
-      !(yield* input.current) ||
-      (yield* input.loadTask()) !== task
-    )
-      return false;
-    approved.set(id, text);
-    return true;
+    const transcript = [...proposed.values()].join("\n\n");
+    // A steer can arrive while the policy runs. Recheck once under the new task,
+    // then fail closed if the task is still changing.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (task === undefined || !(yield* input.current)) return false;
+      const decision = yield* Effect.raceFirst(
+        input.policy({ ...input.context, task, text: transcript }),
+        Deferred.await(cancelled).pipe(Effect.as("withhold" as const)),
+      );
+      if ((yield* Deferred.isDone(cancelled)) || !(yield* input.current)) return false;
+      const latest = yield* input.loadTask();
+      if (task === latest) {
+        if (decision === "withhold") return false;
+        approved.set(id, text);
+        return true;
+      }
+      task = latest;
+    }
+    return false;
   }, lock.withPermits(1));
   const active = {
     sessionId: input.sessionId,
@@ -104,8 +131,11 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
       ),
     cancel: Deferred.succeed(cancelled, undefined).pipe(Effect.asVoid),
   };
-  const close = Effect.gen(function* () {
+  const unbind = Effect.sync(() => {
     if (registry.get(input.threadId) === active) registry.delete(input.threadId);
+  });
+  const close = Effect.gen(function* () {
+    yield* unbind;
     yield* active.cancel;
   });
   const open = Effect.gen(function* () {
@@ -117,12 +147,21 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
   // The two snapshots of one reply normally arrive back-to-back. Never reuse
   // a verdict across intervening work or for a different revision of the text.
   let mirror: { key: string; text: string; type: string; allowed: boolean } | undefined;
+  const checkPair = Effect.fnUntraced(function* (key: string, text: string, type: string) {
+    const previous = mirror;
+    mirror = undefined;
+    if (previous && previous.key === key && previous.text === text && previous.type !== type) {
+      return previous.allowed;
+    }
+    const allowed = yield* check(text, key);
+    mirror = { key, text, type, allowed };
+    return allowed;
+  });
+
   const filter = Effect.fnUntraced(function* (
     event: ProviderAdapterEvent,
     failureItemOrdinal: number,
   ): Effect.fn.Return<ProviderAdapterEvent | undefined> {
-    const previous = mirror;
-    mirror = undefined;
     const item = event.type === "turn_item.updated" ? event.turnItem : undefined;
     const message =
       event.type === "message.updated" && event.message.role === "assistant"
@@ -132,26 +171,39 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
           : undefined;
     if (message) {
       if (message.streaming) {
+        mirror = undefined;
         if (message.threadId === input.threadId && message.text.trim()) withheld = true;
         return undefined;
       }
       const key = `message:${message.threadId.length}:${message.threadId}:${"messageId" in message ? message.messageId : message.id}`;
       const text = message.text;
-      let allowed;
-      if (
-        previous &&
-        previous.key === key &&
-        previous.text === text &&
-        previous.type !== event.type
-      ) {
-        allowed = previous.allowed;
-      } else {
-        allowed = yield* check(text, key);
-        mirror = { key, text, type: event.type, allowed };
-      }
+      const allowed = yield* checkPair(key, text, event.type);
       if (message.threadId === input.threadId && text.trim()) withheld = !allowed;
       return allowed ? event : undefined;
     }
+    const child =
+      event.type === "subagent.updated"
+        ? event.subagent
+        : item?.type === "subagent"
+          ? item
+          : undefined;
+    if (child) {
+      const text = [child.progress, child.result].filter(Boolean).join("\n\n");
+      const key = "child:" + ("subagentId" in child ? child.subagentId : child.id);
+      if (!text) mirror = undefined;
+      if (text && !(yield* checkPair(key, text, event.type))) return withoutReply(event);
+      return event;
+    }
+    if (carriesArtifact(event)) {
+      const checked = yield* filterArtifact(event, (text, key) => checkPair(key, text, event.type));
+      if (
+        (event.type === "plan.updated" && event.plan.kind === "proposed_plan") ||
+        (item?.type === "proposed_plan" && !item.streaming)
+      )
+        withheld = !checked;
+      return checked;
+    }
+    mirror = undefined;
     if (item?.type === "notification") {
       // Stop-hook feedback and background reports can quote the original answer.
       const text = [item.title, item.summary, item.detail].filter(Boolean).join("\n\n");
@@ -159,6 +211,8 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
     }
     if (event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool") {
       const tool = event.turnItem;
+      // The caller may read another host's history, but that host may have no policy.
+      if (isThreadRead(tool.toolName, tool.input)) return withoutReply(event);
       const messages = outboundToolMessages(tool);
       if (!messages) return event;
       if (
@@ -167,39 +221,10 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
         !(yield* Effect.forEach(messages, (text) => check(text))).every(Boolean)
       ) {
         if (tool.status === "completed") withheld = true;
-        return { ...event, turnItem: { ...tool, title: null, input: null, output: null } };
+        return withoutReply(event);
       }
     }
-    if (event.type === "subagent.updated") {
-      const { progress, ...child } = event.subagent;
-      const text = [progress, child.result].filter(Boolean).join("\n\n");
-      if (text && !(yield* check(text, "child:" + child.id))) {
-        return {
-          ...event,
-          subagent: {
-            ...child,
-            result: null,
-            title: null,
-            status: child.status === "completed" ? "failed" : child.status,
-          },
-        };
-      }
-    }
-    if (event.type === "turn_item.updated" && event.turnItem.type === "subagent") {
-      const { progress, ...child } = event.turnItem;
-      const text = [progress, child.result].filter(Boolean).join("\n\n");
-      if (text && !(yield* check(text, "child:" + child.subagentId))) {
-        return {
-          ...event,
-          turnItem: {
-            ...child,
-            result: null,
-            title: null,
-            status: child.status === "completed" ? "failed" : child.status,
-          },
-        };
-      }
-    }
+    if (event.type === "turn.terminal") yield* unbind;
     if (
       event.type === "turn.terminal" &&
       event.status === "completed" &&
@@ -210,6 +235,7 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
         ...terminal,
         status: "failed",
         failureItemOrdinal,
+        childTurnsContinue: true,
         failure: makeProviderFailure({
           message: "The host withheld the reply because completion could not be verified.",
           retryable: false,

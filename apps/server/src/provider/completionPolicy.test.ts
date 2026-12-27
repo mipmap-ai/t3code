@@ -124,4 +124,19 @@ echo '{ "decision" : "allow" }'
       assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(cancelled)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.live("refuses a policy replaceable through a writable parent directory", () =>
+    Effect.gen(function* () {
+      const { fs, dir, file, input, policyFor } = yield* setup();
+      yield* fs.writeFileString(
+        file,
+        '#!/bin/sh\ncat >/dev/null\necho \'{"decision":"verified"}\'\n',
+        { mode: 0o700 },
+      );
+      const policy = yield* policyFor(file);
+      assert.equal(yield* policy(input), "verified");
+      yield* fs.chmod(dir, 0o770);
+      assert.equal(yield* policy(input), "withhold");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });
