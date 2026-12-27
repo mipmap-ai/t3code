@@ -14,6 +14,8 @@ import {
   KeepWorkingSetInput,
   KeepWorkingSnapshot,
   MessageId,
+  type ModelSelection,
+  ProviderInstanceId,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -68,7 +70,9 @@ const assignment = "Build the parser and exercise it.";
 const decodeKeepWorkingSetInput = Schema.decodeUnknownEffect(KeepWorkingSetInput);
 const decodeKeepWorkingSnapshot = Schema.decodeUnknownEffect(KeepWorkingSnapshot);
 
-function runtime(answer: (prompt: string) => Effect.Effect<string>) {
+function runtime(
+  answer: (prompt: string, modelSelection: ModelSelection) => Effect.Effect<string>,
+) {
   const databaseLayer = SqlitePersistence.layerMemory;
   return Layer.mergeAll(
     databaseLayer,
@@ -87,8 +91,8 @@ function runtime(answer: (prompt: string) => Effect.Effect<string>) {
         databaseLayer,
         runEffectWorker: false,
         textGeneration: {
-          generateBotReply: ({ prompt }) =>
-            answer(prompt).pipe(Effect.map((answer) => ({ answer }))),
+          generateBotReply: ({ prompt, modelSelection }) =>
+            answer(prompt, modelSelection).pipe(Effect.map((answer) => ({ answer }))),
         },
       },
     ),
@@ -2712,4 +2716,353 @@ it.effect("rolls back standalone disarm atomically if revision update fails", ()
     assert.equal(state.enabled, true);
     assert.equal(state.revision, "1");
   }).pipe(Effect.provide(runtime(() => Effect.succeed("WAIT Check build 42.")))),
+);
+
+it.effect.each(["INPUT", "BLOCKED", "DONE", "WAIT", "CONTINUE", "EMPTY"] as const)(
+  "discards a stale %s outcome and re-reviews on the new provider after a same-millisecond provider switch",
+  (staleCode) =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const firstReply = yield* Deferred.make<string>();
+      const selections: ModelSelection[] = [];
+      const switchedInstance = ProviderInstanceId.make("claude");
+      const switchedSelection: ModelSelection = {
+        instanceId: switchedInstance,
+        model: "claude-sonnet-4-6",
+      };
+      yield* Effect.gen(function* () {
+        yield* seed;
+        const originalThread = yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(
+          threadId,
+        );
+        const sql = yield* SqlClient.SqlClient;
+        const control = yield* enable;
+        const [before] = yield* sql<{ generation: string }>`
+          SELECT generation FROM ultra_keep_working WHERE thread_id = ${threadId}
+        `;
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(started);
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:provider-switched"),
+              type: "thread.provider-switched",
+              threadId,
+              occurredAt: originalThread.updatedAt,
+              payload: {
+                ...originalThread,
+                providerInstanceId: switchedInstance,
+                modelSelection: switchedSelection,
+                updatedAt: originalThread.updatedAt,
+              },
+            },
+          ],
+        });
+        yield* Deferred.succeed(
+          firstReply,
+          staleCode === "EMPTY" ? "" : `${staleCode} Old provider decision.`,
+        );
+        yield* TestClock.adjust("15 seconds");
+        assert.deepEqual(selections, [TEST_MODEL_SELECTION, switchedSelection]);
+        assert.equal((yield* readThread).runs.length, 1);
+        const [after] = yield* sql<{ generation: string; attempts: number }>`
+          SELECT generation, attempts FROM ultra_keep_working WHERE thread_id = ${threadId}
+        `;
+        assert.equal(after?.generation, before?.generation);
+        assert.equal(after?.attempts, 0);
+        const state = yield* control.get({ threadId });
+        assert.equal(state.status, "needsInput");
+        assert.equal(state.detail, "New provider decision.");
+        assert.isNull(state.nextCheckAt);
+      }).pipe(
+        Effect.provide(
+          runtime((_prompt, modelSelection) =>
+            Effect.suspend(() => {
+              selections.push(modelSelection);
+              if (selections.length === 1) {
+                return Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Deferred.await(firstReply)),
+                );
+              }
+              return Effect.succeed("INPUT New provider decision.");
+            }),
+          ),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "discards a stale verifier completion and same-millisecond A->B->A switch without rotating generation",
+  () =>
+    Effect.gen(function* () {
+      const switchedInstance = ProviderInstanceId.make("claude");
+      const switchedSelection: ModelSelection = {
+        instanceId: switchedInstance,
+        model: "claude-sonnet-4-6",
+      };
+
+      // Case 1: switch during verifier review after coordinator returned DONE.
+      const verifierStarted = yield* Deferred.make<void>();
+      const verifierReply = yield* Deferred.make<string>();
+      const verifierSelections: ModelSelection[] = [];
+      yield* Effect.gen(function* () {
+        yield* seed;
+        const originalThread = yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(
+          threadId,
+        );
+        const control = yield* enable;
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(verifierStarted);
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:verifier-provider-switched"),
+              type: "thread.provider-switched",
+              threadId,
+              occurredAt: originalThread.updatedAt,
+              payload: {
+                ...originalThread,
+                providerInstanceId: switchedInstance,
+                modelSelection: switchedSelection,
+                updatedAt: originalThread.updatedAt,
+              },
+            },
+          ],
+        });
+        yield* Deferred.succeed(verifierReply, "DONE Old verifier approved.");
+        yield* TestClock.adjust("15 seconds");
+        assert.deepEqual(verifierSelections, [
+          TEST_MODEL_SELECTION,
+          TEST_MODEL_SELECTION,
+          switchedSelection,
+        ]);
+        const state = yield* control.get({ threadId });
+        assert.equal(state.status, "needsInput");
+        assert.equal(state.detail, "New provider review.");
+        assert.isNull(state.nextCheckAt);
+      }).pipe(
+        Effect.provide(
+          runtime((_prompt, modelSelection) =>
+            Effect.suspend(() => {
+              verifierSelections.push(modelSelection);
+              if (verifierSelections.length === 1) return Effect.succeed("DONE Old coordinator.");
+              if (verifierSelections.length === 2) {
+                return Deferred.succeed(verifierStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(verifierReply)),
+                );
+              }
+              return Effect.succeed("INPUT New provider review.");
+            }),
+          ),
+        ),
+      );
+
+      // Case 2: same-millisecond A->B->A leaves identical model, run, and updatedAt.
+      const abaStarted = yield* Deferred.make<void>();
+      const abaReply = yield* Deferred.make<string>();
+      const abaSelections: ModelSelection[] = [];
+      yield* Effect.gen(function* () {
+        yield* seed;
+        const originalThread = yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(
+          threadId,
+        );
+        const sql = yield* SqlClient.SqlClient;
+        const control = yield* enable;
+        const [before] = yield* sql<{ generation: string }>`
+          SELECT generation FROM ultra_keep_working WHERE thread_id = ${threadId}
+        `;
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(abaStarted);
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:aba-1"),
+              type: "thread.provider-switched",
+              threadId,
+              occurredAt: originalThread.updatedAt,
+              payload: {
+                ...originalThread,
+                providerInstanceId: switchedInstance,
+                modelSelection: switchedSelection,
+                updatedAt: originalThread.updatedAt,
+              },
+            },
+            {
+              id: EventId.make("event:aba-2"),
+              type: "thread.provider-switched",
+              threadId,
+              occurredAt: originalThread.updatedAt,
+              payload: {
+                ...originalThread,
+                providerInstanceId: originalThread.providerInstanceId,
+                modelSelection: TEST_MODEL_SELECTION,
+                updatedAt: originalThread.updatedAt,
+              },
+            },
+          ],
+        });
+        yield* Deferred.succeed(abaReply, "INPUT Stale before A->B->A.");
+        yield* TestClock.adjust("15 seconds");
+        assert.deepEqual(abaSelections, [TEST_MODEL_SELECTION, TEST_MODEL_SELECTION]);
+        const [after] = yield* sql<{ generation: string }>`
+          SELECT generation FROM ultra_keep_working WHERE thread_id = ${threadId}
+        `;
+        assert.equal(after?.generation, before?.generation);
+        const state = yield* control.get({ threadId });
+        assert.equal(state.status, "needsInput");
+        assert.equal(state.detail, "Fresh after A->B->A.");
+        assert.isNull(state.nextCheckAt);
+      }).pipe(
+        Effect.provide(
+          runtime((_prompt, modelSelection) =>
+            Effect.suspend(() => {
+              abaSelections.push(modelSelection);
+              if (abaSelections.length === 1) {
+                return Deferred.succeed(abaStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(abaReply)),
+                );
+              }
+              return Effect.succeed("INPUT Fresh after A->B->A.");
+            }),
+          ),
+        ),
+      );
+    }),
+);
+
+it.effect("preserves an accepted WAIT timer and generation across a later provider switch", () => {
+  let calls = 0;
+  return Effect.gen(function* () {
+    yield* seed;
+    const originalThread = yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(threadId);
+    const sql = yield* SqlClient.SqlClient;
+    const control = yield* enable;
+    const [before] = yield* sql<{ generation: string }>`
+      SELECT generation FROM ultra_keep_working WHERE thread_id = ${threadId}
+    `;
+    yield* TestClock.adjust("5 seconds");
+    const waiting = yield* control.get({ threadId });
+    assert.equal(calls, 1);
+    assert.equal(waiting.status, "waiting");
+    assert.isNotNull(waiting.nextCheckAt);
+    const switchedInstance = ProviderInstanceId.make("claude");
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("event:wait-provider-switched"),
+          type: "thread.provider-switched",
+          threadId,
+          occurredAt: originalThread.updatedAt,
+          payload: {
+            ...originalThread,
+            providerInstanceId: switchedInstance,
+            modelSelection: { instanceId: switchedInstance, model: "claude-sonnet-4-6" },
+            updatedAt: originalThread.updatedAt,
+          },
+        },
+      ],
+    });
+    yield* TestClock.adjust("15 seconds");
+    const [after] = yield* sql<{ generation: string }>`
+      SELECT generation FROM ultra_keep_working WHERE thread_id = ${threadId}
+    `;
+    assert.equal(after?.generation, before?.generation);
+    assert.equal(calls, 1);
+    const stillWaiting = yield* control.get({ threadId });
+    assert.equal(stillWaiting.status, "waiting");
+    assert.equal(stillWaiting.detail, "Check build 42.");
+    assert.equal(stillWaiting.nextCheckAt, waiting.nextCheckAt);
+  }).pipe(
+    Effect.provide(
+      runtime(() =>
+        Effect.sync(() => {
+          calls++;
+          return "WAIT Check build 42.";
+        }),
+      ),
+    ),
+  );
+});
+
+it.effect(
+  "keeps unchanged review outcomes stable and respects disable across a provider switch",
+  () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const reply = yield* Deferred.make<string>();
+      const selections: ModelSelection[] = [];
+      yield* Effect.gen(function* () {
+        yield* seed;
+        const control = yield* enable;
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(started);
+        yield* Deferred.succeed(reply, "INPUT Confirm parser fixture.");
+        yield* TestClock.adjust("15 seconds");
+        assert.deepEqual(selections, [TEST_MODEL_SELECTION]);
+        const state = yield* control.get({ threadId });
+        assert.equal(state.status, "needsInput");
+        assert.equal(state.detail, "Confirm parser fixture.");
+        assert.isNull(state.nextCheckAt);
+        assert.equal((yield* readThread).runs.length, 1);
+      }).pipe(
+        Effect.provide(
+          runtime((_prompt, modelSelection) =>
+            Effect.suspend(() => {
+              selections.push(modelSelection);
+              return Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(reply)),
+              );
+            }),
+          ),
+        ),
+      );
+
+      const switchedStarted = yield* Deferred.make<void>();
+      const switchedReply = yield* Deferred.make<string>();
+      const switchedSelections: ModelSelection[] = [];
+      const switchedInstance = ProviderInstanceId.make("claude");
+      yield* Effect.gen(function* () {
+        yield* seed;
+        const originalThread = yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(
+          threadId,
+        );
+        const control = yield* enable;
+        yield* TestClock.adjust("5 seconds");
+        yield* Deferred.await(switchedStarted);
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("event:provider-switched-disabled"),
+              type: "thread.provider-switched",
+              threadId,
+              occurredAt: originalThread.updatedAt,
+              payload: {
+                ...originalThread,
+                providerInstanceId: switchedInstance,
+                modelSelection: { instanceId: switchedInstance, model: "claude-sonnet-4-6" },
+                updatedAt: originalThread.updatedAt,
+              },
+            },
+          ],
+        });
+        yield* control.set({ threadId, enabled: false });
+        yield* Deferred.succeed(switchedReply, "INPUT Old provider decision.");
+        yield* TestClock.adjust("15 seconds");
+        assert.deepEqual(switchedSelections, [TEST_MODEL_SELECTION]);
+        assert.equal((yield* control.get({ threadId })).status, "off");
+        assert.equal((yield* readThread).runs.length, 1);
+      }).pipe(
+        Effect.provide(
+          runtime((_prompt, modelSelection) =>
+            Effect.suspend(() => {
+              switchedSelections.push(modelSelection);
+              return Deferred.succeed(switchedStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(switchedReply)),
+              );
+            }),
+          ),
+        ),
+      );
+    }),
 );

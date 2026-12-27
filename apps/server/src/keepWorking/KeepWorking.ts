@@ -24,7 +24,11 @@ import * as Stream from "effect/Stream";
 import { makeBotModelChooser } from "../bots/BotModelSelection.ts";
 import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
 import { makeCompactionSql } from "../orchestration-v2/compactionSql.ts";
-import { disarmsKeepWorking, keepWorkingReviewSequence } from "../orchestration-v2/EventSink.ts";
+import {
+  disarmsKeepWorking,
+  keepWorkingReviewChanged,
+  keepWorkingReviewSequence,
+} from "../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
@@ -646,16 +650,30 @@ const make = Effect.gen(function* () {
     const reviewStillCurrent = Effect.gen(function* () {
       if ((yield* read(id))?.generation !== row.generation || !(yield* sameOwner)) return false;
       const latest = yield* store.getThreadShell(id);
-      return (
-        latest?.latestRunId === runId &&
-        latest.status === shell.status &&
-        !latest.latestRunStopRequested &&
-        !latest.pendingRuntimeRequest &&
-        !latest.hasActionableProposedPlan &&
-        !latest.pendingGuestMessageCount &&
-        DateTime.toEpochMillis(latest.updatedAt) === DateTime.toEpochMillis(shell.updatedAt)
-      );
+      if (
+        latest?.latestRunId !== runId ||
+        latest.status !== shell.status ||
+        latest.latestRunStopRequested ||
+        latest.pendingRuntimeRequest ||
+        latest.hasActionableProposedPlan ||
+        latest.pendingGuestMessageCount ||
+        DateTime.toEpochMillis(latest.updatedAt) !== DateTime.toEpochMillis(shell.updatedAt)
+      )
+        return false;
+      const [changed] =
+        yield* sql`SELECT 1 WHERE ${keepWorkingReviewChanged(sql, id, reviewSequence)}`;
+      return !changed;
     });
+    const saveReview = (status: Status, detail = "", due: number | null = null) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          if (!(yield* reviewStillCurrent)) return;
+          yield* sql`UPDATE ultra_keep_working SET run_id=${row.run_id},status=${status}, detail=${detail}, due_ms=${due},
+            attempts=${row.attempts}, last_action=${row.last_action}, repeats=${row.repeats}, wait_started_ms=${row.wait_started_ms}
+            WHERE thread_id=${row.thread_id} AND generation=${row.generation}
+              AND NOT ${keepWorkingReviewChanged(sql, row.thread_id, reviewSequence)}`;
+        }),
+      );
     let decision = yield* review(shell, input, bot);
     if (!(yield* reviewStillCurrent)) return;
     if (decision?.code === "DONE") {
@@ -677,10 +695,9 @@ const make = Effect.gen(function* () {
     if (!decision) {
       row.attempts++;
       if (row.attempts < 3)
-        yield* save(row, "queued", "Retrying review", finished + row.attempts * 30_000);
+        yield* saveReview("queued", "Retrying review", finished + row.attempts * 30_000);
       else
-        yield* save(
-          row,
+        yield* saveReview(
           "blocked",
           "Review unavailable. Check the thread model and re-enable to retry.",
         );
@@ -688,8 +705,7 @@ const make = Effect.gen(function* () {
     }
     const { code, detail } = decision;
     if (code === "INPUT" || code === "BLOCKED" || code === "DONE") {
-      yield* save(
-        row,
+      yield* saveReview(
         code === "INPUT" ? "needsInput" : code === "DONE" ? "complete" : "blocked",
         detail,
       );
@@ -699,8 +715,8 @@ const make = Effect.gen(function* () {
       row.wait_started_ms ??= finished;
       row.last_action = "WAIT";
       const deadline = row.wait_started_ms + dependencyLimit;
-      if (finished >= deadline) yield* save(row, "blocked", detail);
-      else yield* save(row, "waiting", detail, Math.min(finished + 2 * minute, deadline));
+      if (finished >= deadline) yield* saveReview("blocked", detail);
+      else yield* saveReview("waiting", detail, Math.min(finished + 2 * minute, deadline));
       return;
     }
     row.wait_started_ms = null;
@@ -708,7 +724,7 @@ const make = Effect.gen(function* () {
     row.repeats = row.last_action === action ? row.repeats + 1 : 0;
     row.last_action = action;
     if (row.repeats >= 2) {
-      yield* save(row, "blocked", "Repeated action without progress.");
+      yield* saveReview("blocked", "Repeated action without progress.");
       return;
     }
     const direction =
