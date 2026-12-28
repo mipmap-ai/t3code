@@ -1,3 +1,4 @@
+import { ListSummary } from "./chat/AssistantListMarkdown";
 import { StatusMapHost } from "./chat/ThreadStatusMap";
 import { BotPortal, BotTyping } from "./chat/BotPortal";
 import {
@@ -4476,7 +4477,10 @@ export default function ChatView(props: ChatViewProps) {
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
                   listDraftTarget={
-                    canOperateThread && !isProviderSubagent && !pendingUserInputs.length
+                    canOperateThread &&
+                    !isProviderSubagent &&
+                    !pendingUserInputs.length &&
+                    !queuedRunEdit.isEditing
                       ? composerDraftTarget
                       : null
                   }
@@ -4671,6 +4675,12 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
+                    {canOperateThread &&
+                    !isProviderSubagent &&
+                    !pendingUserInputs.length &&
+                    !queuedRunEdit.isEditing ? (
+                      <ListSummary target={composerDraftTarget} />
+                    ) : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>

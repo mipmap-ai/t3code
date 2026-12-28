@@ -1,6 +1,6 @@
-import { AssistantListMarkdown, ListDraftTarget } from "./chat/AssistantListMarkdown";
+import { AssistantListMarkdown, ListDraftTarget, ListSummary } from "./chat/AssistantListMarkdown";
 import { useComposerDraftStore } from "../composerDraftStore";
-import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
+
 import {
   DEFAULT_READ_ALOUD_SETTINGS,
   EnvironmentId,
@@ -793,7 +793,7 @@ describe("ChatMarkdown workspace file opens", () => {
     threadId: ThreadId.make("thread"),
   };
 
-  it("keeps checked reply items in sync with composer quote removal", async () => {
+  it("reviews checked reply items without editing the composer", async () => {
     setup();
     const store = useComposerDraftStore.getState();
     store.setPrompt(threadRef, "do those");
@@ -806,6 +806,7 @@ describe("ChatMarkdown workspace file opens", () => {
           cwd="/tmp/project"
           text={"- Install\n- **Configure**\n- Deploy"}
         />
+        <ListSummary target={threadRef} />
       </ListDraftTarget>,
     );
     const boxes = () =>
@@ -813,10 +814,17 @@ describe("ChatMarkdown workspace file opens", () => {
     expect(boxes()).toHaveLength(3);
     await userEvent.click(boxes()[1]!);
     await vi.waitFor(() => expect(boxes()[1]!.checked).toBe(true));
-    const prompt = store.getComposerDraft(threadRef)!.prompt;
-    expect(prompt).toContain("do those");
-    expect(collectAssistantCitations(prompt).map((c) => c.citation.text)).toEqual(["Configure"]);
-    await act(() => store.setPrompt(threadRef, "do those"));
+    expect(store.getComposerDraft(threadRef)!.prompt).toBe("do those");
+    const summary = () =>
+      screen.container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(summary().textContent).toContain("1 selected");
+    await userEvent.click(summary());
+    expect(
+      screen.container.querySelector("ul:not(.contains-task-list):last-child")?.textContent,
+    ).toBe("Configure");
+    await userEvent.click(screen.container.querySelector("li strong")!);
+    await vi.waitFor(() => expect(summary()).toBeNull());
+    expect(store.getComposerDraft(threadRef)!.prompt).toBe("do those");
     await vi.waitFor(() => expect(boxes()[1]!.checked).toBe(false));
   });
 
