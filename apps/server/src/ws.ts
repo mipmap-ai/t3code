@@ -2806,7 +2806,10 @@ export const layerServerConfigWsRpc = (options: {
                   : Stream.empty;
               const hostPressureUpdates =
                 input.hostPressure === true
-                  ? hostResources.pressure.pipe(
+                  ? (currentSession.scopes.includes(AuthOrchestrationOperateScope)
+                      ? (hostResources.sidebar ?? hostResources.pressure)
+                      : hostResources.pressure
+                    ).pipe(
                       Stream.map((payload) => ({
                         version: 1 as const,
                         type: "hostPressureUpdated" as const,

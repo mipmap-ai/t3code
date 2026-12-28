@@ -1,3 +1,4 @@
+import { SidebarMediaLinks } from "./SidebarMediaLinks";
 import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon, ServerIcon } from "lucide-react";
@@ -65,29 +66,29 @@ export function SidebarEnvironmentFilter(props: {
             <span>{gt`All environments`}</span>
           </label>
           {props.environments.map((environment) => (
-            <label
-              key={environment.environmentId}
-              className="flex min-h-8 cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-base hover:bg-accent sm:min-h-7 sm:text-sm"
-            >
-              <Checkbox
-                checked={!props.excludedEnvironmentIds.has(environment.environmentId)}
-                onCheckedChange={(checked) => {
-                  const next = new Set(props.excludedEnvironmentIds);
-                  if (checked) next.delete(environment.environmentId);
-                  else next.add(environment.environmentId);
-                  props.onChange(next);
-                }}
-              />
-              <EnvironmentMachineIcon
-                aria-hidden
-                kind={props.machineByEnvironmentId.get(environment.environmentId) ?? "server"}
-                className="size-3.5 shrink-0 text-muted-foreground"
-              />
-              <span className="min-w-0 flex-1 truncate">{environment.label}</span>
-              {environment.environmentId === props.primaryEnvironmentId ? (
-                <span className="text-xs text-muted-foreground">{gt`This machine`}</span>
-              ) : null}
-            </label>
+            <div key={environment.environmentId}>
+              <label className="flex min-h-8 cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-base hover:bg-accent sm:min-h-7 sm:text-sm">
+                <Checkbox
+                  checked={!props.excludedEnvironmentIds.has(environment.environmentId)}
+                  onCheckedChange={(checked) => {
+                    const next = new Set(props.excludedEnvironmentIds);
+                    if (checked) next.delete(environment.environmentId);
+                    else next.add(environment.environmentId);
+                    props.onChange(next);
+                  }}
+                />
+                <EnvironmentMachineIcon
+                  aria-hidden
+                  kind={props.machineByEnvironmentId.get(environment.environmentId) ?? "server"}
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="min-w-0 flex-1 truncate">{environment.label}</span>
+                {environment.environmentId === props.primaryEnvironmentId ? (
+                  <span className="text-xs text-muted-foreground">{gt`This machine`}</span>
+                ) : null}
+              </label>
+              <SidebarMediaLinks environmentId={environment.environmentId} />
+            </div>
           ))}
         </div>
       ) : null}

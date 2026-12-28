@@ -1,4 +1,6 @@
+import { playbackUrl } from "../sidebarMedia.ts";
 import {
+  CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   compactProviderModelCapabilities,
   diffServerSettingsWire,
@@ -72,6 +74,33 @@ describe("applyServerConfigProjection provider catalogs", () => {
   const apply = (current: ReturnType<typeof projection>, event: unknown) =>
     Option.getOrThrow(applyServerConfigProjection(current, event as ServerConfigStreamEvent)).config
       .providers[0]!;
+
+  it("shows live media on a calm host and clears it on pause", () => {
+    const item = {
+      source: "youtube" as const,
+      id: "abcde123456",
+      title: "Lesson",
+      sampledAt: 1000,
+      positionMs: 45500,
+      rate: 1.5,
+    };
+    const playing = applyServerConfigProjection(projection([]), {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: { ...CALM_HOST_PRESSURE, nowPlaying: [item] },
+    });
+    const media = Option.getOrThrow(playing).config.hostPressure?.nowPlaying;
+    expect(media).toEqual([item]);
+    expect(playbackUrl(media![0]!, 4000)).toBe(
+      "https://www.youtube.com/watch?v=abcde123456&t=50s&autoplay=1",
+    );
+    const stopped = applyServerConfigProjection(playing, {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: CALM_HOST_PRESSURE,
+    });
+    expect(Option.getOrThrow(stopped).config.hostPressure).toBeUndefined();
+  });
 
   it("keeps held slash commands and skills when the server sends a digest in their place", () => {
     const slashCommands = [{ name: "compact" }];

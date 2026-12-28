@@ -1,3 +1,4 @@
+import { SidebarNowPlaying } from "./SidebarNowPlaying.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentProject,
@@ -1857,6 +1858,7 @@ function ChatsContent() {
           : {})}
         railCompose
       />
+      <SidebarNowPlaying />
       {hasAnyThreads ? (
         chatsList
       ) : (
