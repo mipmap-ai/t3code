@@ -1,4 +1,4 @@
-import { SidebarMediaLinks } from "../home/SidebarMediaLinks";
+import { SidebarNowPlaying } from "../home/SidebarMediaLinks";
 import { MOBILE_HEADER_NAME } from "../../lib/mobileHeader";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import { useGT, useMessages } from "gt-react-native";
@@ -940,7 +940,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           listProps={{
             ListHeaderComponent: (
               <>
-                <SidebarMediaLinks />
+                <SidebarNowPlaying />
                 <SupernovaRibbon />
                 {supernovaFilterBar}
               </>
@@ -985,7 +985,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
-        <SidebarMediaLinks />
+        <SidebarNowPlaying />
         <SupernovaRibbon />
         {supernovaFilterBar}
         {baseListItems.length === 0 ? (

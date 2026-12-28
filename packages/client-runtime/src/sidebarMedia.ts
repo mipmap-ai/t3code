@@ -22,3 +22,29 @@ export const mediaIcons = {
     path: "M12 0a12 12 0 1 0 0 24 12 12 0 1 0 0-24ZM5 7q8-2.4 15 1.5a1.1 1.1 0 0 1-1.1 1.9Q12.6 7 5.6 9.1A1.1 1.1 0 0 1 5 7Zm.9 4q7-2 12.5 1.4a.95.95 0 0 1-1 1.6q-5-3-11-1.2a.95.95 0 0 1-.5-1.8Zm.7 3.7q5.7-1.6 10.3 1.2a.76.76 0 0 1-.8 1.3q-4-2.5-9.1-1a.78.78 0 0 1-.4-1.5Z",
   },
 };
+
+import type { EnvironmentPresentation } from "./connection/presentation.ts";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { msg } from "gt-i18n";
+
+export const nowPlayingLabel = msg("Now playing");
+
+export function playingEnvironments(
+  environments: ReadonlyMap<EnvironmentId, EnvironmentPresentation>,
+  playback: (id: EnvironmentId) => readonly SidebarMedia[] | undefined,
+) {
+  return [...environments].flatMap(([id, env]) => {
+    if (env.connection.phase !== "connected") return [];
+    const items = playback(id);
+    return items?.length
+      ? [
+          {
+            id,
+            label: env.entry.target.label,
+            machine: env.serverConfig?.environment.platform.machine ?? "server",
+            items,
+          },
+        ]
+      : [];
+  });
+}
