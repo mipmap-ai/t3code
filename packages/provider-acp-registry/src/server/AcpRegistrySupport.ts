@@ -14,6 +14,7 @@ import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import type { AcpRegistryDistributionPreference } from "../settings.ts";
 import type { AcpRegistrySettings } from "../settings.ts";
 import { cliArchiveTarCommand } from "@t3tools/shared/cliRelease";
+import { removeCompletionPolicyVariables } from "@t3tools/shared/completionPolicyEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   mergePathEntries,
@@ -2338,6 +2339,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       ...effectiveEnvironment,
       ...distribution.env,
     };
+    removeCompletionPolicyVariables(baseSpawnEnvironment);
     const pathEnvironment =
       commandBinDirectory === undefined
         ? baseSpawnEnvironment

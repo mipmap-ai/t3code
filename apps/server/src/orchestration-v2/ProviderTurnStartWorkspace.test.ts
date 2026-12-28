@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -27,9 +27,10 @@ import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { withTurnStartLease } from "../workspace/workspaceLease.ts";
-import { captureCompletionContext } from "./completionContext.ts";
+import { captureCompletionContext, makeCompletionTask } from "./completionContext.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { makeRun } from "../../testkit/PersistenceFixtures.ts";
 import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 
@@ -139,6 +140,50 @@ it.effect(
         completionStartedAt: DateTime.makeUnsafe(42),
       });
       assert.deepEqual(continuation, { cwd: worktreePath, startedAtMs: 42, startRevision: null });
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "keeps the original Git revision through linked reminders only in the same checkout",
+  () =>
+    Effect.gen(function* () {
+      const { workspaceRoot, worktreePath, git, thread } = yield* fixture;
+      yield* git(workspaceRoot, ["worktree", "add", "-b", "feature/verify-wake", worktreePath]);
+      const before = yield* git(worktreePath, ["rev-parse", "HEAD"]);
+      const start = DateTime.makeUnsafe(123);
+      const original = makeRun(thread.id, RunId.make("original"), start);
+      const reminder = makeRun(thread.id, RunId.make("reminder"), DateTime.makeUnsafe(234), {
+        ordinal: 2,
+        workStartedAt: start,
+      });
+      const next = makeRun(thread.id, RunId.make("next"), DateTime.makeUnsafe(345), {
+        ordinal: 3,
+        workStartedAt: start,
+      });
+      const makeTask = makeCompletionTask.pipe(Effect.provide(ProjectionStore.layer));
+      const task = yield* makeTask;
+      const capture = (source: ReturnType<typeof task>, run: typeof original, cwd = worktreePath) =>
+        captureCompletionContext({
+          ...source,
+          run,
+          attempt: { attemptOrdinal: 1 },
+          runtimePolicy: { cwd },
+        });
+      const first = yield* capture(task(original, [original]), original);
+      assert.equal(first?.startRevision, before);
+      yield* git(worktreePath, ["commit", "--allow-empty", "-m", "work"]);
+      const after = yield* git(worktreePath, ["rev-parse", "HEAD"]);
+      assert.notEqual(after, before);
+      const runs = [original, reminder, next];
+      for (const wake of [reminder, next]) {
+        const context = yield* capture(task(wake, runs), wake);
+        assert.deepEqual(context, first);
+      }
+      assert.isNull((yield* capture(task(next, runs), next, workspaceRoot))?.startRevision);
+      const restarted = yield* makeTask;
+      assert.isNull((yield* capture(restarted(next, runs), next))?.startRevision);
+      const other = makeRun(thread.id, RunId.make("unrelated"), start);
+      assert.equal((yield* capture(task(other, [other]), other))?.startRevision, after);
     }).pipe(Effect.provide(layerTest)),
 );
 

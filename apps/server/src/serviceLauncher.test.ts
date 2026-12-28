@@ -337,6 +337,7 @@ setInterval(() => {}, 1_000);
         const inherited = Object.freeze({
           PATH: "inherited-path",
           T3CODE_HOME: root,
+          T3CODE_COMPLETION_POLICY: "managed",
           T3_BOOT_SERVICE_UNIT: "managed-unit",
           T3_SERVICE_LAUNCHER_CONTEXT: "managed-context",
           T3CODE_PORT: "ambient",
@@ -357,6 +358,8 @@ setInterval(() => {}, 1_000);
             "Path=/bad",
             "T3CODE_HOME=/bad",
             "t3code_home=/bad",
+            "T3CODE_COMPLETION_POLICY=override",
+            "t3code_completion_policy_version=2",
             "T3_BOOT_SERVICE_UNIT=bad",
             "t3_boot_service_unit=bad",
             "T3_SERVICE_LAUNCHER_CONTEXT=bad",
@@ -369,6 +372,15 @@ setInterval(() => {}, 1_000);
           T3CODE_TOKEN: "literal $HOME ${USER} $(whoami) # token",
           MULTILINE: "first\nsecond",
           EMPTY: "",
+        });
+        yield* fs.writeFileString(
+          path.join(root, SERVICE_ENV_FILE),
+          "T3CODE_COMPLETION_POLICY=service\n",
+        );
+        const versionOnly = { T3CODE_COMPLETION_POLICY_VERSION: "2" };
+        assert.deepEqual(yield* Effect.promise(() => readServiceEnvironment(root, versionOnly)), {
+          ...versionOnly,
+          T3CODE_COMPLETION_POLICY: "service",
         });
       }),
   );
@@ -1153,6 +1165,8 @@ setInterval(() => {}, 1_000);
       yield* fs.writeFileString(envPath, "T3CODE_TEST_SERVICE_TOKEN=initial\n");
       vi.stubEnv("T3CODE_HOME", root);
       vi.stubEnv("T3CODE_TEST_SERVICE_TOKEN", "inherited");
+      vi.stubEnv("T3CODE_COMPLETION_POLICY", "managed");
+      vi.stubEnv("T3CODE_COMPLETION_POLICY_VERSION", "2");
       yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
       yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
       yield* fs.writeFileString(databasePath, "before trial");
@@ -1162,6 +1176,7 @@ import { appendFileSync, writeFileSync } from "node:fs";
 const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
 appendFileSync(${JSON.stringify(observationsPath)}, JSON.stringify({
   token: process.env.T3CODE_TEST_SERVICE_TOKEN,
+  policyKeys: Object.keys(process.env).filter(name => name.startsWith("T3CODE_COMPLETION_POLICY")).sort(),
   update: context.update?.status ?? "active",
 }) + "\\n");
 if (context.update?.status === "pending") {
@@ -1221,10 +1236,11 @@ if (context.update?.status === "pending") {
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
+      const policyKeys = ["T3CODE_COMPLETION_POLICY", "T3CODE_COMPLETION_POLICY_VERSION"];
       assert.deepEqual(observations, [
-        { token: "initial", update: "active" },
-        { token: "initial", update: "pending" },
-        { token: "initial", update: "rolled-back" },
+        { token: "initial", update: "active", policyKeys },
+        { token: "initial", update: "pending", policyKeys },
+        { token: "initial", update: "rolled-back", policyKeys },
       ]);
       assert.equal((yield* HostProcess.Environment).T3CODE_TEST_SERVICE_TOKEN, "inherited");
       assert.equal(yield* fs.readFileString(envPath), "T3CODE_TEST_SERVICE_TOKEN=changed\n");

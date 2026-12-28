@@ -104,6 +104,36 @@ it.effect("checks a claim split across tools, then lets the agent correct it", (
   }),
 );
 
+it.effect("saved Bot sends still require the current session and stop with the run", () =>
+  Effect.gen(function* () {
+    let current = true;
+    const gate = yield* makeCompletionGate({
+      threadId,
+      attemptId,
+      sessionId: "session",
+      context: undefined,
+      loadTask: undefined,
+      current: Effect.sync(() => current),
+      isSavedBotRun: Effect.succeed(true),
+      policy: () => Effect.die("unexpected policy call"),
+    });
+    yield* Effect.acquireUseRelease(
+      gate.open,
+      () =>
+        Effect.gen(function* () {
+          assert.isFalse(yield* checkOutboundMessage(threadId, "Done", "stale"));
+          assert.isTrue(yield* checkOutboundMessage(threadId, "Done", "session"));
+          current = false;
+          assert.isFalse(yield* checkOutboundMessage(threadId, "Done", "session"));
+          current = true;
+          yield* cancelCompletionCheck(threadId, attemptId);
+          assert.isFalse(yield* checkOutboundMessage(threadId, "Done", "session"));
+        }),
+      () => gate.close,
+    );
+  }),
+);
+
 it.effect("Stop revokes a pending tool decision and rejects a stale provider session", () =>
   Effect.gen(function* () {
     const started = yield* Deferred.make<void>();

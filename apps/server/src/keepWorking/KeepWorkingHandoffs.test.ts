@@ -207,7 +207,7 @@ it.effect.each(["enabled", "disabled", "retry", "single", "unavailable"] as cons
       const parent = turns[0]!;
       assert.equal(parent.turn.threadId, threadId);
       assert.match(
-        parent.turn.message.text,
+        parent.turn.message.text.slice(parent.turn.inlineContextLength),
         /^Ultra · Keep working\nDelegate independent parts in parallel/,
       );
       assert.lengthOf(reviews, 3);
@@ -277,6 +277,7 @@ it.effect.each(["enabled", "disabled", "retry", "single", "unavailable"] as cons
         yield* start(1);
         const integration = turns[1 + launched.length]!;
         assert.equal(integration.turn.threadId, threadId);
+        const action = integration.turn.message.text.slice(integration.turn.inlineContextLength);
         assert.lengthOf(reviews, 4);
         if (mode === "unavailable") {
           assert.include(
@@ -284,12 +285,12 @@ it.effect.each(["enabled", "disabled", "retry", "single", "unavailable"] as cons
             "If delegation is unavailable, finish sequentially",
           );
           assert.include(reviews[3]!, "Delegated work · unavailable · 0 distinct worker results");
-          assert.match(integration.turn.message.text, /^Ultra · Keep working\nIndependently check/);
+          assert.match(action, /^Ultra · Keep working\nIndependently check/);
           assert.include(integration.turn.message.text, "sequentially. Do not delegate again.");
           assert.deepEqual(integration.turn.runtimePolicy, parent.turn.runtimePolicy);
         } else {
           assert.match(
-            integration.turn.message.text,
+            action,
             mode === "single"
               ? /^Ultra · Keep working\nRecover the missing worker results/
               : /^Ultra · Keep working\nIntegrate the collected worker results/,
@@ -304,6 +305,28 @@ it.effect.each(["enabled", "disabled", "retry", "single", "unavailable"] as cons
       assert.lengthOf(turns, launched.length + (mode === "disabled" ? 1 : 2));
       const history = yield* store.getThreadRecords(threadId, ["subagents", "messages"]);
       assert.lengthOf(history.subagents, launched.length);
+      if (mode === "enabled") {
+        // Repair guidance belongs to the owner and independent reviews. It must not
+        // turn this read-only assignment into a repair request for either child.
+        for (const { turn } of turns) {
+          if (turn.threadId === threadId) {
+            assert.include(
+              turn.message.text.slice(0, turn.inlineContextLength),
+              "For authorized repairs only",
+            );
+          } else {
+            assert.notInclude(turn.message.text, "For authorized repairs only");
+          }
+        }
+        for (const prompt of reviews) {
+          assert.include(prompt, "For authorized repairs only");
+          assert.include(prompt, "accepts the handoff");
+          assert.include(prompt, "same failing case");
+          assert.include(prompt, "each requested target");
+        }
+        for (const message of history.messages)
+          assert.notInclude(message.text, "For authorized repairs only");
+      }
       assert.deepEqual(
         history.messages
           .filter((message) => message.creationSource === "server")

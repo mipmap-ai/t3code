@@ -46,6 +46,7 @@ function completionTaskSource(run: OrchestrationV2Run, runs: readonly Orchestrat
   if (previousId() !== undefined || current.workStartedAt !== undefined) return undefined;
   return {
     runIds,
+    rootId: current.id,
     ...(current === run ? {} : { completionStartedAt: orchestrationV2RunWorkStartedAt(current) }),
   };
 }
@@ -109,11 +110,32 @@ const makeActivityTracker = Effect.gen(function* () {
   };
 });
 
+type CapturedContext = Omit<CompletionPolicyInput, "text" | "task" | "activity">;
+export type CompletionRevision = (context: CapturedContext) => string | null;
+
 export const makeCompletionTask = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const activity = (yield* completionActivityEnabled) ? yield* makeActivityTracker : undefined;
-  // Keep only the run keys while the provider works, and pick up new steers at each decision.
+  // Keep only trusted first-turn observations in this supervisor session. A new
+  // checkout, eviction or restart must leave a continuation without a Git base.
+  const baselines = new Map<RunId, CapturedContext & { threadId: ThreadId }>();
+  // Pick up new steers at each decision, without storing any message content.
   const forSource = (threadId: ThreadId, source: ReturnType<typeof completionTaskSource>) => ({
+    completionRevision: (context: CapturedContext) => {
+      if (!source) return null;
+      const first = baselines.get(source.rootId);
+      if (first) {
+        return first.threadId === threadId &&
+          first.cwd === context.cwd &&
+          first.startedAtMs === context.startedAtMs
+          ? first.startRevision
+          : null;
+      }
+      if (source.completionStartedAt !== undefined || !context.startRevision) return null;
+      baselines.set(source.rootId, { ...context, threadId });
+      if (baselines.size > 1024) baselines.delete(baselines.keys().next().value!);
+      return context.startRevision;
+    },
     ...(activity && source ? { completionActivity: activity(threadId, source.runIds) } : {}),
     ...(source?.completionStartedAt === undefined
       ? {}
@@ -175,6 +197,7 @@ export const captureCompletionContext = Effect.fn("CompletionContext.capture")(f
   readonly run: Pick<OrchestrationV2Run, "startedAt">;
   readonly attempt: { readonly attemptOrdinal: number };
   readonly completionStartedAt?: DateTime.Utc;
+  readonly completionRevision?: CompletionRevision;
 }) {
   const path = yield* Path.Path;
   const cwd = input.runtimePolicy.cwd;
@@ -184,9 +207,12 @@ export const captureCompletionContext = Effect.fn("CompletionContext.capture")(f
     input.attempt.attemptOrdinal === 1 && input.completionStartedAt === undefined
       ? yield* readStartRevision(cwd)
       : null;
-  return {
+  const context = {
     cwd,
     startedAtMs: DateTime.toEpochMillis(input.completionStartedAt ?? input.run.startedAt),
     startRevision,
-  } satisfies Omit<CompletionPolicyInput, "text" | "task">;
+  } satisfies CapturedContext;
+  return input.completionRevision
+    ? { ...context, startRevision: input.completionRevision(context) }
+    : context;
 });

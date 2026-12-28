@@ -17,6 +17,7 @@ import {
   mcpServerStartsEagerly,
 } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { isCompletionPolicyVariable } from "@t3tools/shared/completionPolicyEnvironment";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 
@@ -38,7 +39,13 @@ export function resolveAgentTools(
     .filter(([, server]) => server.enabled)
     .map(([name, { transport }]) => ({
       name,
-      transport,
+      transport:
+        transport.type === "stdio"
+          ? {
+              ...transport,
+              env: transport.env.filter((entry) => !isCompletionPolicyVariable(entry.name)),
+            }
+          : transport,
       ...(transport.type === "stdio" && mcpServerStartsEagerly(settings, projectId, name)
         ? { eager: true }
         : {}),

@@ -1,5 +1,6 @@
 import { Service } from "@opencode/client/effect/service";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { isCompletionPolicyVariable } from "@t3tools/shared/completionPolicyEnvironment";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Effect from "effect/Effect";
@@ -96,7 +97,7 @@ export const replaceOutdatedService = Effect.fn("OpenCode2Service.replaceOutdate
     const { XDG_STATE_HOME: _state, ...configured } = Option.getOrUndefined(config)?.env ?? {};
     const env: Record<string, string> = {};
     for (const [name, value] of Object.entries({ ...input.environment, ...configured })) {
-      if (value !== undefined) env[name] = value;
+      if (value !== undefined && !isCompletionPolicyVariable(name)) env[name] = value;
     }
 
     if ((yield* Service.discover({ file, version })) !== undefined) return;

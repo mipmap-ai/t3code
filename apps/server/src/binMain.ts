@@ -1,10 +1,12 @@
 import { enableCliCompileCache } from "./cliCompileCache.ts";
+import { captureCompletionPolicyConfig } from "./provider/completionPolicyConfig.ts";
 import { sanitizeServerAmbientHome } from "./shadowHome.ts";
 
 // Packaged builds load this graph with require(esm): top-level await anywhere in it breaks them.
 // ACP agents spawn `acp-mcp-bridge` per session and `acp-mcp-call` per tool call, so those fast
 // paths dispatch before the full CLI module graph (seconds of evaluation) loads.
 export async function runCliCommand() {
+  captureCompletionPolicyConfig(process.env);
   const homeDirectory = process.env.HOME ?? process.env.USERPROFILE;
   if (homeDirectory !== undefined && homeDirectory.length > 0) {
     sanitizeServerAmbientHome(process.env, homeDirectory);

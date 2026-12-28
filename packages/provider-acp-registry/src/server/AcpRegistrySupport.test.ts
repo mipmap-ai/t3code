@@ -339,7 +339,12 @@ describe("AcpRegistrySupport", () => {
           archive: archiveUrl,
           cmd: "./bin/example-agent",
           args: ["acp", "--stdio"],
-          env: { REGISTRY_VALUE: "registry", OVERRIDE_ME: "registry" },
+          env: {
+            REGISTRY_VALUE: "registry",
+            OVERRIDE_ME: "registry",
+            T3CODE_COMPLETION_POLICY: "registry",
+            t3code_completion_policy_version: "2",
+          },
         },
       },
     });

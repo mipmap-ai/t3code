@@ -1215,12 +1215,13 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
 
         // regression: #15073 --settings merges beneath T3's settings and user tools
         const merged = yield* openWith(
-          `--settings '{"skillOverrides":{"lint":"off"},"showThinkingSummaries":false}'`,
+          `--settings '{"skillOverrides":{"lint":"off"},"showThinkingSummaries":false,"env":{"KEEP":"yes","T3CODE_COMPLETION_POLICY":"override","t3code_completion_policy_version":"2"}}'`,
           true,
         );
         assert.deepInclude(merged.settings, {
           skillOverrides: { lint: "off", "grill-me": "off" },
           showThinkingSummaries: true,
+          env: { KEEP: "yes" },
         });
         assert.deepInclude(merged.mcpServers ?? {}, {
           docs: { type: "stdio", command: "npx", args: ["docs-mcp"], env: {} },

@@ -13,6 +13,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeBuffer from "node:buffer";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isCompletionPolicyVariable } from "@t3tools/shared/completionPolicyEnvironment";
 import { gitForWindowsBash, SpawnExecutableResolution } from "@t3tools/shared/shell";
 
 const MAX_LIVE_TERMINALS = 16;
@@ -179,6 +180,7 @@ function mergeEnvironments(
   const variables = new Map<string, readonly [string, string | undefined]>();
   for (const layer of layers) {
     for (const [name, value] of layer) {
+      if (isCompletionPolicyVariable(name)) continue;
       variables.set(isWindows ? name.toUpperCase() : name, [name, value]);
     }
   }

@@ -6,9 +6,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { parseCliArgs, tokenizeCliArgs } from "@t3tools/shared/cliArgs";
+import { removeCompletionPolicyVariables } from "@t3tools/shared/completionPolicyEnvironment";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 
@@ -938,7 +940,13 @@ const decodeSettingsRecord = Schema.decodeUnknownEffect(
   fromLenientJson(Schema.Record(Schema.String, Schema.Unknown)),
 );
 
-/** Claude's user settings file as written; undefined when it is missing or not a JSON object. */
+export const decodeClaudeProcessSettings = Effect.fnUntraced(function* (text: string) {
+  const settings = yield* decodeSettingsRecord(text);
+  if (Predicate.isObject(settings.env)) removeCompletionPolicyVariables(settings.env);
+  return settings;
+});
+
+/** Claude's user settings for a child process, or undefined for a missing or invalid file. */
 export const readClaudeUserSettings = Effect.fn("readClaudeUserSettings")(function* (
   config: Pick<ClaudeSettings, "homePath">,
   cwd: string | undefined,
@@ -948,7 +956,7 @@ export const readClaudeUserSettings = Effect.fn("readClaudeUserSettings")(functi
   const path = yield* Path.Path;
   const configDirPath = yield* resolveClaudeConfigDirPath(config, environment, cwd);
   return yield* fileSystem.readFileString(path.join(configDirPath, "settings.json")).pipe(
-    Effect.flatMap(decodeSettingsRecord),
+    Effect.flatMap(decodeClaudeProcessSettings),
     Effect.orElseSucceed(() => undefined),
   );
 });
@@ -999,10 +1007,6 @@ export class ClaudeSettingsLaunchArgError extends Schema.TaggedError<ClaudeSetti
   }
 }
 
-const decodeClaudeLaunchArgSettings = Schema.decodeUnknownEffect(
-  fromLenientJson(Schema.Record(Schema.String, Schema.Unknown)),
-);
-
 /**
  * Reads the --settings launch argument: a value starting with a brace is inline
  * JSON, anything else is a file path that expands a leading ~ and is otherwise
@@ -1025,7 +1029,7 @@ export const readClaudeLaunchArgSettings = Effect.fn("ClaudeAdapter.readLaunchAr
     // The CLI also wants a closing brace, but then malformed JSON, secrets included, would
     // become the file path in the error message.
     if (trimmed.startsWith("{")) {
-      return (yield* decodeClaudeLaunchArgSettings(trimmed).pipe(
+      return (yield* decodeClaudeProcessSettings(trimmed).pipe(
         Effect.mapError((cause) => new ClaudeSettingsLaunchArgError({ cause })),
       )) as ClaudeSdkSettings;
     }
@@ -1034,7 +1038,7 @@ export const readClaudeLaunchArgSettings = Effect.fn("ClaudeAdapter.readLaunchAr
       expandHomePath(trimmed, yield* HostProcess.HomeDirectory),
     );
     return (yield* input.fileSystem.readFileString(filePath).pipe(
-      Effect.flatMap(decodeClaudeLaunchArgSettings),
+      Effect.flatMap(decodeClaudeProcessSettings),
       Effect.mapError((cause) => new ClaudeSettingsLaunchArgError({ path: filePath, cause })),
     )) as ClaudeSdkSettings;
   },

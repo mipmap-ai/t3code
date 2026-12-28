@@ -11,6 +11,10 @@ import * as NodeUtil from "node:util";
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./cloud/userManagerOom.ts";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
+import {
+  isCompletionPolicyVariable,
+  removeCompletionPolicyVariables,
+} from "@t3tools/shared/completionPolicyEnvironment";
 import { isNoCopyOnWrite, markNoCopyOnWrite, onBtrfs, setNoCopyOnWrite } from "./noCopyOnWrite.ts";
 
 import type {
@@ -380,7 +384,11 @@ export async function readServiceEnvironment(
   }
   // Windows PowerShell 5.1 saves UTF-8 with a byte order mark; the CLI's TextDecoder drops it too.
   if (contents.startsWith("\uFEFF")) contents = contents.slice(1);
+  const managedPolicy = Object.keys(inherited).some(
+    (name) => name.toUpperCase() === "T3CODE_COMPLETION_POLICY" && inherited[name] !== undefined,
+  );
   for (const [name, value] of Object.entries(NodeUtil.parseEnv(contents))) {
+    if (managedPolicy && isCompletionPolicyVariable(name)) continue;
     if (
       /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
       !MANAGED_SERVICE_ENV_NAMES.has(name.toUpperCase())
@@ -2350,6 +2358,8 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       T3CODE_HOME: baseDir,
       ...(options.serviceUnit === undefined ? {} : { [SERVICE_UNIT_ENV]: options.serviceUnit }),
     };
+    // Keep the manager's configuration for backend restarts, out of launcher helper processes.
+    removeCompletionPolicyVariables(process.env);
     const environment = await readServiceEnvironment(baseDir, managerEnvironment);
     const statePath = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
     const serviceUnit = await serviceUnitFromEnvironment(managerEnvironment);

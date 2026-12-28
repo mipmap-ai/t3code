@@ -2065,7 +2065,8 @@ describe("CursorAdapter", () => {
           `{
           // Cursor's editor accepts comments here.
           "mcpServers": {
-            "repro": { "command": "node", "args": ["\${workspaceFolder}/server.mjs"], "startupTimeoutSec": 120 },
+            "repro": { "command": "node", "args": ["\${workspaceFolder}/server.mjs"], "startupTimeoutSec": 120,
+              "env": { "KEEP": "yes", "T3CODE_COMPLETION_POLICY": "override", "t3code_completion_policy_version": "2" } },
             "plain": { "command": "node", "args": ["server.mjs"] },
             "argument-only": { "command": "node", "args": ["server.mjs", "--workspace", "\${workspaceFolder}"] },
             "env-only": { "command": "node", "args": ["server.mjs"], "env": { "PROJECT_ROOT": "\${workspaceFolder}" } },
@@ -2155,6 +2156,7 @@ describe("CursorAdapter", () => {
             command: "node",
             args: [`${projectRoot}/server.mjs`],
             startupTimeoutSec: 120,
+            env: { KEEP: "yes" },
             cwd: projectRoot,
           },
           "cwd-only": { command: "node", args: ["server.mjs"], cwd: projectRoot },

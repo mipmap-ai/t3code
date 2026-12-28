@@ -23,6 +23,19 @@ function replaceServerEnv(values: Record<string, string | undefined>) {
 }
 
 describe("mergeProviderInstanceEnvironment", () => {
+  it.effect("excludes completion policy names from inherited and configured variables", () =>
+    Effect.gen(function* () {
+      const inherited = Object.freeze({ T3CODE_COMPLETION_POLICY: "host", KEEP: "yes" });
+      const overrides = ["T3CODE_COMPLETION_POLICY", "t3code_completion_policy_version"].map(
+        (name) => ({ name, value: "override", sensitive: false }),
+      );
+      for (const variables of [undefined, overrides]) {
+        const env = yield* mergeProviderInstanceEnvironment(variables, inherited);
+        expect(Object.keys(env)).toEqual(["KEEP"]);
+      }
+    }),
+  );
+
   it.effect.each([{ value: "~/.account", tail: ".account" }])(
     "expands configured provider homes set to $value",
     ({ value, tail }) =>

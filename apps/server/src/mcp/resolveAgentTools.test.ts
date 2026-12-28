@@ -91,6 +91,18 @@ describe("listAgentTools", () => {
 });
 
 describe("resolveAgentTools", () => {
+  it("keeps host policy names out of stdio server overrides", () => {
+    const env = ["T3CODE_COMPLETION_POLICY", "t3code_completion_policy_version", "KEEP"].map(
+      (name) => ({ name, value: "value", sensitive: false }),
+    );
+    const docs = {
+      ...settings.mcpServers.docs,
+      transport: { ...settings.mcpServers.docs.transport, env },
+    };
+    const tools = resolveAgentTools({ ...settings, mcpServers: { docs } }, null);
+    expect(tools.servers[0]?.transport).toEqual({ ...docs.transport, env: [env[2]] });
+  });
+
   it("turns off only the agents' own servers, never one T3 gives them", () => {
     const off = { ...settings, disabledAgentMcpServers: ["figma", "docs", "tracker", "figma"] };
     const tools = resolveAgentTools(off, projectId);
