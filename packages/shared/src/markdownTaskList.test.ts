@@ -1,3 +1,12 @@
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { assistantList } from "./assistantList.ts";
+import {
+  serializeAssistantCitation,
+  withAssistantCitationComment,
+  collectAssistantCitations,
+  expandAssistantCitationsForProvider,
+} from "./assistantCitations.ts";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import { markdownTaskMarkerOffset } from "./markdownTaskList.ts";
@@ -69,14 +78,6 @@ describe("markdownTaskMarkerOffset", () => {
     }
   });
 });
-
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
-import { serializeAssistantCitation, withAssistantCitationComment } from "./assistantCitations.ts";
-import { assistantList } from "./assistantList.ts";
-import {
-  collectAssistantCitations,
-  expandAssistantCitationsForProvider,
-} from "./assistantCitations.ts";
 
 describe("assistant list selection", () => {
   const source = {

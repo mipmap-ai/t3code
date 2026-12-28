@@ -2203,7 +2203,7 @@ function ListMessageMarkdown({
   if (!list) return <MessageMarkdown {...props} />;
   return (
     <MessageMarkdown
-      key={reset}
+      key={`${reset}:${list?.nativeKey ?? ""}`}
       {...props}
       text={list.text}
       onTaskListItemPress={(index, checked, _rendered, firstLine) => {

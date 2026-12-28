@@ -41,8 +41,12 @@ export function AssistantListText({
         }
       : props;
   return readAloud ? (
-    <ReadAloudMarkdownText key={reset} {...content} readAloud={readAloud} />
+    <ReadAloudMarkdownText
+      key={`${reset}:${list?.nativeKey ?? ""}`}
+      {...content}
+      readAloud={readAloud}
+    />
   ) : (
-    <SelectableMarkdownText key={reset} {...content} />
+    <SelectableMarkdownText key={`${reset}:${list?.nativeKey ?? ""}`} {...content} />
   );
 }

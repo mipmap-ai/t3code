@@ -79,13 +79,16 @@ export function assistantList(markdown: string, source: ListSource | undefined, 
     const selected = selections(draft);
     const labels = new Map<number, string>();
     const markers = new Map<number, string>();
+    const checkedOffsets: number[] = [];
     let cursor = 0;
     let text = "";
     for (const { offset, token, title } of items) {
       text += markdown.slice(cursor, offset);
       labels.set(text.length, title);
       markers.set(text.length, token);
-      text += selected.has(token) ? "[x] " : "[ ] ";
+      const checked = selected.has(token);
+      if (checked) checkedOffsets.push(offset);
+      text += checked ? "[x] " : "[ ] ";
       cursor = offset;
     }
     text += markdown.slice(cursor);
@@ -104,6 +107,8 @@ export function assistantList(markdown: string, source: ListSource | undefined, 
     return {
       text,
       labels,
+      // Native Markdown keeps local checkmarks even when a send clears the draft.
+      nativeKey: checkedOffsets.join(","),
       toggle,
       native(current: string, index: number, checked: boolean, firstLine = 0) {
         // Native links can arrive as raw Markdown or attachment characters. Only the
