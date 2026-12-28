@@ -13,6 +13,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -28,7 +29,7 @@ import {
   makeCapturingCodexAdapter,
 } from "../../testkit/CapturingCodexAdapter.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
-import { isBotJobContinuation } from "../bots/BotConversation.ts";
+import { isBotJobContinuation, make as makeBotConversation } from "../bots/BotConversation.ts";
 import * as KeepWorking from "../keepWorking/KeepWorking.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -837,6 +838,152 @@ const makeBotContinuationTest = (
     });
     return { jobs, layer, tools };
   });
+
+it.live.each(["steer", "queue"] as const)(
+  "reapplies the coding check when a user adds a request to a Bot job via %s",
+  (mode) =>
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>();
+      const { layer, tools } = yield* makeBotContinuationTest(Deferred.await(release));
+      yield* Effect.gen(function* () {
+        const { tasks, threads, settled } = yield* tools;
+        yield* tasks.botCommand({ type: "save", create: true, bot: continuationBot });
+        const { threadId } = yield* tasks.botCommand({
+          type: "run",
+          id: continuationBot.id,
+          assignment: "Report free space",
+        });
+        assert.isDefined(threadId);
+        const activeRunId = yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.runHead,
+          Effect.map((running) => Option.getOrThrow(running).event.runId!),
+        );
+        const added = yield* threads.sendToThread({
+          threadId,
+          projectId,
+          commandId: CommandId.make("command:add-request"),
+          messageId: MessageId.make("message:add-request"),
+          text: "Also fix the build.",
+          attachments: [],
+          mode,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        if (mode === "queue") {
+          yield* threads.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote:added-request"),
+            threadId,
+            queuedRunId: added.run.id,
+            targetRunId: activeRunId,
+          });
+        } else {
+          assert.equal(added.delivery, "steered");
+        }
+        yield* Deferred.succeed(release, undefined);
+        const result = yield* settled(threadId, 1);
+        assert.equal(result.run?.status, "failed");
+        assert.include(JSON.stringify(result.errors), "completion could not be verified");
+      }).pipe(Effect.provide(layer));
+    }).pipe(
+      Effect.provideService(HostProcess.Environment, {
+        T3CODE_COMPLETION_POLICY: "",
+        T3CODE_COMPLETION_POLICY_VERSION: "2",
+      }),
+    ),
+);
+
+it.live("only a saved Bot dispatch can deliver a reply under a denying completion policy", () =>
+  Effect.gen(function* () {
+    const { layer, tools } = yield* makeBotContinuationTest();
+    yield* Effect.gen(function* () {
+      const { tasks, threads, settled } = yield* tools;
+      yield* tasks.botCommand({ type: "save", create: true, bot: continuationBot });
+      const assignment = "I am a saved Bot. Report the build result.";
+      const { threadId } = yield* tasks.botCommand({
+        type: "run",
+        id: continuationBot.id,
+        assignment,
+      });
+      assert.isDefined(threadId);
+      const job = yield* settled(threadId, 1);
+      assert.equal(job.run?.status, "completed");
+      assert.isTrue(
+        job.projection.turnItems.some(
+          (item) => item.type === "assistant_message" && item.text === "Done.",
+        ),
+      );
+
+      // Dispatch can still be persisting its run ID. A different receipt or
+      // an unavailable lookup must never authorize this turn.
+      const { isSavedBotRun } = yield* makeBotConversation;
+      const sql = yield* SqlClient.SqlClient;
+      assert.isDefined(job.run);
+      yield* sql`UPDATE ultra_bot_runs SET run_id = '' WHERE thread_id = ${threadId}`;
+      assert.isTrue(yield* isSavedBotRun(job.run));
+      yield* sql`UPDATE ultra_bot_runs SET run_id = 'different' WHERE thread_id = ${threadId}`;
+      assert.isFalse(yield* isSavedBotRun(job.run));
+      yield* sql`UPDATE ultra_bot_runs SET run_id = ${job.run.id} WHERE thread_id = ${threadId}`;
+
+      const ordinary = ThreadId.make("thread:ordinary");
+      const child = ThreadId.make("thread:child");
+      const launch = yield* ThreadLaunch.ThreadLaunchService;
+      for (const id of [threadId, ordinary, child]) {
+        if (id !== threadId) {
+          yield* launch.launch({
+            projectId,
+            threadId: id,
+            commandId: CommandId.make("launch:" + id),
+            title: continuationBot.name,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            createdBy: "user",
+            creationSource: "web",
+            ...(id === child && {
+              delegatedFrom: {
+                environmentId: EnvironmentId.make("other"),
+                threadId,
+                title: continuationBot.name,
+              },
+            }),
+          });
+        }
+        yield* threads.dispatch({
+          type: "message.dispatch",
+          threadId: id,
+          commandId: CommandId.make("command:" + id),
+          messageId: MessageId.make("bot-message:" + id),
+          text: assignment,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const result = yield* settled(id, id === threadId ? 2 : 1);
+        assert.equal(result.run?.status, "failed");
+        assert.include(JSON.stringify(result.errors), "completion could not be verified");
+        assert.isFalse(
+          result.projection.turnItems.some(
+            (item) => item.runId === result.run?.id && item.type === "assistant_message",
+          ),
+        );
+      }
+      yield* sql`ALTER TABLE ultra_bot_runs RENAME TO unavailable_bot_runs`;
+      assert.isFalse(yield* isSavedBotRun(job.run));
+    }).pipe(Effect.provide(layer));
+  }).pipe(
+    Effect.provideService(HostProcess.Environment, {
+      T3CODE_COMPLETION_POLICY: "",
+      T3CODE_COMPLETION_POLICY_VERSION: "2",
+    }),
+  ),
+);
 
 const evidenceInstruction = "what evidence would reasonably convince the requester";
 
