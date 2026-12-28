@@ -8,6 +8,12 @@ On web and desktop, open **Projects** beside Search. If you have multiple enviro
 
 The app remembers your choices on this device. New environments appear by default. If you hide the last environment that contains your selected project, the filter switches to **All projects**. If you uncheck every environment, the app remembers the project and restores it when you select an environment that contains it.
 
+## Continue playback from another environment
+
+Select a Spotify song or YouTube video beside its environment name in the sidebar to open it on this device. The list refreshes every few seconds. Pausing playback or disconnecting the environment removes the entry. YouTube links include the current position. The Mac desktop app can also seek in Spotify. Other Spotify clients may start at the beginning.
+
+On the Mac playing the media, detection requires Automation access to Spotify or the browser. YouTube detection in Safari and supported Chromium browsers also requires **Allow JavaScript from Apple Events**. That setting lets authorized apps run scripts on web pages. On Linux, the server needs `playerctl` and a player that reports the media URL and position. Connected clients with permission to operate threads can see the playing titles.
+
 ## Start a thread
 
 - **Web and desktop**: **New thread** opens the project picker when you have multiple open projects (unless the sidebar is filtered to one project). `Shift`-click to start in the current project. To reuse an existing worktree, choose **New thread in this worktree** from the branch toolbar.

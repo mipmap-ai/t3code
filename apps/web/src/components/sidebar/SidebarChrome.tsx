@@ -1,3 +1,4 @@
+import { SidebarMediaLinks } from "./SidebarMediaLinks";
 import { SidebarShortcuts } from "./SidebarShortcuts";
 import { ArrowLeftIcon, ArrowRightIcon, BotIcon, SettingsIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
@@ -369,6 +370,9 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
     <SidebarFooter className="@container">
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
+        <div className="max-h-32 overflow-y-auto empty:hidden">
+          <SidebarMediaLinks />
+        </div>
         <SidebarConnectionRecoveryPill />
         <SidebarProviderUpdatePill />
         <SidebarUpdateArchitectureWarning />

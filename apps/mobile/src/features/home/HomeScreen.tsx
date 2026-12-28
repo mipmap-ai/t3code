@@ -1,3 +1,4 @@
+import { SidebarMediaLinks } from "./SidebarMediaLinks";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import { useGT, useMessages } from "gt-react-native";
 
@@ -1080,6 +1081,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      <SidebarMediaLinks />
       {Platform.OS === "ios" ? <SupernovaRibbon /> : null}
       {Platform.OS === "ios" ? supernovaFilterBar : null}
       {Platform.OS === "ios" && workspace ? (
@@ -1157,6 +1159,7 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
+          <SidebarMediaLinks />
           <SupernovaRibbon />
           {supernovaFilterBar}
           <View className="flex-1">

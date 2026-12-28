@@ -50,8 +50,19 @@ export function diskSevereBytes(total: number) {
   return Math.min(5 * 1024 ** 3, total * 0.05);
 }
 
+export const SidebarMedia = Schema.Struct({
+  source: Schema.Literals(["spotify", "youtube"]),
+  id: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  positionMs: NonNegativeInt,
+  sampledAt: NonNegativeInt,
+  rate: Schema.Number,
+});
+export type SidebarMedia = typeof SidebarMedia.Type;
+
 /** Whether work on the machine is stalling, by cause. Busy is not stalling. */
 export const HostPressure = Schema.Struct({
+  nowPlaying: Schema.optionalKey(Schema.Array(SidebarMedia)),
   /** Additional bytes needed on the affected volume to leave elevated pressure. */
   diskRecoveryBytes: Schema.optionalKey(NonNegativeInt),
   memory: HostPressureLevel,
