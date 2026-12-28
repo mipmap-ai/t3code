@@ -1,8 +1,7 @@
 import { useQueuedRunEdit, composerDraftKey } from "../../state/threadRun.ts";
 import { assistantList } from "@t3tools/shared/assistantList";
-import { citationLinks } from "@t3tools/shared/assistantCitations";
-import { composerDraftsAtom, readComposerDraft } from "../../state/composerDrafts.ts";
-import { queueComposerDraft } from "./Composer.tsx";
+import { listPicks, subscribeListPicks, toggleListPick } from "@t3tools/shared/assistantList";
+import { useSyncExternalStore } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -2195,23 +2194,49 @@ function ListMessageMarkdown({
         : null,
     [messageId, streaming, text, threadRef, queuedEdit],
   );
-  const links = useAtomValue(composerDraftsAtom, (drafts) =>
-    prepare ? citationLinks(drafts[key]?.text ?? "") : "",
-  );
-  const list = prepare?.(links);
-  const [reset, setReset] = useState(0);
-  if (!list) return <MessageMarkdown {...props} />;
+  const selected = useSyncExternalStore(subscribeListPicks, () => listPicks(prepare ? key : null));
+  const theme = useTheme();
+  if (!prepare) return <MessageMarkdown {...props} />;
   return (
-    <MessageMarkdown
-      key={`${reset}:${list?.nativeKey ?? ""}`}
-      {...props}
-      text={list.text}
-      onTaskListItemPress={(index, checked, _rendered, firstLine) => {
-        if (composerDraftKey(threadRef) !== key) return;
-        const next = list.native(readComposerDraft(key).text, index, checked, firstLine);
-        if (next !== null) queueComposerDraft(threadRef, next, "append");
-        else setReset((n) => n + 1);
-      }}
-    />
+    <View>
+      {prepare(selected)
+        .parts()
+        .map(({ markdown, start, token, checked, indent, interactive }) => {
+          const body = <MessageMarkdown {...props} text={markdown} />;
+          if (!token) return <View key={start}>{body}</View>;
+          const toggle = () => {
+            if (composerDraftKey(threadRef) === key) toggleListPick(key, token);
+          };
+          const marker = (
+            <Text
+              fontSize={16}
+              lineHeight={22}
+              color={checked ? theme.primaryText : theme.secondary}
+            >
+              {checked ? "✓" : "•"}
+            </Text>
+          );
+          const layout = {
+            flexDirection: "row" as const,
+            paddingLeft: Math.min(indent ?? 0, 10) * 7,
+            paddingTop: 3,
+            paddingBottom: 3,
+          };
+          const content = <View layout={{ flex: 1 }}>{body}</View>;
+          return interactive ? (
+            <View key={start} layout={layout}>
+              <Pressable onPress={toggle} layout={{ width: 28, alignItems: "center" }}>
+                {marker}
+              </Pressable>
+              {content}
+            </View>
+          ) : (
+            <Pressable key={start} onPress={toggle} onLongPress={() => undefined} layout={layout}>
+              <View layout={{ width: 28, alignItems: "center" }}>{marker}</View>
+              {content}
+            </Pressable>
+          );
+        })}
+    </View>
   );
 }

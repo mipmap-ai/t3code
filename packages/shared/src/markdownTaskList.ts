@@ -46,7 +46,7 @@ export function markdownTaskMarkerOffset(
     : null;
 }
 
-export function nativeTask(markdown: string, index: number, firstLine = 0) {
+function nativeTask(markdown: string, index: number) {
   const tasks: Array<{ readonly item: ListItem; readonly offset: number }> = [];
   const collect = (node: Nodes) => {
     if (node.type === "listItem") {
@@ -61,7 +61,6 @@ export function nativeTask(markdown: string, index: number, firstLine = 0) {
       const offset = start === undefined ? null : taskListMarkerOffset(markdown, start);
       if (
         (typeof node.checked === "boolean" || emptyTask) &&
-        (node.position?.start.line ?? 0) > firstLine &&
         start !== undefined &&
         offset !== null &&
         !/[\r\n]/.test(markdown.slice(start, offset))

@@ -1,3 +1,4 @@
+import { withListPicks } from "@t3tools/shared/assistantList";
 import { quickSendContext } from "../quick-send/quickSend";
 import * as Equal from "effect/Equal";
 import { type M, useMessages, msg } from "gt-react";
@@ -1259,12 +1260,16 @@ export function useComposerSend(input: ComposerSendInput) {
     );
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
+    const selectedItems = withListPicks(
+      directMessage ? null : scopedThreadKey(scopeThreadRef(environmentId, threadIdForSend)),
+      messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+    );
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,
       model: ctxSelectedModel,
       models: ctxSelectedProviderModels,
       effort: ctxSelectedPromptEffort,
-      text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+      text: selectedItems.text,
     });
     if (
       isCurrentRouteThread() &&
@@ -1815,6 +1820,7 @@ export function useComposerSend(input: ComposerSendInput) {
       if (startResult._tag === "Failure") {
         failure = startResult;
       } else {
+        selectedItems.commit();
         turnStartSucceeded = true;
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({

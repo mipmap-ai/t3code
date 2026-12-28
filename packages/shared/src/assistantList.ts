@@ -10,11 +10,9 @@ import { unified } from "unified";
 
 import {
   collectAssistantCitations,
-  withAssistantCitationComment,
   expandAssistantCitationsForProvider,
   serializeAssistantCitation,
 } from "./assistantCitations.ts";
-import { nativeTask } from "./markdownTaskList.ts";
 
 const parser = unified().use(remarkParse).use(remarkGfm);
 export type ListSource = Pick<AssistantCitation, "environmentId" | "threadId" | "messageId">;
@@ -32,8 +30,19 @@ function label(node: Nodes): string {
 
 export function assistantList(markdown: string, source: ListSource | undefined, baseOffset = 0) {
   if (!source || !/^[ \t]*[-+*][ \t]+\S/m.test(markdown)) return null;
-  const items: { offset: number; token: string; title: string }[] = [];
+  const items: {
+    offset: number;
+    token: string;
+    title: string;
+    start: number;
+    end: number;
+    interactive: boolean;
+  }[] = [];
+  const definitions: string[] = [];
   function visit(node: Nodes) {
+    if (node.type === "definition" && node.position) {
+      definitions.push(markdown.slice(node.position.start.offset, node.position.end.offset));
+    }
     if (
       node.type === "blockquote" ||
       (node.type === "list" && node.children.some((item) => item.checked != null))
@@ -59,7 +68,17 @@ export function assistantList(markdown: string, source: ListSource | undefined, 
           prefix: "",
           suffix: "",
         });
-        items.push({ offset, token, title: text });
+        if (item.position)
+          items.push({
+            offset,
+            token,
+            title: text,
+            start: item.position.start.offset ?? offset,
+            end: first.position?.end.offset ?? offset,
+            interactive: /\[|<|https?:|\x60|@|\$/.test(
+              markdown.slice(offset, first.position?.end.offset),
+            ),
+          });
       }
     }
     if ("children" in node) node.children.forEach(visit);
@@ -67,55 +86,123 @@ export function assistantList(markdown: string, source: ListSource | undefined, 
   visit(parser.parse(markdown));
   if (!items.length) return null;
   items.sort((a, b) => a.offset - b.offset);
-  function selections(prompt: string) {
-    return new Map(
-      collectAssistantCitations(prompt).map(({ citation, source }) => [
-        serializeAssistantCitation(withAssistantCitationComment(citation, "")),
-        source,
-      ]),
-    );
-  }
-  return (draft: string) => {
-    const selected = selections(draft);
+  return (selected: string) => {
     const labels = new Map<number, string>();
     const markers = new Map<number, string>();
-    const checkedOffsets: number[] = [];
+
     let cursor = 0;
     let text = "";
     for (const { offset, token, title } of items) {
       text += markdown.slice(cursor, offset);
       labels.set(text.length, title);
       markers.set(text.length, token);
-      const checked = selected.has(token);
-      if (checked) checkedOffsets.push(offset);
+      const checked = selected.includes(token);
+
       text += checked ? "[x] " : "[ ] ";
       cursor = offset;
     }
     text += markdown.slice(cursor);
-    function toggle(current: string, markerOffset: number, checked: boolean) {
-      const token = markers.get(markerOffset);
-      if (!token) return null;
-      const match = selections(current).get(token);
-      if (checked === Boolean(match)) return null;
-      if (match) return current.replace(current.includes(match + " ") ? match + " " : match, "");
-      const next = current + (/\S$/.test(current) ? " " : "") + token + " ";
-      return next.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS &&
-        expandAssistantCitationsForProvider(next).length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS
-        ? next
-        : null;
-    }
     return {
       text,
       labels,
-      // Native Markdown keeps local checkmarks even when a send clears the draft.
-      nativeKey: checkedOffsets.join(","),
-      toggle,
-      native(current: string, index: number, checked: boolean, firstLine = 0) {
-        // Native links can arrive as raw Markdown or attachment characters. Only the
-        // renderer’s index identifies the same item across both representations.
-        const task = nativeTask(text, index, firstLine);
-        return task?.item.checked === !checked ? toggle(current, task.offset, checked) : null;
+      markers,
+      parts() {
+        const parts: {
+          markdown: string;
+          start: number;
+          token?: string;
+          title?: string;
+          checked?: boolean;
+          indent?: number;
+          interactive?: boolean;
+        }[] = [];
+        let at = 0;
+        function references(body: string) {
+          return definitions.length && body.includes("[")
+            ? definitions.join("\n") + "\n\n" + body
+            : body;
+        }
+        function plain(end: number) {
+          const raw = markdown.slice(at, end).replace(/^([ \t]*\r?\n)+|\s+$/g, "");
+          const indent = at ? (raw.match(/^ */)?.[0].length ?? 0) : 0;
+          const body = references(
+            indent ? raw.replace(new RegExp("^ {" + indent + "}", "gm"), "") : raw,
+          );
+          if (body) parts.push({ markdown: body, start: at });
+        }
+        for (const item of items) {
+          plain(item.start);
+          parts.push({
+            markdown: references(markdown.slice(item.offset, item.end)),
+            start: item.start,
+            indent: item.start - markdown.lastIndexOf("\n", item.start - 1) - 1,
+            token: item.token,
+            title: item.title,
+            checked: selected.includes(item.token),
+            interactive: item.interactive,
+          });
+          at = item.end;
+        }
+        plain(markdown.length);
+        return parts;
       },
     };
+  };
+}
+
+const picks = new Map<string, string>();
+const listeners = new Set<() => void>();
+
+export function subscribeListPicks(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function listPicks(key: string | null) {
+  return key ? (picks.get(key) ?? "") : "";
+}
+
+export function setListPicks(key: string, value: string) {
+  if (value) picks.set(key, value);
+  else picks.delete(key);
+  for (const notify of listeners) notify();
+}
+
+export function toggleListPick(key: string, token: string) {
+  const current = listPicks(key);
+  const next = current.includes(token) ? current.replace(token + " ", "") : current + token + " ";
+  if (
+    next.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS &&
+    expandAssistantCitationsForProvider(next).length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+  )
+    setListPicks(key, next);
+}
+
+export function withListPicks(key: string | null, text: string) {
+  const selected = /^\s*\//.test(text) ? "" : listPicks(key);
+  const outgoing = selected ? [text, selected.trimEnd()].filter(Boolean).join("\n\n") : text;
+  return {
+    text: outgoing,
+    tooLong:
+      !!selected &&
+      (outgoing.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS ||
+        expandAssistantCitationsForProvider(outgoing).length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS),
+    restore() {
+      if (!key || !selected) return;
+      const current = listPicks(key);
+      let missing = "";
+      for (const { source } of collectAssistantCitations(selected))
+        if (!current.includes(source)) missing += source + " ";
+      setListPicks(key, missing + current);
+    },
+    commit() {
+      if (!key || !selected) return;
+      let current = listPicks(key);
+      for (const { source } of collectAssistantCitations(selected))
+        current = current.replace(source + " ", "");
+      setListPicks(key, current);
+    },
   };
 }

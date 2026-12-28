@@ -1,4 +1,11 @@
 import {
+  withListPicks,
+  subscribeListPicks,
+  listPicks,
+  setListPicks,
+} from "@t3tools/shared/assistantList";
+import { collectAssistantCitations as selectedCitations } from "@t3tools/shared/assistantCitations";
+import {
   activeBotPicker,
   activeSentBotMessage,
   botEmptyLabels,
@@ -1515,9 +1522,23 @@ export const Composer = memo(function Composer(props: {
       followUp === undefined &&
       compaction.compactsOnSend(reviewComments.text);
     setSentOverSuggestion(composerKey, props.run?.promptSuggestion?.runId ?? null);
+    const selectedItems = withListPicks(composerKey, reviewComments.text);
+    if (selectedItems.tooLong) {
+      reviewComments.restore();
+      setSentOverSuggestion(composerKey, null);
+      settle(
+        m(
+          msg(
+            "This quote would make the message too long to send. Shorten the draft or select less text.",
+          ),
+        ),
+      );
+      return;
+    }
+    selectedItems.commit();
     const result = await sendMessage({
       ...props.threadRef,
-      text: reviewComments.text,
+      text: selectedItems.text,
       attachments: references,
       ...(mergedRecords.length > 0 ? { context: { version: 1, records: mergedRecords } } : {}),
       ...(approvals.length > 0 ? { followUp: "steer" as const } : followUp ? { followUp } : {}),
@@ -1533,6 +1554,7 @@ export const Composer = memo(function Composer(props: {
           ? failureText(result.cause)
           : null;
     if (failure !== null) {
+      selectedItems.restore();
       reviewComments.restore();
       setSentOverSuggestion(composerKey, null);
     } else {
@@ -2204,6 +2226,7 @@ export const Composer = memo(function Composer(props: {
           onClose={() => setUsageOpenedAt(null)}
         />
       )}
+      {queuedEdit === null ? <ListSummary key={composerKey} threadKey={composerKey} /> : null}
       <ComposerFeedback composerKey={composerKey} />
       {dictation.state.error !== null ? (
         dictation.state.errorCode === "no-speech" ? (
@@ -2393,3 +2416,50 @@ export const Composer = memo(function Composer(props: {
     </View>
   );
 });
+
+function ListSummary({ threadKey }: { threadKey: string }) {
+  const selected = useSyncExternalStore(subscribeListPicks, () => listPicks(threadKey));
+  return selected ? <PickedItems selected={selected} threadKey={threadKey} /> : null;
+}
+function PickedItems({ threadKey, selected }: { threadKey: string; selected: string }) {
+  const m = useMessages();
+  const theme = useTheme();
+  const [open, setOpen] = useState(false);
+  const items = selectedCitations(selected);
+  return (
+    <View layout={{ paddingLeft: 16, paddingRight: 16 }}>
+      <View
+        layout={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}
+      >
+        <Pressable
+          layout={{ flexDirection: "row", height: 40, alignItems: "center", gap: 6 }}
+          onPress={() => setOpen(!open)}
+        >
+          <Text color={theme.primaryText} fontSize={14}>
+            {m(msg`${{ count: items.length }} selected`)}
+          </Text>
+          <Icon name={open ? "chevron.up" : "chevron.down"} size={12} color={theme.primaryText} />
+        </Pressable>
+        <Pressable
+          layout={{ height: 40, justifyContent: "center" }}
+          onPress={() => setListPicks(threadKey, "")}
+        >
+          <Text color={theme.secondary} fontSize={14}>
+            {m(msg("Clear"))}
+          </Text>
+        </Pressable>
+      </View>
+      {open ? (
+        <ScrollView layout={{ maxHeight: 144 }}>
+          <ScrollViewContent>
+            {items.map(({ citation, source }) => (
+              <Text key={source} fontSize={14} color={theme.foreground}>
+                • {citation.text}
+              </Text>
+            ))}
+          </ScrollViewContent>
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
