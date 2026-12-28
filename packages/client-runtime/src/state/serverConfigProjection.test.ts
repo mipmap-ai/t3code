@@ -1,4 +1,4 @@
-import { playbackUrl } from "../sidebarMedia.ts";
+import { playbackAppUrl, playbackUrl } from "../sidebarMedia.ts";
 import {
   CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
@@ -94,9 +94,9 @@ describe("applyServerConfigProjection provider catalogs", () => {
     expect(playbackUrl(media![0]!, 4000)).toBe(
       "https://www.youtube.com/watch?v=abcde123456&t=50s&autoplay=1",
     );
-    expect(
-      playbackUrl({ ...item, source: "spotify", id: "Clé NTO", search: "Clé/1 NTO" }, 4000),
-    ).toBe("https://open.spotify.com/search/Cl%C3%A9%2F1%20NTO");
+    const searched = { ...item, source: "spotify", id: "Clé NTO", search: "Clé/1 NTO" } as const;
+    expect(playbackUrl(searched, 4000)).toBe("https://open.spotify.com/search/Cl%C3%A9%2F1%20NTO");
+    expect(playbackAppUrl(searched)).toBe("spotify:search:Cl%C3%A9%2F1%20NTO");
     const stopped = applyServerConfigProjection(playing, {
       version: 1,
       type: "hostPressureUpdated",

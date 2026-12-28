@@ -9,7 +9,12 @@ import { Atom } from "effect/reactivity";
 import { serverEnvironment } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { mediaIcons, playbackUrl, playbackSeconds } from "@t3tools/client-runtime/sidebar-media";
+import {
+  mediaIcons,
+  playbackAppUrl,
+  playbackUrl,
+  playbackSeconds,
+} from "@t3tools/client-runtime/sidebar-media";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { ensureLocalApi } from "../../localApi";
 import { environmentPresentations } from "../../state/presentation";
@@ -44,6 +49,8 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
             .catch(() => false))
         )
           return;
+        const appUrl = playbackAppUrl(item);
+        if (appUrl && (await window.desktopBridge?.openExternal(appUrl).catch(() => false))) return;
         await ensureLocalApi().shell.openExternal(playbackUrl(item, Date.now()));
       };
       return (

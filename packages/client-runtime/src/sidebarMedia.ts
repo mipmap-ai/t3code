@@ -13,6 +13,11 @@ export function playbackUrl(item: SidebarMedia, now: number) {
     : `https://open.spotify.com/track/${id}#${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+/** Opens the installed Spotify app, unlike the https link, which a desktop hands to the browser. */
+export function playbackAppUrl(item: SidebarMedia) {
+  return item.search ? `spotify:search:${encodeURIComponent(item.search)}` : undefined;
+}
+
 export const mediaIcons = {
   youtube: {
     color: "#ff0033",

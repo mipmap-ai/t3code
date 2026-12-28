@@ -107,6 +107,22 @@ describe("ElectronShell", () => {
     }).pipe(Effect.provide(ElectronShell.layer)),
   );
 
+  it.effect("opens Spotify searches and no other Spotify command", () =>
+    Effect.gen(function* () {
+      openExternalMock.mockResolvedValue(undefined);
+
+      const search = "spotify:search:Cl%C3%A9%2F1%20NTO";
+      const electronShell = yield* ElectronShell.ElectronShell;
+      const results = yield* Effect.forEach(
+        [search, "spotify:track:1234567890123456789012", "spotify:search:a:play", "spotify://x"],
+        (url) => electronShell.openExternal(url),
+      );
+
+      assert.deepEqual(results, [true, false, false, false]);
+      assert.deepEqual(openExternalMock.mock.calls, [[search]]);
+    }).pipe(Effect.provide(ElectronShell.layer)),
+  );
+
   it.effect("does not open unsafe external URLs", () =>
     Effect.gen(function* () {
       const electronShell = yield* ElectronShell.ElectronShell;

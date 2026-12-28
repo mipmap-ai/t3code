@@ -6,7 +6,7 @@ import { playingEnvironments, nowPlayingLabel } from "@t3tools/client-runtime/si
 import { Atom } from "effect/reactivity";
 import { serverEnvironment } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
-import { mediaIcons, playbackUrl } from "@t3tools/client-runtime/sidebar-media";
+import { mediaIcons, playbackAppUrl, playbackUrl } from "@t3tools/client-runtime/sidebar-media";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Linking, Pressable } from "react-native";
 import Svg, { Path } from "react-native-svg";
@@ -34,7 +34,10 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
           className="min-h-8 flex-row items-center gap-1.5"
           onPress={(event) => {
             event.stopPropagation();
-            void Linking.openURL(playbackUrl(item, Date.now()));
+            const webUrl = playbackUrl(item, Date.now());
+            void Linking.openURL(playbackAppUrl(item) ?? webUrl).catch(() =>
+              Linking.openURL(webUrl),
+            );
           }}
         >
           <Svg width={16} height={16} viewBox="0 0 24 24">

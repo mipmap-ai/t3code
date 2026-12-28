@@ -3,6 +3,7 @@ import {
   playingEnvironments,
   nowPlayingLabel,
   mediaIcons,
+  playbackAppUrl,
   playbackUrl,
 } from "@t3tools/client-runtime/sidebar-media";
 import { Image, Text, View } from "nitro-ui-renderer";
@@ -50,7 +51,10 @@ export function SidebarNowPlaying() {
               return (
                 <Pressable
                   key={item.id}
-                  onPress={() => openUrl(playbackUrl(item, Date.now()))}
+                  onPress={() => {
+                    const webUrl = playbackUrl(item, Date.now());
+                    openUrl(playbackAppUrl(item) ?? webUrl, webUrl);
+                  }}
                   layout={{
                     flexDirection: "row",
                     alignItems: "center",
