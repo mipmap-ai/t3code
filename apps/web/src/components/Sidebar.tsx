@@ -271,6 +271,7 @@ import {
 } from "./sidebar/SidebarThreadGroup";
 import { SidebarThreadFilters } from "../supernova/SidebarThreadFilters";
 import { countThreadFilters, filterSidebarPartition } from "../supernova/workspace.logic";
+import { localFavoritesAtom } from "../supernova/localFavorites";
 import { useThreadFilter } from "../supernova/workspaceState";
 import { useFeatureEnabled } from "../featureControls";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
@@ -653,11 +654,13 @@ function useSidebarThreads(input: {
   const taggedThreadCount = allPartitionThreads.filter(
     (thread) => (thread.tags?.length ?? 0) > 0,
   ).length;
+  const localFavorites = useAtomValue(localFavoritesAtom);
   const { favorites, rest } = separateFavoriteThreads(
     fullPartition,
     (thread: EnvironmentThreadShell) =>
       supernovaWorkspaceEnabled &&
-      serverConfigs.get(thread.environmentId)?.settings?.favoriteThreads?.[thread.id] === true,
+      (localFavorites[threadShellKey(thread)] ??
+        serverConfigs.get(thread.environmentId)?.settings?.favoriteThreads?.[thread.id] === true),
   );
   const favoriteRows = threadFilter === "all" || threadFilter === "favorites" ? [...favorites] : [];
   const filterCounts = countThreadFilters(openThreads, taggedThreadCount, favorites.size);
