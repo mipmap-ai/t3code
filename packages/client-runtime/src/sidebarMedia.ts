@@ -5,6 +5,7 @@ export function playbackSeconds(item: SidebarMedia, now: number) {
   return Math.floor((item.positionMs + age * item.rate) / 1000);
 }
 export function playbackUrl(item: SidebarMedia, now: number) {
+  if (item.search) return `https://open.spotify.com/search/${encodeURIComponent(item.search)}`;
   const seconds = playbackSeconds(item, now);
   const id = encodeURIComponent(item.id);
   return item.source === "youtube"

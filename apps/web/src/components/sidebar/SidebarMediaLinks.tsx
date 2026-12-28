@@ -37,6 +37,7 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
       const launch = async () => {
         if (
           item.source === "spotify" &&
+          !item.search &&
           window.desktopBridge?.playSpotifyTrack &&
           (await window.desktopBridge
             .playSpotifyTrack(item.id, playbackSeconds(item, Date.now()))

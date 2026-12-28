@@ -5,6 +5,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, type ChildProcessSpawner } from "effect/process";
+import { windowsMediaStream } from "./windowsMedia.ts";
 
 // Only inspect playback on YouTube pages. Never send browser URLs or inactive tabs to clients.
 const macPlayback = String.raw`
@@ -110,12 +111,19 @@ export function samePlayback(previous: readonly SidebarMedia[], next: readonly S
   );
 }
 
+const startEmptyWithChanges = <E, R>(samples: Stream.Stream<SidebarMedia[], E, R>) =>
+  Stream.concat(Stream.succeed<SidebarMedia[]>([]), samples.pipe(Stream.changesWith(samePlayback)));
+
 const decodeRows = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export function sidebarMediaStream(
   platform: string,
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  env: NodeJS.ProcessEnv,
 ) {
+  if (platform === "win32") {
+    return windowsMediaStream(spawner, env, process.pid).pipe(startEmptyWithChanges);
+  }
   const mac = platform === "darwin";
   if (!mac && platform !== "linux") return Stream.succeed([]);
   const command = mac
@@ -145,7 +153,5 @@ export function sidebarMediaStream(
       Effect.orElseSucceed(() => []),
     ),
     Schedule.spaced("4 seconds"),
-  ).pipe(Stream.changesWith(samePlayback), (updates) =>
-    Stream.concat(Stream.succeed<SidebarMedia[]>([]), updates),
-  );
+  ).pipe(startEmptyWithChanges);
 }

@@ -1445,7 +1445,7 @@ const make = Effect.fn("makeHostResources")(function* () {
   );
   const sidebar = yield* Stream.zipLatestWith(
     pressure,
-    sidebarMediaStream(platform, spawner),
+    sidebarMediaStream(platform, spawner, hostEnv),
     (sample, nowPlaying) => (nowPlaying.length ? { ...sample, nowPlaying } : sample),
   ).pipe(Stream.share({ capacity: 1, strategy: "sliding", replay: 1 }));
   return HostResources.of({ read, pressure, sidebar, readPressure, autopilot });
