@@ -13,7 +13,7 @@ import {
   spotifyPlayback,
 } from "@t3tools/client-runtime/sidebar-media";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { Linking, Pressable } from "react-native";
+import { Linking, Platform, Pressable } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { AppText } from "../../components/ui/AppText";
 
@@ -38,7 +38,11 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
           className="min-h-8 flex-row items-center gap-1.5"
           onPress={(event) => {
             event.stopPropagation();
-            const webUrl = playbackUrl(item, Date.now());
+            const webUrl = playbackUrl(
+              item,
+              Date.now(),
+              Platform.OS === "ios" && Platform.isPad ? "desktop" : "phone",
+            );
             void Linking.openURL(playbackAppUrl(item) ?? webUrl).catch(() =>
               Linking.openURL(webUrl),
             );

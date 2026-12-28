@@ -4,8 +4,16 @@ export function playbackSeconds(item: SidebarMedia, now: number) {
   const age = Math.max(0, now - item.sampledAt);
   return Math.floor((item.positionMs + age * item.rate) / 1000);
 }
-export function playbackUrl(item: SidebarMedia, now: number) {
-  if (item.search) return `https://open.spotify.com/search/${encodeURIComponent(item.search)}`;
+/** Spotify serves phones a separate site: each one opens the other's search link without the song. */
+export function playbackUrl(
+  item: SidebarMedia,
+  now: number,
+  site: "desktop" | "phone" = "desktop",
+) {
+  if (item.search) {
+    const path = site === "phone" ? "search/results" : "search";
+    return `https://open.spotify.com/${path}/${encodeURIComponent(item.search)}`;
+  }
   const seconds = playbackSeconds(item, now);
   const id = encodeURIComponent(item.id);
   return `https://open.spotify.com/track/${id}#${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;

@@ -96,6 +96,9 @@ describe("applyServerConfigProjection provider catalogs", () => {
     );
     const searched = { ...item, id: "Clé NTO", search: "Clé/1 NTO" };
     expect(playbackUrl(searched, 4000)).toBe("https://open.spotify.com/search/Cl%C3%A9%2F1%20NTO");
+    expect(playbackUrl(searched, 4000, "phone")).toBe(
+      "https://open.spotify.com/search/results/Cl%C3%A9%2F1%20NTO",
+    );
     expect(playbackAppUrl(searched)).toBe("spotify:search:Cl%C3%A9%2F1%20NTO");
     const video = { ...item, source: "youtube" as const, id: "abcde123456" };
     expect(spotifyPlayback([video, item])).toEqual([item]);

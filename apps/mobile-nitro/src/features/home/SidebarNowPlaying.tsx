@@ -51,7 +51,7 @@ export function SidebarNowPlaying() {
                 <Pressable
                   key={item.id}
                   onPress={() => {
-                    const webUrl = playbackUrl(item, Date.now());
+                    const webUrl = playbackUrl(item, Date.now(), "phone");
                     openUrl(playbackAppUrl(item) ?? webUrl, webUrl);
                   }}
                   layout={{
