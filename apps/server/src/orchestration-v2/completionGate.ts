@@ -92,7 +92,7 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
   readonly attemptId: RunAttemptId;
   readonly sessionId: string;
   readonly policy: CompletionPolicy;
-  readonly savedBotRun?: boolean | undefined;
+  readonly isSavedBotRun?: Effect.Effect<boolean> | undefined;
   readonly context: Omit<CompletionPolicyInput, "task" | "text"> | undefined;
   readonly completionActivity?: CompletionActivityTracker | undefined;
   readonly loadTask: (() => Effect.Effect<string | undefined>) | undefined;
@@ -116,7 +116,9 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
     if (yield* Deferred.isDone(cancelled)) return false;
     // Keep session binding and cancellation for Bot sends, but never submit
     // their reports to the coding policy.
-    if (input.savedBotRun) return yield* input.current;
+    if (input.isSavedBotRun && (yield* input.isSavedBotRun)) {
+      return (yield* input.current) && !(yield* Deferred.isDone(cancelled));
+    }
     if (!input.context || !input.loadTask) return false;
     let task = yield* input.loadTask();
     let activity = tracker && (yield* tracker.read);

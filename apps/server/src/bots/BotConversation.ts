@@ -483,14 +483,20 @@ export const make = Effect.gen(function* () {
   });
 
   // A Bot thread can also host ordinary follow-ups. Match just the accepted
-  // job, including the window before dispatch writes its run ID back.
+  // job, including the window before dispatch writes its run ID back. Recheck
+  // on delivery since a new request can steer a job without a new run ID.
   const isSavedBotRun = (run: OrchestrationV2Run) =>
     sql`
       SELECT 1 FROM ultra_bot_runs b
       JOIN orchestration_v2_projection_messages m
         ON m.message_id = b.message_id AND m.thread_id = b.thread_id
       WHERE b.message_id = ${run.userMessageId} AND b.thread_id = ${run.threadId}
-        AND m.run_id = ${run.id} AND b.run_id IN ('', ${run.id})
+        AND m.run_id = ${run.id} AND m.role = 'user' AND b.run_id IN ('', ${run.id})
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_messages extra
+          WHERE extra.run_id = m.run_id AND extra.thread_id = m.thread_id
+            AND extra.role = 'user' AND extra.message_id <> m.message_id
+        )
     `.pipe(
       Effect.map((rows) => rows.length === 1),
       Effect.orElseSucceed(() => false),

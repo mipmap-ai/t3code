@@ -839,6 +839,64 @@ const makeBotContinuationTest = (
     return { jobs, layer, tools };
   });
 
+it.live.each(["steer", "queue"] as const)(
+  "reapplies the coding check when a user adds a request to a Bot job via %s",
+  (mode) =>
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>();
+      const { layer, tools } = yield* makeBotContinuationTest(Deferred.await(release));
+      yield* Effect.gen(function* () {
+        const { tasks, threads, settled } = yield* tools;
+        yield* tasks.botCommand({ type: "save", create: true, bot: continuationBot });
+        const { threadId } = yield* tasks.botCommand({
+          type: "run",
+          id: continuationBot.id,
+          assignment: "Report free space",
+        });
+        assert.isDefined(threadId);
+        const activeRunId = yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.runHead,
+          Effect.map((running) => Option.getOrThrow(running).event.runId!),
+        );
+        const added = yield* threads.sendToThread({
+          threadId,
+          projectId,
+          commandId: CommandId.make("command:add-request"),
+          messageId: MessageId.make("message:add-request"),
+          text: "Also fix the build.",
+          attachments: [],
+          mode,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        if (mode === "queue") {
+          yield* threads.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote:added-request"),
+            threadId,
+            queuedRunId: added.run.id,
+            targetRunId: activeRunId,
+          });
+        } else {
+          assert.equal(added.delivery, "steered");
+        }
+        yield* Deferred.succeed(release, undefined);
+        const result = yield* settled(threadId, 1);
+        assert.equal(result.run?.status, "failed");
+        assert.include(JSON.stringify(result.errors), "completion could not be verified");
+      }).pipe(Effect.provide(layer));
+    }).pipe(
+      Effect.provideService(HostProcess.Environment, {
+        T3CODE_COMPLETION_POLICY: "",
+        T3CODE_COMPLETION_POLICY_VERSION: "2",
+      }),
+    ),
+);
+
 it.live("only a saved Bot dispatch can deliver a reply under a denying completion policy", () =>
   Effect.gen(function* () {
     const { layer, tools } = yield* makeBotContinuationTest();
