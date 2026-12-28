@@ -1,4 +1,12 @@
-import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { AssistantListMarkdown, ListDraftTarget } from "./chat/AssistantListMarkdown";
+import { useComposerDraftStore } from "../composerDraftStore";
+import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
+import {
+  DEFAULT_READ_ALOUD_SETTINGS,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 import { readAloudText } from "@t3tools/shared/read-aloud";
 import { AsyncResult } from "effect/reactivity";
@@ -784,6 +792,33 @@ describe("ChatMarkdown workspace file opens", () => {
     environmentId: EnvironmentId.make("workspace"),
     threadId: ThreadId.make("thread"),
   };
+
+  it("keeps checked reply items in sync with composer quote removal", async () => {
+    setup();
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(threadRef, "do those");
+    onTestFinished(() => store.setPrompt(threadRef, ""));
+    await using screen = await render(
+      <ListDraftTarget value={threadRef}>
+        <AssistantListMarkdown
+          messageId={MessageId.make("ideas")}
+          threadRef={threadRef}
+          cwd="/tmp/project"
+          text={"- Install\n- **Configure**\n- Deploy"}
+        />
+      </ListDraftTarget>,
+    );
+    const boxes = () =>
+      screen.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    expect(boxes()).toHaveLength(3);
+    await userEvent.click(boxes()[1]!);
+    await vi.waitFor(() => expect(boxes()[1]!.checked).toBe(true));
+    const prompt = store.getComposerDraft(threadRef)!.prompt;
+    expect(prompt).toContain("do those");
+    expect(collectAssistantCitations(prompt).map((c) => c.citation.text)).toEqual(["Configure"]);
+    await act(() => store.setPrompt(threadRef, "do those"));
+    await vi.waitFor(() => expect(boxes()[1]!.checked).toBe(false));
+  });
 
   it("opens a path from markdown rendered in another checkout under that checkout", async () => {
     setup();

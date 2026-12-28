@@ -290,3 +290,7 @@ export function findAssistantCitationText(
 
   return match ?? (quoteCount === 1 ? onlyQuote : null);
 }
+
+export function citationLinks(prompt: string): string {
+  return prompt.match(CITATION_LINK)?.join(" ") ?? "";
+}

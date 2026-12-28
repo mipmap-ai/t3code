@@ -6,7 +6,7 @@ import {
 } from "@t3tools/shared/assistantCitations";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { PencilIcon, QuoteIcon } from "lucide-react";
+import { PencilIcon, QuoteIcon, XIcon } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -225,6 +225,7 @@ export function AssistantCitationChip({
 }: {
   citation: AssistantCitation;
   commentEditor?: {
+    onRemove?: () => void;
     open: boolean;
     sourceAnchor?: AssistantCitationSourceAnchor | undefined;
     speechTarget?: AssistantCitationSpeechTarget | undefined;
@@ -445,6 +446,11 @@ export function AssistantCitationChip({
             </PopoverPopup>
           ) : null}
         </Popover>
+      ) : null}
+      {commentEditor?.onRemove && !commentEditor.open ? (
+        <ContextChipAction aria-label={gt`Remove`} onClick={commentEditor.onRemove}>
+          <XIcon aria-hidden="true" />
+        </ContextChipAction>
       ) : null}
     </ContextChip>
   );

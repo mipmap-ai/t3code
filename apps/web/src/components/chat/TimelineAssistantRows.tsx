@@ -20,7 +20,7 @@ import {
 import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
-import ChatMarkdown from "../ChatMarkdown";
+import { AssistantListMarkdown } from "./AssistantListMarkdown";
 import { BookmarkIcon, GitForkIcon, LayoutGridIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
@@ -101,7 +101,8 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             request={ctx.citationRequest}
             listRef={ctx.listRef}
           >
-            <ChatMarkdown
+            <AssistantListMarkdown
+              messageId={row.message.id}
               text={messageText}
               renderInsights
               previewMarkdownFences
@@ -205,7 +206,8 @@ export function SentMessageTimelineRow({
         request={ctx.citationRequest}
         listRef={ctx.listRef}
       >
-        <ChatMarkdown
+        <AssistantListMarkdown
+          messageId={MessageId.make(row.id)}
           text={row.text}
           previewMarkdownFences
           cwd={ctx.markdownCwd}
