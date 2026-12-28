@@ -3700,7 +3700,9 @@ export const layer: Layer.Layer<
             }),
           ),
         loadUnsettledWork: runControls.loadUnsettledWork,
-        ...completionTask?.(runningRun, projection.runs),
+        ...(completionTask && (yield* botConversation.isSavedBotRun(runningRun))
+          ? { savedBotRun: true }
+          : completionTask?.(runningRun, projection.runs)),
         message: {
           messageId: message.id,
           text: userText,

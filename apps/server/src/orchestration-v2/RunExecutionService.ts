@@ -761,6 +761,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ProviderAdapter.ProviderAdapterError
   >;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
+  readonly savedBotRun?: boolean;
   readonly completionStartedAt?: DateTime.Utc;
   readonly completionRevision?: CompletionRevision;
   readonly loadCompletionTask?: () => Effect.Effect<string | undefined>;
@@ -1378,10 +1379,13 @@ export const layer: Layer.Layer<
             attemptId: input.attemptId,
             sessionId: yield* completionSessionId(input.run),
             completionActivity: input.completionActivity,
-            context: yield* captureCompletionContext(input).pipe(
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              Effect.provideService(Path.Path, path),
-            ),
+            savedBotRun: input.savedBotRun,
+            context: input.savedBotRun
+              ? undefined
+              : yield* captureCompletionContext(input).pipe(
+                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                  Effect.provideService(Path.Path, path),
+                ),
             loadTask: input.loadCompletionTask,
             current: Effect.gen(function* () {
               const terminal = yield* Ref.get(terminalEvent);

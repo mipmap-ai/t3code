@@ -482,5 +482,19 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  return { resolveBotTurn, answerAvatarRequest };
+  // A Bot thread can also host ordinary follow-ups. Match just the accepted
+  // job, including the window before dispatch writes its run ID back.
+  const isSavedBotRun = (run: OrchestrationV2Run) =>
+    sql`
+      SELECT 1 FROM ultra_bot_runs b
+      JOIN orchestration_v2_projection_messages m
+        ON m.message_id = b.message_id AND m.thread_id = b.thread_id
+      WHERE b.message_id = ${run.userMessageId} AND b.thread_id = ${run.threadId}
+        AND m.run_id = ${run.id} AND b.run_id IN ('', ${run.id})
+    `.pipe(
+      Effect.map((rows) => rows.length === 1),
+      Effect.orElseSucceed(() => false),
+    );
+
+  return { resolveBotTurn, answerAvatarRequest, isSavedBotRun };
 });

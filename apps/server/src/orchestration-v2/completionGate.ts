@@ -92,6 +92,7 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
   readonly attemptId: RunAttemptId;
   readonly sessionId: string;
   readonly policy: CompletionPolicy;
+  readonly savedBotRun?: boolean | undefined;
   readonly context: Omit<CompletionPolicyInput, "task" | "text"> | undefined;
   readonly completionActivity?: CompletionActivityTracker | undefined;
   readonly loadTask: (() => Effect.Effect<string | undefined>) | undefined;
@@ -112,7 +113,11 @@ export const makeCompletionGate = Effect.fn("CompletionGate.make")(function* (in
       mirror = undefined;
     });
   const check = Effect.fn("CompletionGate.check")(function* (text: string, key?: string) {
-    if (!input.context || !input.loadTask || (yield* Deferred.isDone(cancelled))) return false;
+    if (yield* Deferred.isDone(cancelled)) return false;
+    // Keep session binding and cancellation for Bot sends, but never submit
+    // their reports to the coding policy.
+    if (input.savedBotRun) return yield* input.current;
+    if (!input.context || !input.loadTask) return false;
     let task = yield* input.loadTask();
     let activity = tracker && (yield* tracker.read);
     const id = key ?? String(sequence++);
