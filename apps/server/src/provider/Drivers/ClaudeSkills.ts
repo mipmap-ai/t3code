@@ -940,7 +940,7 @@ const decodeSettingsRecord = Schema.decodeUnknownEffect(
   fromLenientJson(Schema.Record(Schema.String, Schema.Unknown)),
 );
 
-export const decodeClaudeProcessSettings = Effect.fnUntraced(function* (text: string) {
+const decodeClaudeProcessSettings = Effect.fnUntraced(function* (text: string) {
   const settings = yield* decodeSettingsRecord(text);
   if (Predicate.isObject(settings.env)) removeCompletionPolicyVariables(settings.env);
   return settings;
