@@ -10,10 +10,11 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
-  mediaIcons,
   playbackAppUrl,
   playbackUrl,
   playbackSeconds,
+  spotifyIcon,
+  spotifyPlayback,
 } from "@t3tools/client-runtime/sidebar-media";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { ensureLocalApi } from "../../localApi";
@@ -28,7 +29,7 @@ const playing = Atom.family((id: EnvironmentId) =>
       isDesktopLocalConnectionTarget(env.entry.target)
     )
       return undefined;
-    return get(serverEnvironment.configValueAtom(id))?.hostPressure?.nowPlaying;
+    return spotifyPlayback(get(serverEnvironment.configValueAtom(id))?.hostPressure?.nowPlaying);
   }),
 );
 
@@ -36,12 +37,9 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
   const items = useAtomValue(playing(environmentId));
   return (
     items?.map((item) => {
-      const icon = mediaIcons[item.source];
-
-      const description = `${item.source === "youtube" ? "YouTube" : "Spotify"} · ${item.title}`;
+      const description = `Spotify · ${item.title}`;
       const launch = async () => {
         if (
-          item.source === "spotify" &&
           !item.search &&
           window.desktopBridge?.playSpotifyTrack &&
           (await window.desktopBridge
@@ -70,7 +68,7 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
           }
         >
           <svg aria-hidden className="size-4 shrink-0" viewBox="0 0 24 24">
-            <path fill={icon.color} fillRule="evenodd" d={icon.path} />
+            <path fill={spotifyIcon.color} fillRule="evenodd" d={spotifyIcon.path} />
           </svg>
           <span className="truncate">{item.title}</span>
         </SharedTooltipTrigger>

@@ -51,6 +51,7 @@ export function diskSevereBytes(total: number) {
 }
 
 export const SidebarMedia = Schema.Struct({
+  /** Older hosts still send `youtube`; clients hide it. */
   source: Schema.Literals(["spotify", "youtube"]),
   id: TrimmedNonEmptyString,
   /** Set when the host cannot name the exact track; clients open a search for it instead. */

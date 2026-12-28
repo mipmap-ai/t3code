@@ -2,12 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { parsePlayback, parsePlayers, samePlayback } from "./sidebarMedia.ts";
 
 describe("sidebar media", () => {
-  it("keeps only playing tracks and YouTube videos with positions", () => {
+  it("keeps only playing Spotify tracks with positions", () => {
     const song = "spotify:track:1234567890123456789012";
     const video = "https://www.youtube.com/watch?v=abcde123456&list=private";
     const input = [
       `Playing\t${song}\t45500000\tVoyager`,
-      `Paused\t${video}\t0\tStopped`,
+      `Paused\tspotify:track:2234567890123456789012\t0\tStopped`,
       `Playing\t${video}\t71000000\tLesson`,
       `Playing\thttps://other.example/watch?v=abcde123456\t0\tOther`,
     ].join("\n");
@@ -17,14 +17,6 @@ describe("sidebar media", () => {
         id: "1234567890123456789012",
         title: "Voyager",
         positionMs: 45500,
-        rate: 1,
-        sampledAt: 100,
-      },
-      {
-        source: "youtube",
-        id: "abcde123456",
-        title: "Lesson",
-        positionMs: 71000,
         rate: 1,
         sampledAt: 100,
       },
@@ -53,17 +45,17 @@ describe("sidebar media", () => {
     expect(samePlayback([track], [])).toBe(false);
   });
 
-  it("handles simultaneous browser tabs without duplicating the same video", () => {
-    const row = ["https://youtube.com/shorts/abcde123456", "Clip", 12.3, 1.5];
+  it("lists a track once when two players report it", () => {
+    const row = ["https://open.spotify.com/track/1234567890123456789012?si=x", "Clip", 12.3, 1.5];
     expect(
       parsePlayback(
-        [null, row, row, ["https://youtube.com/watch?v=abcde123457", "Bad", null, 1]],
+        [null, row, row, ["spotify:track:2234567890123456789012", "Bad", null, 1]],
         100,
       ),
     ).toEqual([
       {
-        source: "youtube",
-        id: "abcde123456",
+        source: "spotify",
+        id: "1234567890123456789012",
         title: "Clip",
         positionMs: 12300,
         rate: 1.5,

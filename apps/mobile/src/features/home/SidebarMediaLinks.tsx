@@ -6,7 +6,12 @@ import { playingEnvironments, nowPlayingLabel } from "@t3tools/client-runtime/si
 import { Atom } from "effect/reactivity";
 import { serverEnvironment } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
-import { mediaIcons, playbackAppUrl, playbackUrl } from "@t3tools/client-runtime/sidebar-media";
+import {
+  playbackAppUrl,
+  playbackUrl,
+  spotifyIcon,
+  spotifyPlayback,
+} from "@t3tools/client-runtime/sidebar-media";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Linking, Pressable } from "react-native";
 import Svg, { Path } from "react-native-svg";
@@ -18,7 +23,7 @@ const playing = Atom.family((id: EnvironmentId) =>
   Atom.make((get) => {
     const env = get(environmentPresentations.presentationAtom(id));
     if (env?.connection.phase !== "connected") return undefined;
-    return get(serverEnvironment.configValueAtom(id))?.hostPressure?.nowPlaying;
+    return spotifyPlayback(get(serverEnvironment.configValueAtom(id))?.hostPressure?.nowPlaying);
   }),
 );
 
@@ -26,7 +31,6 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
   const items = useAtomValue(playing(environmentId));
   return (
     items?.map((item) => {
-      const icon = mediaIcons[item.source];
       return (
         <Pressable
           key={item.id}
@@ -41,7 +45,7 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
           }}
         >
           <Svg width={16} height={16} viewBox="0 0 24 24">
-            <Path fill={icon.color} fillRule="evenodd" d={icon.path} />
+            <Path fill={spotifyIcon.color} fillRule="evenodd" d={spotifyIcon.path} />
           </Svg>
           <AppText className="flex-1 text-sm" numberOfLines={1}>
             {item.title}
