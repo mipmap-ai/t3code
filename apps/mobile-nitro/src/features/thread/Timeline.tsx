@@ -1,3 +1,8 @@
+import { useQueuedRunEdit, composerDraftKey } from "../../state/threadRun.ts";
+import { assistantList } from "@t3tools/shared/assistantList";
+import { citationLinks } from "@t3tools/shared/assistantCitations";
+import { composerDraftsAtom, readComposerDraft } from "../../state/composerDrafts.ts";
+import { queueComposerDraft } from "./Composer.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -72,7 +77,7 @@ import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/p
 import { hostedThreadLink } from "@t3tools/shared/threadLinks";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, plural, part } from "gt-i18n";
-import { createContext, memo, useContext, useEffect, useRef, useState } from "react";
+import { createContext, memo, useMemo, useContext, useEffect, useRef, useState } from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
@@ -894,7 +899,8 @@ const AssistantMessage = memo(function AssistantMessage(props: {
   return (
     <View layout={props.showMeta ? ASSISTANT_OUTER_META : ASSISTANT_OUTER_COMPACT}>
       {hasText ? (
-        <MessageMarkdown
+        <ListMessageMarkdown
+          messageId={canQuote ? message.id : undefined}
           threadRef={threadRef}
           workspaceRoot={workspaceRoot}
           text={text}
@@ -2032,7 +2038,12 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
   const hasText = props.text.trim().length > 0;
   return (
     <View layout={SENT_MESSAGE_OUTER}>
-      <MessageMarkdown threadRef={threadRef} workspaceRoot={workspaceRoot} text={props.text} />
+      <ListMessageMarkdown
+        messageId={canQuote ? MessageId.make(props.itemId) : undefined}
+        threadRef={threadRef}
+        workspaceRoot={workspaceRoot}
+        text={props.text}
+      />
       {hasText ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={props.text} size={30} />
@@ -2167,5 +2178,40 @@ export function LoadEarlier(props: {
         </Text>
       )}
     </View>
+  );
+}
+
+function ListMessageMarkdown({
+  messageId,
+  ...props
+}: React.ComponentProps<typeof MessageMarkdown> & { messageId: MessageId | undefined }) {
+  const { threadRef, text, streaming } = props;
+  const key = threadRef.environmentId + ":" + threadRef.threadId;
+  const queuedEdit = useQueuedRunEdit(threadRef);
+  const prepare = useMemo(
+    () =>
+      !queuedEdit && messageId && !streaming
+        ? assistantList(text, { ...threadRef, messageId })
+        : null,
+    [messageId, streaming, text, threadRef, queuedEdit],
+  );
+  const links = useAtomValue(composerDraftsAtom, (drafts) =>
+    prepare ? citationLinks(drafts[key]?.text ?? "") : "",
+  );
+  const list = prepare?.(links);
+  const [reset, setReset] = useState(0);
+  if (!list) return <MessageMarkdown {...props} />;
+  return (
+    <MessageMarkdown
+      key={`${reset}:${list?.nativeKey ?? ""}`}
+      {...props}
+      text={list.text}
+      onTaskListItemPress={(index, checked, _rendered, firstLine) => {
+        if (composerDraftKey(threadRef) !== key) return;
+        const next = list.native(readComposerDraft(key).text, index, checked, firstLine);
+        if (next !== null) queueComposerDraft(threadRef, next, "append");
+        else setReset((n) => n + 1);
+      }}
+    />
   );
 }

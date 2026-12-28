@@ -751,6 +751,9 @@ interface InlineAssetEntry {
  * Resolves signed server URLs and rewrites those destinations before handing the markdown to native.
  */
 function InlineResolvedMarkdown(props: {
+  readonly onTaskListItemPress?:
+    | ((index: number, checked: boolean, text: string, firstLine?: number) => void)
+    | undefined;
   readonly text: string;
   readonly streaming?: boolean | undefined;
   readonly environmentId: EnvironmentId;
@@ -799,6 +802,7 @@ function InlineResolvedMarkdown(props: {
       ))}
       <Markdown
         text={rewrittenText}
+        onTaskListItemPress={props.onTaskListItemPress}
         streaming={props.streaming}
         onLinkPress={props.onLinkPress}
         linkMenusJson={props.linkMenusJson}
@@ -814,6 +818,9 @@ function InlineResolvedMarkdown(props: {
 }
 
 interface MessageMarkdownProps {
+  readonly onTaskListItemPress?:
+    | ((index: number, checked: boolean, text: string, firstLine?: number) => void)
+    | undefined;
   readonly threadRef: ScopedThreadRef;
   readonly text: string;
   readonly streaming?: boolean;
@@ -1071,6 +1078,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
     return (
       <InlineResolvedMarkdown
         text={videoLinks?.text ?? text}
+        onTaskListItemPress={props.onTaskListItemPress}
         streaming={props.streaming}
         environmentId={threadRef.environmentId}
         inlineAssets={inlineAssets}
@@ -1089,6 +1097,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
   return (
     <Markdown
       text={videoLinks?.text ?? text}
+      onTaskListItemPress={props.onTaskListItemPress}
       streaming={props.streaming}
       onLinkPress={openInlineLink}
       linkMenusJson={linkMenusJson}

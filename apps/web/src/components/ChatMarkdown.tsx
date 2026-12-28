@@ -275,6 +275,7 @@ interface ChatMarkdownProps {
   threadRef?: ScopedThreadRef | undefined;
   pullRequestPanelRef?: ScopedThreadRef | undefined;
   environmentId?: EnvironmentId | undefined;
+  taskLabels?: ReadonlyMap<number, string> | undefined;
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
   isStreaming?: boolean;
   /** Identifies a reply to keep its blocks on completion and avoid replaying the fade on remount. */
@@ -756,6 +757,7 @@ function useChatMarkdownState(
     threadRef,
     pullRequestPanelRef,
     environmentId: explicitEnvironmentId,
+    taskLabels,
     onTaskListChange,
     isStreaming = false,
     previewMarkdownFences = false,
@@ -1393,6 +1395,7 @@ function useChatMarkdownState(
     previewMarkdownFences,
     linkTargetPreference,
     markdownFileLinkMetaByHref,
+    taskLabels,
     onTaskListChange,
     onUseArtifactTemplate,
     onRunShellCommand,
@@ -1584,9 +1587,14 @@ const CHAT_MARKDOWN_COMPONENTS = {
   },
   input: function MarkdownInput({ node, type, checked, disabled: _disabled, ...props }) {
     const gt = useGT();
-    const { onTaskListChange } = use(ChatMarkdownRendererContext);
+    const { onTaskListChange, taskLabels } = use(ChatMarkdownRendererContext);
     const markerOffset = node?.position?.start.offset;
-    if (type !== "checkbox" || !onTaskListChange || markerOffset === undefined) {
+    if (
+      type !== "checkbox" ||
+      !onTaskListChange ||
+      markerOffset === undefined ||
+      (taskLabels && !taskLabels.has(markerOffset))
+    ) {
       return (
         <input
           {...props}
@@ -1602,7 +1610,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         {...props}
         type="checkbox"
         name="markdown-task"
-        aria-label={gt`Toggle task`}
+        aria-label={taskLabels?.get(markerOffset) ?? gt`Toggle task`}
         checked={checked === true}
         onChange={(event) => {
           onTaskListChange({ markerOffset, checked: event.currentTarget.checked });

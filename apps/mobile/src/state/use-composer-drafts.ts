@@ -1,3 +1,4 @@
+import { citationLinks } from "@t3tools/shared/assistantCitations";
 import { withoutVoiceReferences } from "@t3tools/client-runtime/user-message";
 import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg } from "gt-react-native";
@@ -2367,4 +2368,10 @@ export function useStickyComposerModelSelection(): ModelSelection | null {
     ensureComposerDraftsLoaded();
   }, []);
   return selection;
+}
+
+export function useListCitations(key: string | null) {
+  return useAtomValue(key ? composerDraftAtom(key) : EMPTY_DRAFT_ATOM, (draft) =>
+    citationLinks(draft.text),
+  );
 }

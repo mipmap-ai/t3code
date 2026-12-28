@@ -685,16 +685,15 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
   };
 
   const removeOnCancel = commentTarget?.removeOnCancel;
-  const onRemove = () => {
-    if (!removeOnCancel) return;
+  const onRemove = (spaces: CitationInsertedSpaces) => {
     const pos = nodePos();
     if (pos === null) return;
     const { doc } = editor.state;
     const current = doc.nodeAt(pos);
     if (!current) return;
     const end = pos + current.nodeSize;
-    const from = removeOnCancel.before && doc.textBetween(pos - 1, pos) === " " ? pos - 1 : pos;
-    const to = removeOnCancel.after && doc.textBetween(end, end + 1) === " " ? end + 1 : end;
+    const from = spaces.before && doc.textBetween(pos - 1, pos) === " " ? pos - 1 : pos;
+    const to = spaces.after && doc.textBetween(end, end + 1) === " " ? end + 1 : end;
     // A read-only composer (dictation) can still receive a new citation, so Cancel must undo it.
     const chain = editor.chain();
     (editor.isEditable ? chain.focus() : chain).deleteRange({ from, to }).run();
@@ -760,7 +759,10 @@ function ComposerCitationNodeView({ node, editor, getPos }: NodeViewProps) {
               open ? resolveAssistantCitationOccurrence(editor.state.doc, citeKey) : undefined,
             );
           },
-          ...(removeOnCancel ? { onCancel: onRemove } : {}),
+          ...(removeOnCancel ? { onCancel: () => onRemove(removeOnCancel) } : {}),
+          onRemove: () => {
+            if (editor.isEditable) onRemove({ before: false, after: true });
+          },
           onSave: onSaveComment,
           onDraftChange: (comment) => commentContext.onDraftChange(citeKey, comment),
           onSaveAndSend: (comment) => {

@@ -1,3 +1,12 @@
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { assistantList } from "./assistantList.ts";
+import {
+  serializeAssistantCitation,
+  withAssistantCitationComment,
+  collectAssistantCitations,
+  expandAssistantCitationsForProvider,
+} from "./assistantCitations.ts";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import { markdownTaskMarkerOffset } from "./markdownTaskList.ts";
@@ -67,5 +76,50 @@ describe("markdownTaskMarkerOffset", () => {
       const attachment = similar.replace("Similar<br>different", label);
       expect(markdownTaskMarkerOffset(attachment, 1, "Similar \uFFFC", true)).toBeNull();
     }
+  });
+});
+
+describe("assistant list selection", () => {
+  const source = {
+    environmentId: EnvironmentId.make("env"),
+    threadId: ThreadId.make("thread"),
+    messageId: MessageId.make("reply"),
+  };
+  it("sends only checked items with the next request and resets with the draft", () => {
+    const prepare = assistantList("- Install\n- **Configure**\n- Deploy", source)!;
+    const first = prepare("").toggle("do those", 2, true)!;
+    const both = prepare(first).native(first, 2, true)!;
+    expect(collectAssistantCitations(both).map((c) => c.citation.text)).toEqual([
+      "Install",
+      "Deploy",
+    ]);
+    const one = prepare(both).native(both, 0, false)!;
+    const sent = expandAssistantCitationsForProvider(one);
+    expect(sent).toContain("do those");
+    expect(sent).toContain("Deploy");
+    expect(sent).not.toMatch(/Install|Configure/);
+    expect(prepare("").text).not.toContain("[x]");
+  });
+  it("uses the tapped block after an image, even with identical linked labels and a comment", () => {
+    const prepare = assistantList(
+      "- [Docs](https://example.org)\n\n![pic](image.png)\n\n- [Docs](https://example.org)",
+      source,
+    )!;
+    const draft = prepare("").native("", 0, true, 4)!;
+    const { citation } = collectAssistantCitations(draft)[0]!;
+    expect(citation.text).toContain("https://example.org");
+    const commented = serializeAssistantCitation(withAssistantCitationComment(citation, "expand"));
+    expect(prepare(commented).text).toMatch(/^- \[ \] .*\n\n.*\n\n- \[x\]/);
+    expect(prepare(commented).native(commented, 0, false, 4)).toBe("");
+  });
+  it("keeps duplicate labels independent and skips code, tasks, quotes and numbers", () => {
+    const prepare = assistantList(
+      "- Same\n- Same\n\n1. Step\n\n> - Quote\n\n- [x] Done\n\n```\n- code\n```",
+      source,
+    )!;
+    const draft = prepare("").native("", 1, true)!;
+    expect(prepare(draft).text).toBe(
+      "- [ ] Same\n- [x] Same\n\n1. Step\n\n> - Quote\n\n- [x] Done\n\n```\n- code\n```",
+    );
   });
 });

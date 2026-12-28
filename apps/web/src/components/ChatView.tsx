@@ -4475,6 +4475,11 @@ export default function ChatView(props: ChatViewProps) {
             >
               <WorkspaceMutationIdContext value={workspaceMutationId}>
                 <ThreadTimeline
+                  listDraftTarget={
+                    canOperateThread && !isProviderSubagent && !pendingUserInputs.length
+                      ? composerDraftTarget
+                      : null
+                  }
                   turnNavigationRef={turnNavigationRef}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}

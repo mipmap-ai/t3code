@@ -2224,6 +2224,17 @@ code {
   vertical-align: middle;
 }
 
+.assistant-list input[name="markdown-task"] {
+  cursor: pointer;
+  width: 1.1em;
+  height: 1.1em;
+  accent-color: var(--sn-cyan, var(--primary));
+}
+
+.assistant-list li:has(> input[name="markdown-task"]:checked) > strong {
+  color: var(--sn-cyan, var(--primary));
+}
+
 /* Markdown assumes inline images — GitHub comments lay button images out in a row — and the
    Tailwind preflight's block-level img would stack them one per line. */
 .chat-markdown img {
