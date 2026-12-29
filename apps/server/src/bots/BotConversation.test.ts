@@ -385,6 +385,45 @@ describe("BotConversation background continuations", () => {
     }).pipe(Effect.provide(testLayer), Effect.scoped),
   );
 
+  it.effect("delivers the answer to a Bot's question in a thread that has run it", () =>
+    Effect.gen(function* () {
+      yield* seedBot;
+      const conversation = yield* BotConversation.make;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+
+      // The shape the server dispatches when a question outlived its turn.
+      const answer = (threadId: ThreadId) =>
+        Effect.gen(function* () {
+          const messageId = MessageId.make(`async-answer:${threadId}`);
+          const committed = yield* awaitMessage(threadId, messageId);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`answer:${threadId}`),
+            threadId,
+            messageId,
+            text: "May I continue?\nYes",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "server",
+            dispatchMode: { type: "queue_after_active" },
+          });
+          yield* Fiber.join(committed);
+          return yield* turnInputs(threadId, messageId);
+        });
+
+      const job = yield* answer(jobThreadId);
+      const turn = yield* conversation.resolveBotTurn(job.thread, job.run, job.message);
+      assert.equal(turn?.kind, "job");
+
+      // A Bot chat that never ran the Bot cannot have been asked anything by it.
+      const chat = yield* answer(chatThreadId);
+      const exit = yield* Effect.exit(
+        conversation.resolveBotTurn(chat.thread, chat.run, chat.message),
+      );
+      assert.deepEqual(rejection(exit), ["Bot chat accepts direct text messages only."]);
+    }).pipe(Effect.provide(testLayer), Effect.scoped),
+  );
+
   it.effect("steers only the job's own wake into a running Bot job", () =>
     Effect.gen(function* () {
       yield* seedBot;

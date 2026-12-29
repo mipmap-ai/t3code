@@ -139,6 +139,26 @@ export function isDirectUserInitiatedMessage(
   );
 }
 
+/**
+ * The reply to a question the thread's agent asked after its turn moved on. The server sends it as
+ * the next prompt, so it has no web or mobile source, unlike a message typed into the composer.
+ */
+function isBotQuestionAnswer(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "id" | "role" | "createdBy" | "creationSource" | "scheduledTaskId" | "context"
+  >,
+): boolean {
+  return (
+    message.id.startsWith("async-answer:") &&
+    message.role === "user" &&
+    message.createdBy === "user" &&
+    message.creationSource === "server" &&
+    message.scheduledTaskId === undefined &&
+    message.context?.guest === undefined
+  );
+}
+
 // Work a job's own agent started (background commands, delegated children, its watches and
 // questions, restart/usage-limit resumes, idle compaction) reports back as server messages.
 export function isBotJobContinuation(
@@ -283,7 +303,7 @@ export const make = Effect.gen(function* () {
       const continuing = isBotJobContinuation(message);
       const keepWorking =
         continuing && message.creationSource === "server" && message.id.startsWith("keep-working:");
-      if (job && (direct || keepWorking)) {
+      if (job && (direct || keepWorking || isBotQuestionAnswer(message))) {
         // An earlier turn already gave this provider session the Bot's instructions. A session
         // opened by a provider switch or /clear, or rolled back to its start, has none yet.
         const [known] = yield* sql`
