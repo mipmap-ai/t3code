@@ -159,7 +159,12 @@ export interface MarkdownProps {
   /** An image drawn inside the native renderer tapped; falls back to `onLinkPress`. */
   readonly onImagePress?: (url: string) => void;
   /** Called when a GFM task-list checkbox is toggled. */
-  readonly onTaskListItemPress?: (index: number, checked: boolean, text: string) => void;
+  readonly onTaskListItemPress?: (
+    index: number,
+    checked: boolean,
+    text: string,
+    firstLine?: number,
+  ) => void;
   /** Active native block slots (`{ [slotId]: heightPt }`) and layout callback. */
   readonly blockSlotsJson?: string;
   readonly onBlockSlotsLayout?: (layoutJson: string) => void;
@@ -238,7 +243,12 @@ export const Markdown = memo(function Markdown(props: MarkdownProps) {
             variant={props.variant}
             windowsDrivePaths={props.windowsDrivePaths}
             onImagePress={props.onImagePress}
-            onTaskListItemPress={props.onTaskListItemPress}
+            onTaskListItemPress={
+              props.onTaskListItemPress
+                ? (index, checked, text) =>
+                    props.onTaskListItemPress?.(index, checked, text, part.line)
+                : undefined
+            }
             blockSlotsJson={props.blockSlotsJson}
             onBlockSlotsLayout={props.onBlockSlotsLayout}
           />
@@ -264,7 +274,7 @@ const MarkdownText = memo(function MarkdownText(props: {
   readonly windowsDrivePaths?: boolean | undefined;
   readonly onImagePress?: ((url: string) => void) | undefined;
   readonly onTaskListItemPress?:
-    | ((index: number, checked: boolean, text: string) => void)
+    | ((index: number, checked: boolean, text: string, firstLine?: number) => void)
     | undefined;
   readonly blockSlotsJson?: string | undefined;
   readonly onBlockSlotsLayout?: ((layoutJson: string) => void) | undefined;

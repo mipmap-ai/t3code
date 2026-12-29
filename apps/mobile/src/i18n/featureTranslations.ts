@@ -279,6 +279,21 @@ const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
       zh: () => require("./features/auto-environment/zh.json"),
     },
   },
+  {
+    feature: "sidebar-media",
+    load: {
+      de: () => require("./features/sidebar-media/de.json"),
+      es: () => require("./features/sidebar-media/es.json"),
+      fr: () => require("./features/sidebar-media/fr.json"),
+      ja: () => require("./features/sidebar-media/ja.json"),
+      ko: () => require("./features/sidebar-media/ko.json"),
+      pl: () => require("./features/sidebar-media/pl.json"),
+      "pt-BR": () => require("./features/sidebar-media/pt-BR.json"),
+      ru: () => require("./features/sidebar-media/ru.json"),
+      sv: () => require("./features/sidebar-media/sv.json"),
+      zh: () => require("./features/sidebar-media/zh.json"),
+    },
+  },
 ];
 
 function compareStrings(left: string, right: string): number {

@@ -1,15 +1,28 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
+import {
+  type AuthEnvironmentScope,
+  mcpClientScopes,
+  sessionGrantsScope,
+} from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 const persisted = vi.hoisted(() => ({ title: "" }));
 const openMenu = vi.hoisted(() => vi.fn());
 const updateSettings = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" as const })));
-const favoritesState = vi.hoisted(() => ({ entries: {} as Record<string, true> }));
+const favoritesState = vi.hoisted(() => ({ entries: {} as Record<string, true>, denied: false }));
 vi.mock(import("../../state/session"), async (importOriginal) => ({
   ...(await importOriginal()),
   useEnvironmentScope: () => true,
+  useEnvironmentScopeDenied: (_, scope: AuthEnvironmentScope) =>
+    !sessionGrantsScope(
+      {
+        authenticated: true,
+        permissions: mcpClientScopes(favoritesState.denied ? "approval-required" : "full-access"),
+      },
+      scope,
+    ),
   readEnvironmentScope: () => true,
 }));
 vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) => ({
@@ -31,9 +44,6 @@ vi.mock(import("../../state/server"), async (importOriginal) => {
     serverEnvironment: {
       ...original.serverEnvironment,
       threadFavoritesAtom: () => Atom.make(() => favoritesState.entries),
-      updateSettings: Object.assign(original.serverEnvironment.updateSettings, {
-        permissionAtom: () => Atom.make(true),
-      }),
     },
   };
 });
@@ -165,4 +175,19 @@ it("does not open the current thread's menu when the parent is right-clicked", a
     .getByRole("button", { name: "Thread actions for Child thread" })
     .click({ button: "right" });
   expect(openMenu).toHaveBeenLastCalledWith("thread");
+it("keeps a star across remounts without writing a restricted host's settings", async () => {
+  updateSettings.mockClear();
+  favoritesState.entries = {};
+  favoritesState.denied = true;
+  try {
+    await using screen = await render(header("Remote thread"));
+    await screen.getByRole("button", { name: "Add to favorites" }).click();
+    expect(updateSettings).not.toHaveBeenCalled();
+    await screen.rerender(header("Remote thread", "reopened"));
+    await screen.getByRole("button", { name: "Remove from favorites" }).click();
+    await expect.element(screen.getByRole("button", { name: "Add to favorites" })).toBeVisible();
+    expect(updateSettings).not.toHaveBeenCalled();
+  } finally {
+    favoritesState.denied = false;
+  }
 });

@@ -1,5 +1,7 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
+import { AssistantListMarkdown, ListDraftTarget, ListSummary } from "./chat/AssistantListMarkdown";
+import { useComposerDraftStore } from "../composerDraftStore";
 import { readAloudText } from "@t3tools/shared/read-aloud";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type ReactElement } from "react";
@@ -892,6 +894,41 @@ describe("ChatMarkdown workspace file opens", () => {
     environmentId: EnvironmentId.make("workspace"),
     threadId: ThreadId.make("thread"),
   };
+
+  it("reviews checked reply items without editing the composer", async () => {
+    setup();
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(threadRef, "do those");
+    onTestFinished(() => store.setPrompt(threadRef, ""));
+    await using screen = await render(
+      <ListDraftTarget value={threadRef}>
+        <AssistantListMarkdown
+          messageId={MessageId.make("ideas")}
+          threadRef={threadRef}
+          cwd="/tmp/project"
+          text={"- Install\n- **Configure**\n- Deploy"}
+        />
+        <ListSummary target={threadRef} />
+      </ListDraftTarget>,
+    );
+    const boxes = () =>
+      screen.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    expect(boxes()).toHaveLength(3);
+    await userEvent.click(boxes()[1]!);
+    await vi.waitFor(() => expect(boxes()[1]!.checked).toBe(true));
+    expect(store.getComposerDraft(threadRef)!.prompt).toBe("do those");
+    const summary = () =>
+      screen.container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(summary().textContent).toContain("1 selected");
+    await userEvent.click(summary());
+    expect(
+      screen.container.querySelector("ul:not(.contains-task-list):last-child")?.textContent,
+    ).toBe("Configure");
+    await userEvent.click(screen.container.querySelector("li strong")!);
+    await vi.waitFor(() => expect(summary()).toBeNull());
+    expect(store.getComposerDraft(threadRef)!.prompt).toBe("do those");
+    await vi.waitFor(() => expect(boxes()[1]!.checked).toBe(false));
+  });
 
   it("opens a path from markdown rendered in another checkout under that checkout", async () => {
     setup();

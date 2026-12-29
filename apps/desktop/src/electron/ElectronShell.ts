@@ -21,6 +21,9 @@ const REMOTE_EDITOR_PROTOCOLS = new Set(
   }),
 );
 
+const isSpotifySearchUrl = (url: URL) =>
+  url.protocol === "spotify:" && /^search:[^:/]+$/.test(url.pathname) && !url.search && !url.hash;
+
 // "Use T3 Code in another app" opens these apps (apps/web/src/components/mcp/mcpApps.ts). Match
 // each exact link shape the wizard sends, never a whole scheme.
 const isAppLaunchUrl = (url: URL) =>
@@ -58,6 +61,7 @@ export function parseSafeExternalUrl(rawUrl: unknown): Option.Option<string> {
     const url = new URL(rawUrl);
     return SAFE_WEB_PROTOCOLS.has(url.protocol) ||
       isAppLaunchUrl(url) ||
+      isSpotifySearchUrl(url) ||
       isRemoteEditorUrl(url) ||
       isLocalEditorFileUrl(url)
       ? Option.some(url.href)

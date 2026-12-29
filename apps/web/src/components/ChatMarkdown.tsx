@@ -300,6 +300,7 @@ interface ChatMarkdownProps {
   pullRequestPanelRef?: ScopedThreadRef | undefined;
   projectId?: ProjectId | undefined;
   environmentId?: EnvironmentId | undefined;
+  taskLabels?: ReadonlyMap<number, string> | undefined;
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
   isStreaming?: boolean;
   /** Identifies a reply to keep its blocks on completion and avoid replaying the fade on remount. */
@@ -764,6 +765,7 @@ function useChatMarkdownState(
     pullRequestPanelRef,
     projectId,
     environmentId: explicitEnvironmentId,
+    taskLabels,
     onTaskListChange,
     isStreaming = false,
     previewMarkdownFences = false,
@@ -1393,6 +1395,7 @@ function useChatMarkdownState(
     previewMarkdownFences,
     linkTargetPreference,
     markdownFileLinkMetaByHref,
+    taskLabels,
     onTaskListChange,
     onUseArtifactTemplate,
     onRunShellCommand,
@@ -1567,9 +1570,30 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
   },
   li: function MarkdownListItem({ node: _node, children, ...props }) {
-    const { skills, threadRef, environmentId } = use(ChatMarkdownRendererContext);
+    const { skills, threadRef, environmentId, taskLabels } = use(ChatMarkdownRendererContext);
     return (
-      <li {...props}>
+      <li
+        {...props}
+        onClick={
+          taskLabels
+            ? (event) => {
+                const target = event.target;
+                if (
+                  !(target instanceof Element) ||
+                  target.closest("li") !== event.currentTarget ||
+                  target.closest("a,button,input,summary,[role=button]") ||
+                  !window.getSelection()?.isCollapsed
+                )
+                  return;
+                event.currentTarget
+                  .querySelector<HTMLInputElement>(
+                    ':scope > input[name="markdown-task"],:scope > p:first-child > input[name="markdown-task"]',
+                  )
+                  ?.click();
+              }
+            : undefined
+        }
+      >
         {renderSkillInlineMarkdownChildren(children, skills, threadRef, environmentId)}
       </li>
     );
@@ -1592,9 +1616,14 @@ const CHAT_MARKDOWN_COMPONENTS = {
   },
   input: function MarkdownInput({ node, type, checked, disabled: _disabled, ...props }) {
     const gt = useGT();
-    const { onTaskListChange } = use(ChatMarkdownRendererContext);
+    const { onTaskListChange, taskLabels } = use(ChatMarkdownRendererContext);
     const markerOffset = node?.position?.start.offset;
-    if (type !== "checkbox" || !onTaskListChange || markerOffset === undefined) {
+    if (
+      type !== "checkbox" ||
+      !onTaskListChange ||
+      markerOffset === undefined ||
+      (taskLabels && !taskLabels.has(markerOffset))
+    ) {
       return (
         <input
           {...props}
@@ -1610,7 +1639,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         {...props}
         type="checkbox"
         name="markdown-task"
-        aria-label={gt`Toggle task`}
+        aria-label={taskLabels?.get(markerOffset) ?? gt`Toggle task`}
         checked={checked === true}
         onChange={(event) => {
           onTaskListChange({ markerOffset, checked: event.currentTarget.checked });
@@ -2519,8 +2548,9 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
             null
           );
         }
-        case "p":
         case "li":
+          return onTaskListChange !== undefined || hastTextHasChip(node, skills);
+        case "p":
           return hastTextHasChip(node, skills);
         default:
           return false;

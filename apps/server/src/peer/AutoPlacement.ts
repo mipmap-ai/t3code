@@ -19,6 +19,7 @@ import { billingOf, keepsBilling } from "@t3tools/shared/providerBilling";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -266,6 +267,26 @@ const orRuledOut = <A>(
     Effect.orElseSucceed(() => undefined),
   );
 
+/** Names are portable across checkouts. Only ordinary directories can be matched this way. */
+export const dataFolderNames = Effect.fn("AutoPlacement.dataFolderNames")(function* (
+  fs: FileSystem.FileSystem,
+  project: Project,
+) {
+  const folders = project.trackedFolders ?? [];
+  const names = folders.map((folder) => folder.name).sort();
+  if (new Set(names).size !== names.length || folders.some((folder) => folder.discovered))
+    return undefined;
+  const available = yield* Effect.forEach(
+    folders,
+    ({ path }) =>
+      Effect.gen(function* () {
+        return (yield* fs.stat(path)).type === "Directory" && !(yield* fs.exists(`${path}/.git`));
+      }).pipe(Effect.orElseSucceed(() => false)),
+    { concurrency: 8 },
+  );
+  return available.every(Boolean) ? names : undefined;
+});
+
 /** What another machine has to match to run the work as this one would. */
 interface WorkHere {
   readonly provider: ServerProvider;
@@ -273,6 +294,7 @@ interface WorkHere {
   readonly billing: ProviderBilling | null;
   readonly repository?: {
     readonly identity: RepositoryIdentity;
+    readonly dataFolders?: ReadonlyArray<string>;
     readonly path: string;
     readonly baseRef?: string;
   };
@@ -367,7 +389,8 @@ const make = Effect.gen(function* () {
     const root = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
     const repository = { identity, path: pathInRepository(root, identity) };
     if (baseRef === undefined) return repository;
-    if (project.trackedFolders !== undefined && project.trackedFolders.length > 0) {
+    const dataFolders = yield* dataFolderNames(fileSystem, project);
+    if (dataFolders === undefined) {
       return yield* cannotTake("Its worktree also holds repositories that may differ elsewhere.");
     }
     const remote = yield* git.resolveWorktreeBaseRemote({ cwd, refName: baseRef });
@@ -381,7 +404,7 @@ const make = Effect.gen(function* () {
     if (fetched === null) {
       return yield* cannotTake("The branch it starts from is not published for other machines.");
     }
-    return { ...repository, baseRef: fetched.remoteRefName };
+    return { ...repository, dataFolders, baseRef: fetched.remoteRefName };
   });
 
   const describeHere = Effect.fn("AutoPlacement.describeHere")(function* (work: Work) {
@@ -463,6 +486,25 @@ const make = Effect.gen(function* () {
     if (project === undefined || others.length > 0) {
       return yield* cannotTake("It does not have exactly one project with this repository.");
     }
+    const required = here.repository.dataFolders;
+    if (required?.length) {
+      const peer = yield* forwarding.call(
+        scope,
+        ProjectToolkit.tools.t3_project_read,
+        environmentId,
+        {
+          projectId: project.id,
+        },
+      );
+      const available = peer.dataFolderNames;
+      if (
+        available === undefined ||
+        required.length !== available.length ||
+        required.some((name, i) => name !== available[i])
+      ) {
+        return yield* cannotTake("The project does not have the same data folders.");
+      }
+    }
     return {
       ...destination,
       projectId: project.id,
@@ -480,39 +522,41 @@ const make = Effect.gen(function* () {
         Effect.map((current) => current.neverAuto === true),
         Effect.orElseSucceed(() => false),
       );
-      const now = yield* Clock.currentTimeMillis;
-      while (settling.length > 0 && settling[0]!.until <= now) settling.shift();
-      const ranked = rankMachines(
-        here,
-        linked,
-        (id) => settling.filter(({ environmentId }) => environmentId === id).length,
-        neverAuto,
-      );
-      // Read once, and only when another machine is about to be asked.
       const describedHere = yield* Effect.cached(
         orRuledOut(scope.environmentId, DESCRIBE_TIMEOUT, describeHere(work)),
       );
-      for (const environmentId of ranked) {
-        // Held before asking, so work placed together spreads out.
+      // A peer may take seconds to decline. Other projects can claim the next machine meanwhile.
+      const remaining = new Map(linked.map((machine) => [machine.environmentId, machine]));
+      while (true) {
+        const now = yield* Clock.currentTimeMillis;
+        while (settling.length > 0 && settling[0]!.until <= now) settling.shift();
+        const environmentId = rankMachines(
+          here,
+          [...remaining.values()],
+          (id) => settling.filter(({ environmentId }) => environmentId === id).length,
+          neverAuto,
+        )[0]!;
         const hold = { environmentId, until: now + SETTLING_MS };
         settling.push(hold);
-        const machine = linked.find((candidate) => candidate.environmentId === environmentId);
-        // The ranking ends with this machine.
+        const machine = remaining.get(environmentId);
         if (machine === undefined) return undefined;
-        const described = yield* describedHere;
-        const accepted =
-          described === undefined
-            ? undefined
-            : yield* orRuledOut(
-                environmentId,
-                ACCEPT_TIMEOUT,
-                accept(scope, machine, work, described),
-              );
+        remaining.delete(environmentId);
+        const accepted = yield* describedHere.pipe(
+          Effect.flatMap((described) =>
+            described === undefined
+              ? Effect.undefined
+              : orRuledOut(environmentId, ACCEPT_TIMEOUT, accept(scope, machine, work, described)),
+          ),
+          Effect.onExit((exit) =>
+            Effect.sync(() => {
+              if (Exit.isSuccess(exit) && exit.value !== undefined) return;
+              const held = settling.indexOf(hold);
+              if (held !== -1) settling.splice(held, 1);
+            }),
+          ),
+        );
         if (accepted !== undefined) return accepted;
-        const held = settling.indexOf(hold);
-        if (held !== -1) settling.splice(held, 1);
       }
-      return undefined;
     },
   );
 

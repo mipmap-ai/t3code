@@ -12,7 +12,8 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { readAloudController } from "../read-aloud/playback";
 import { ReadAloudButton } from "../read-aloud/ReadAloudButton";
-import { ReadAloudMarkdownText } from "../read-aloud/ReadAloudMarkdownText";
+import { AssistantListText } from "./AssistantListText";
+import type { ListSource } from "@t3tools/shared/assistantList";
 import {
   markReadAloudUserScroll,
   readAloudFeedScrolled,
@@ -1504,6 +1505,7 @@ function useFileLinkCheckpoints(
 const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly markdown: string;
   readonly environmentId: EnvironmentId;
+  readonly selectableList?: boolean;
   readonly citationSource?: Pick<AssistantCitation, "threadId" | "messageId">;
   readonly onCopyThought?: () => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
@@ -1564,6 +1566,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   return (
     <>
       <AssistantMarkdownBlocks
+        listSource={
+          props.selectableList && props.citationSource && props.onCiteAssistantText
+            ? { environmentId: props.environmentId, ...props.citationSource }
+            : undefined
+        }
         markdown={liveMarkdown}
         onCopyThought={props.onCopyThought}
         onCiteText={
@@ -1633,6 +1640,8 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
 
 // Folds split first, so an artifact card inside a fold stays inside it.
 function AssistantMarkdownBlocks(props: {
+  readonly baseOffset?: number;
+  readonly listSource: ListSource | undefined;
   readonly markdown: string;
   readonly citationPath?: string;
   readonly onCiteText?: (text: string, path: string) => void;
@@ -1674,6 +1683,7 @@ function AssistantMarkdownBlocks(props: {
         >
           <AssistantMarkdownBlocks
             {...props}
+            baseOffset={(props.baseOffset ?? 0) + block.sourceOffset}
             markdown={block.body}
             definitions={definitions}
             citationPath={`${props.citationPath ?? ""}${blockIndex}/`}
@@ -1708,14 +1718,14 @@ function AssistantMarkdownBlocks(props: {
         ...props.linkHandlers,
         renderImage: props.renderImage,
       };
-      return props.readAloud ? (
-        <ReadAloudMarkdownText
+      return (
+        <AssistantListText
           key={`markdown:${offset}`}
           {...markdownProps}
+          baseOffset={(props.baseOffset ?? 0) + offset}
+          source={props.listSource}
           readAloud={props.readAloud}
         />
-      ) : (
-        <SelectableMarkdownText key={`markdown:${offset}`} {...markdownProps} />
       );
     });
   });
@@ -2286,6 +2296,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       {renderedText.trim().length > 0 ? (
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
+            selectableList={!message.streaming}
             markdown={shownMarkdown}
             environmentId={props.environmentId}
             citationSource={{ threadId: props.threadId, messageId: message.id }}
@@ -2603,6 +2614,7 @@ function renderFeedEntry(
       <View className="mb-1 px-1">
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
+            selectableList
             markdown={entry.text}
             environmentId={props.environmentId}
             citationSource={{ threadId: props.threadId, messageId: MessageId.make(entry.itemId) }}

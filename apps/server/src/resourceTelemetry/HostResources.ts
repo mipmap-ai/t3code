@@ -43,6 +43,7 @@ import { Autopilot } from "./Autopilot.ts";
 import * as Config from "../config.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
+import { sidebarMediaStream } from "../musicVisualizer/sidebarMedia.ts";
 import { PlacementHistory } from "./PlacementHistory.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
 
@@ -53,6 +54,7 @@ export class HostResources extends Context.Service<
     readonly read: Effect.Effect<HostResourcesSnapshot>;
     /** Changes only; samples while someone listens. */
     readonly pressure: Stream.Stream<HostPressure>;
+    readonly sidebar?: Stream.Stream<HostPressure>;
     /** The latest pressure, sampling once when nobody listens. */
     readonly readPressure: Effect.Effect<HostPressure>;
   }
@@ -1494,7 +1496,12 @@ const make = Effect.fn("makeHostResources")(function* () {
       return { ...host, autopilot: load, history: history.snapshot };
     }),
   );
-  return HostResources.of({ read, pressure, readPressure, autopilot });
+  const sidebar = yield* Stream.zipLatestWith(
+    pressure,
+    sidebarMediaStream(platform, spawner, hostEnv),
+    (sample, nowPlaying) => (nowPlaying.length ? { ...sample, nowPlaying } : sample),
+  ).pipe(Stream.share({ capacity: 1, strategy: "sliding", replay: 1 }));
+  return HostResources.of({ read, pressure, sidebar, readPressure, autopilot });
 });
 
 export const layer = Layer.effect(HostResources, make());

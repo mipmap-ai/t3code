@@ -1,4 +1,12 @@
 import {
+  playbackAppUrl,
+  playbackLabel,
+  playbackTimeline,
+  playbackUrl,
+  spotifyPlayback,
+} from "../sidebarMedia.ts";
+import { CALM_HOST_PRESSURE } from "@t3tools/contracts/resourceTelemetry";
+import {
   compactProviderModelCapabilities,
   type ServerConfig,
   type ServerConfigStreamEvent,
@@ -74,6 +82,53 @@ describe("applyServerConfigProjection provider catalogs", () => {
   const apply = (current: ReturnType<typeof projection>, event: unknown) =>
     Option.getOrThrow(applyServerConfigProjection(current, event as ServerConfigStreamEvent)).config
       .providers[0]!;
+
+  it("shows live media on a calm host and clears it on pause", () => {
+    const item = {
+      source: "spotify" as const,
+      id: "1234567890123456789012",
+      title: "Lesson",
+      sampledAt: 1000,
+      positionMs: 45500,
+      rate: 1.5,
+    };
+    const playing = applyServerConfigProjection(projection([]), {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: { ...CALM_HOST_PRESSURE, nowPlaying: [item] },
+    });
+    const media = Option.getOrThrow(playing).config.hostPressure?.nowPlaying;
+    expect(media).toEqual([item]);
+    expect(playbackUrl(media![0]!, 4000)).toBe(
+      "https://open.spotify.com/track/1234567890123456789012#0:50",
+    );
+    const searched = { ...item, id: "Clé NTO", search: "Clé/1 NTO" };
+    expect(playbackUrl(searched, 4000)).toBe("https://open.spotify.com/search/Cl%C3%A9%2F1%20NTO");
+    expect(playbackUrl(searched, 4000, "phone")).toBe(
+      "https://open.spotify.com/search/results/Cl%C3%A9%2F1%20NTO",
+    );
+    expect(playbackAppUrl(searched)).toBe("spotify:search:Cl%C3%A9%2F1%20NTO");
+    expect(playbackLabel(item)).toBe("Lesson");
+    expect(playbackLabel({ ...item, title: "Clé/1", search: "Clé/1 NTO" })).toBe("Clé/1 - NTO");
+    expect(playbackLabel({ ...item, artist: "NTO" })).toBe("Lesson - NTO");
+    expect(playbackTimeline(item, 4000)).toBeUndefined();
+    const timed = { ...item, durationMs: 200_000 };
+    expect(playbackTimeline(timed, 4000)).toEqual({
+      elapsed: "0:50",
+      remaining: "-2:30",
+      percent: 25,
+    });
+    expect(playbackTimeline({ ...timed, rate: 0 }, 60_000)?.elapsed).toBe("0:45");
+    expect(playbackTimeline(timed, 900_000)?.remaining).toBe("-0:00");
+    const video = { ...item, source: "youtube" as const, id: "abcde123456" };
+    expect(spotifyPlayback([video, item])).toEqual([item]);
+    const stopped = applyServerConfigProjection(playing, {
+      version: 1,
+      type: "hostPressureUpdated",
+      payload: CALM_HOST_PRESSURE,
+    });
+    expect(Option.getOrThrow(stopped).config.hostPressure).toBeUndefined();
+  });
 
   it("keeps held slash commands and skills when the server sends a digest in their place", () => {
     const slashCommands = [{ name: "compact" }];

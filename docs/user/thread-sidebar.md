@@ -8,6 +8,16 @@ On web and desktop, open **Projects** beside Search. If you have multiple enviro
 
 The app remembers your choices on this device. New environments appear by default. If you hide the last environment that contains your selected project, the filter switches to **All projects**. If you uncheck every environment, the app remembers the project and restores it when you select an environment that contains it.
 
+## Continue playback from another environment
+
+Select a Spotify song under a remote machine’s name in the sidebar to open it on this device. On a Mac with a connected Spotify Premium account and the local playback helper, Ultra targets Spotify on this Mac at the other machine’s position. If the helper is unavailable, Ultra tries the Mac Spotify app directly, then opens a link or search. Other Spotify clients may start at the beginning. Your own machine is hidden. When two or more remote machines are playing, select **Now playing** to collapse or expand the list.
+
+When the desktop app starts a song directly, the highlighted row follows that machine’s next song. Select the highlighted song again to stop following without interrupting playback. Pausing or stopping Spotify on this Mac, picking another song yourself, or disconnecting also ends the session. Opening a search or link does not start a follow session.
+
+The timeline shows the time played and the time left. It follows the other machine within a few seconds when someone skips, rewinds or pauses. A paused song stays in the list for ten minutes, unless another song starts there. Disconnecting the environment removes it at once.
+
+On the Mac playing the media, detection requires the Spotify app and Automation access to it. On Linux, the server needs `playerctl` and a player that reports the media URL and position. On Windows, only Spotify is detected, in its app or in Chrome, Edge, Brave or Firefox. Windows does not share the track link. The local helper looks up the song by title and artist on Spotify. The Mac fallback and mobile apps send the title and artist to [ListenBrainz](https://listenbrainz.org) to look up the track. If ListenBrainz does not know the song, or you use another desktop app or T3 Code in a browser, a Spotify search opens instead. Another music site that reports an album in the browser also appears as Spotify. Connected clients with permission to operate threads can see the playing titles.
+
 ## Start a thread
 
 - **Web and desktop**: **New thread** opens the project picker when you have multiple open projects (unless the sidebar is filtered to one project). `Shift`-click to start in the current project. To reuse an existing worktree, choose **New thread in this worktree** from the branch toolbar.

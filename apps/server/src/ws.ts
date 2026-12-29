@@ -187,6 +187,7 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
+import { playSpotify } from "./musicVisualizer/spotifyPlayer.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
@@ -2851,7 +2852,10 @@ export const layerServerConfigWsRpc = (options: {
                   : Stream.empty;
               const hostPressureUpdates =
                 input.hostPressure === true
-                  ? hostResources.pressure.pipe(
+                  ? (currentSession.scopes.includes(AuthOrchestrationOperateScope)
+                      ? (hostResources.sidebar ?? hostResources.pressure)
+                      : hostResources.pressure
+                    ).pipe(
                       Stream.map((payload) => ({
                         version: 1 as const,
                         type: "hostPressureUpdated" as const,
@@ -4991,6 +4995,7 @@ const layerWsRpc = (
                   }),
               ),
             ),
+          [WS_METHODS.shellPlaySpotify]: playSpotify,
           [WS_METHODS.shellOpenInEditor]: (input) => externalLauncher.launchEditor(input),
           [WS_METHODS.filesystemGetMetadata]: (input) => workspaceFileSystem.getMetadata(input),
           [WS_METHODS.filesystemBrowse]: (input) =>

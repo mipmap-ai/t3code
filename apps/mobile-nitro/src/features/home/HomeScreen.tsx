@@ -1,5 +1,6 @@
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { foldSearchText } from "@t3tools/shared/path";
+import { SidebarNowPlaying } from "./SidebarNowPlaying.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentProject,
@@ -1992,6 +1993,7 @@ function ChatsContent() {
           : {})}
         railCompose
       />
+      <SidebarNowPlaying />
       {hasAnyThreads ? (
         chatsList
       ) : (

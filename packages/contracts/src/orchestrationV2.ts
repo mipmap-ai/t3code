@@ -2854,6 +2854,7 @@ export type OrchestrationV2LatestVisibleMessageSummary =
   typeof OrchestrationV2LatestVisibleMessageSummary.Type;
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
+  botId: OrchestrationV2AppThread.fields.botId,
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -2954,6 +2955,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
 export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
 
 export const OrchestrationV2ThreadShellPatch = Schema.Struct({
+  botId: Schema.optionalKey(Schema.String),
   createdBy: Schema.optionalKey(OrchestrationV2ThreadShell.fields.createdBy),
   creationSource: Schema.optionalKey(OrchestrationV2ThreadShell.fields.creationSource),
   projectId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.projectId),

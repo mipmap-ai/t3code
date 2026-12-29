@@ -1,3 +1,5 @@
+import { ListDraftTarget } from "./AssistantListMarkdown";
+import type { ComposerThreadTarget } from "../../composerDraftStore";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
@@ -26,6 +28,7 @@ export function ThreadTimeline({
   activeThreadKey,
   syncing,
   detailLoading,
+  listDraftTarget = null,
   ...timelineProps
 }: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries"> & {
   /** Null until the thread's detail may load; see resolveThreadDetailRef. */
@@ -37,6 +40,7 @@ export function ThreadTimeline({
   activeThreadKey: string | null;
   syncing: boolean;
   detailLoading: boolean;
+  listDraftTarget?: ComposerThreadTarget | null;
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const nodes = useThreadNodes(threadDetailRef);
@@ -66,7 +70,9 @@ export function ThreadTimeline({
   }, [activeThreadKey, detailLoading, entries]);
   return (
     <FileLinkOpenerContext value={openFileLinkFromChat}>
-      <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+      <ListDraftTarget value={listDraftTarget}>
+        <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+      </ListDraftTarget>
     </FileLinkOpenerContext>
   );
 }

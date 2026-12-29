@@ -1,3 +1,4 @@
+import { SidebarMediaLinks } from "../home/SidebarMediaLinks";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
@@ -245,6 +246,7 @@ export function ConnectionEnvironmentRow(props: {
         ) : null}
       </View>
 
+      <SidebarMediaLinks environmentId={props.environment.environmentId} />
       {/* Opens in place without a resize or fade: those animations held the details back for
           about half a second on slower Android phones. */}
       {props.expanded ? (

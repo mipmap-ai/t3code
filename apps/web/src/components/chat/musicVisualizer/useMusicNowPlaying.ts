@@ -1,10 +1,8 @@
 import * as Effect from "effect/Effect";
-import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { useEffect, useState } from "react";
 
-import { layerForCurrentOrigin } from "../../../environments/primary/httpLayer";
-import { resolvePrimaryEnvironmentHttpUrl } from "../../../environments/primary/target";
+import { musicVisualizerGet } from "./musicVisualizerHttp";
 import { DEFAULT_NOW_PLAYING, type MusicNowPlaying } from "./musicVisualizerTypes";
 
 const NOW_PLAYING_PATH = "/api/music-visualizer/now-playing";
@@ -34,16 +32,13 @@ function parseNowPlaying(raw: unknown): MusicNowPlaying {
   };
 }
 
-async function fetchMusicNowPlaying(signal?: AbortSignal): Promise<MusicNowPlaying> {
+export async function fetchMusicNowPlaying(signal?: AbortSignal): Promise<MusicNowPlaying> {
   const effect = Effect.gen(function* () {
-    const response = yield* HttpClient.get(resolvePrimaryEnvironmentHttpUrl(NOW_PLAYING_PATH));
+    const response = yield* musicVisualizerGet(NOW_PLAYING_PATH);
     yield* HttpClientResponse.filterStatusOk(response);
     return yield* response.json;
   });
-  const json = await Effect.runPromise(
-    effect.pipe(Effect.provide(layerForCurrentOrigin())),
-    signal ? { signal } : undefined,
-  );
+  const json = await Effect.runPromise(effect, signal ? { signal } : undefined);
   return parseNowPlaying(json);
 }
 

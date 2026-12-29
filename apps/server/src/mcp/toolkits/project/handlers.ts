@@ -59,6 +59,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { bannedModelRefusal } from "../../bannedModels.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import { dataFolderNames } from "../../../peer/AutoPlacement.ts";
 import * as AutoLaunch from "../../../peer/AutoLaunch.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
@@ -1089,7 +1090,10 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           code: "invalid_request",
           message: "The project was not found.",
         });
-      return (yield* withSavedProjectSettings)(result.value);
+      const project = (yield* withSavedProjectSettings)(result.value);
+      if (!project.trackedFolders?.length) return project;
+      const names = yield* dataFolderNames(yield* FileSystem.FileSystem, project);
+      return names === undefined ? project : { ...project, dataFolderNames: names };
     }),
   ),
   t3_project_create: McpToolAccess.writesEnvironment(

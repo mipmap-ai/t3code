@@ -1,9 +1,10 @@
-import { botColor, botThreadDisplay, isBotThread } from "@t3tools/client-runtime/bot-editor";
+import { BotAvatar } from "../chat/BotComposer";
+import { botThreadDisplay, isBotThread } from "@t3tools/client-runtime/bot-editor";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useFeatureEnabled } from "../../featureControls";
 import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
+import { useThreadFavorite } from "../../supernova/useThreadFavorite";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
@@ -1513,11 +1514,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
       dir={textDirection(thread.title)}
     >
-      {thread.title.startsWith("◇ ") ? (
-        <BotThreadTitle title={thread.title} environmentId={thread.environmentId} />
-      ) : (
-        thread.title
-      )}
+      {isBotThread(thread) ? <BotThreadTitle thread={thread} /> : thread.title}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
       ) : null}
@@ -1598,20 +1595,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     </SharedTooltipTrigger>
   ) : null;
   const favoritesEnabled = useFeatureEnabled("supernovaWorkspace");
-  const favorite = useAtomValue(
-    serverEnvironment.threadFavoritesAtom(thread.environmentId),
-    (entries) => (entries === null ? null : entries[thread.id] === true),
-  );
-  const canFavorite = useAtomValue(
-    serverEnvironment.updateSettings.permissionAtom(thread.environmentId),
-  );
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: true });
+  const { favorite, toggleFavorite } = useThreadFavorite(threadRef);
   const star =
-    favoritesEnabled && favorite !== null && (canFavorite || favorite) ? (
+    favoritesEnabled && favorite !== null ? (
       <button
         type="button"
         aria-pressed={favorite}
-        disabled={!canFavorite}
         aria-label={favorite ? gt`Remove from favorites` : gt`Add to favorites`}
         className={cn(
           "inline-flex size-5 shrink-0 items-center justify-center rounded-sm hover:bg-accent focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring",
@@ -1620,10 +1609,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation();
-          void updateSettings({
-            environmentId: thread.environmentId,
-            input: { patch: { favoriteThreads: { [thread.id]: favorite ? null : true } } },
-          });
+          toggleFavorite();
         }}
       >
         <StarIcon aria-hidden className={cn("size-3.5", favorite && "fill-current")} />
@@ -2687,11 +2673,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               )}
               dir={textDirection(thread.title)}
             >
-              {thread.title.startsWith("◇ ") ? (
-                <BotThreadTitle title={thread.title} environmentId={thread.environmentId} />
-              ) : (
-                thread.title
-              )}
+              {isBotThread(thread) ? <BotThreadTitle thread={thread} /> : thread.title}
               {isRegeneratingTitle ? (
                 <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
               ) : null}
@@ -2723,20 +2705,29 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   );
 });
 
-function BotThreadTitle({ title, environmentId }: { title: string; environmentId: EnvironmentId }) {
+function BotThreadTitle({
+  thread,
+}: {
+  thread: Pick<SidebarThreadSummary, "title" | "botId" | "environmentId">;
+}) {
+  const { title, environmentId, botId } = thread;
   const query = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  const display = botThreadDisplay(title, query.data?.bots);
+  const display = botThreadDisplay(title, query.data?.bots, botId);
   if (!display) return title;
   const { bot, topic, botName } = display;
   return (
     <>
-      <BotIcon
-        aria-hidden
-        className="me-1 inline-block size-4 align-text-bottom"
-        style={bot ? { color: botColor(bot.id) } : undefined}
-      />
+      {bot ? (
+        <BotAvatar
+          environmentId={environmentId}
+          bot={bot}
+          className="me-1 inline-block size-4 align-text-bottom"
+        />
+      ) : (
+        <BotIcon aria-hidden className="me-1 inline-block size-4 align-text-bottom" />
+      )}
       {topic ?? botName}
       {topic ? <span className="font-normal text-muted-foreground"> · {botName}</span> : null}
     </>

@@ -95,6 +95,20 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
 }
 
 describe("v2 thread shell lists", () => {
+  it("keeps a renamed Bot on its own host when thread IDs match", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const thread = { ...v2ThreadShell, title: "Producer" };
+    registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: [thread] });
+    registry.set(snapshotAtom(remoteEnvironmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...thread, botId: "studio" }],
+    });
+    expect(registry.get(threads.threadShellsAtom)).toMatchObject([
+      { environmentId, title: "Producer", botId: undefined },
+      { environmentId: remoteEnvironmentId, title: "Producer", botId: "studio" },
+    ]);
+  });
+
   it("reads a machine's threads as ungrouped while its Thread groups setting is off", () => {
     const { registry, threads, snapshotAtom, threadGroupsEnabledAtom } = makeHarness([
       environmentId,

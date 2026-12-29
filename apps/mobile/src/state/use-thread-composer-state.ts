@@ -1,3 +1,4 @@
+import { withListPicks } from "@t3tools/shared/assistantList";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
@@ -988,6 +989,18 @@ export function useThreadComposerState(input: {
       followUpDispatchMode === null &&
       !keptFullHistory &&
       resumeCompactionTokens(modelSelection, text, metadata.createdAt) !== null;
+    const selectedItems = withListPicks(threadKey, text);
+    if (selectedItems.tooLong) {
+      setThreadComposerError(
+        threadKey,
+        resolve(
+          msg(
+            "This quote would make the message too long to send. Shorten the draft or select less text.",
+          ),
+        ),
+      );
+      return null;
+    }
     const messageId = MessageId.make(metadata.messageId);
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
@@ -996,7 +1009,7 @@ export function useThreadComposerState(input: {
       threadId: selectedThreadShell.id,
       messageId,
       commandId: CommandId.make(metadata.commandId),
-      text,
+      text: selectedItems.text,
       attachments,
       context: draft.context,
       modelSelection,
@@ -1012,6 +1025,7 @@ export function useThreadComposerState(input: {
     });
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
     if (freshContext) setFreshSessionPending(threadKey, false);
+    selectedItems.commit();
     enqueuePromise.then(
       () => {
         // A toggle made while this send was in flight belongs to the next message.
@@ -1023,6 +1037,7 @@ export function useThreadComposerState(input: {
         scheduleUnusedComposerAttachmentCleanup(attachments);
       },
       (error: unknown) => {
+        selectedItems.restore();
         // Restore with uncapped append; capped merge could drop attachments added during the failed write.
         void mergeComposerDraftContent(threadKey, {
           text,

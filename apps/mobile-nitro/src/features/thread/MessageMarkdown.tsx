@@ -817,6 +817,9 @@ interface InlineAssetEntry {
  */
 function InlineResolvedMarkdown(props: {
   readonly mathScrollKey: string | undefined;
+  readonly onTaskListItemPress?:
+    | ((index: number, checked: boolean, text: string, firstLine?: number) => void)
+    | undefined;
   readonly text: string;
   readonly streaming?: boolean | undefined;
   readonly environmentId: EnvironmentId;
@@ -867,6 +870,7 @@ function InlineResolvedMarkdown(props: {
       <Markdown
         text={rewrittenText}
         mathScrollKey={props.mathScrollKey}
+        onTaskListItemPress={props.onTaskListItemPress}
         streaming={props.streaming}
         onLinkPress={props.onLinkPress}
         linkMenusJson={props.linkMenusJson}
@@ -884,6 +888,9 @@ function InlineResolvedMarkdown(props: {
 
 interface MessageMarkdownProps {
   readonly onCite?: ((text: string, start: number, end: number) => void) | undefined;
+  readonly onTaskListItemPress?:
+    | ((index: number, checked: boolean, text: string, firstLine?: number) => void)
+    | undefined;
   readonly threadRef: ScopedThreadRef;
   readonly text: string;
   readonly streaming?: boolean;
@@ -1181,6 +1188,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
       <InlineResolvedMarkdown
         mathScrollKey={mathScrollKey}
         text={videoLinks?.text ?? text}
+        onTaskListItemPress={props.onTaskListItemPress}
         streaming={props.streaming}
         environmentId={threadRef.environmentId}
         inlineAssets={inlineAssets}
@@ -1201,6 +1209,7 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
     <Markdown
       mathScrollKey={mathScrollKey}
       text={videoLinks?.text ?? text}
+      onTaskListItemPress={props.onTaskListItemPress}
       streaming={props.streaming}
       onLinkPress={openInlineLink}
       linkMenusJson={linkMenusJson}

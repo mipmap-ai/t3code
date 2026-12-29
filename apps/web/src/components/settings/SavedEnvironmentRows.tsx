@@ -1,3 +1,4 @@
+import { SidebarMediaLinks } from "../sidebar/SidebarMediaLinks";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
@@ -390,6 +391,7 @@ export function SavedBackendListRow({
       }
       below={
         <>
+          <SidebarMediaLinks environmentId={environmentId} />
           {diagnosis ? (
             <ConnectionDiagnosisSummary
               diagnosis={diagnosis}

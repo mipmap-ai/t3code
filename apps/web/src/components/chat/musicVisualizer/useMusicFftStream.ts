@@ -2,12 +2,10 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { useEffect, useEffectEvent, useRef } from "react";
 
-import { layerForCurrentOrigin } from "../../../environments/primary/httpLayer";
-import { resolvePrimaryEnvironmentHttpUrl } from "../../../environments/primary/target";
+import { musicVisualizerGet } from "./musicVisualizerHttp";
 import { BANDS } from "./musicVisualizerEngine";
 
 const FFT_STREAM_PATH = "/api/music-visualizer/fft-stream";
@@ -20,13 +18,13 @@ export interface LiveFftBufferRef {
   connected: boolean;
 }
 
-function runFftStream(
+export function runFftStream(
   buffer: LiveFftBufferRef,
   onFrame: () => void,
   signal: AbortSignal,
 ): Promise<void> {
   const streamEffect = Effect.gen(function* () {
-    const response = yield* HttpClient.get(resolvePrimaryEnvironmentHttpUrl(FFT_STREAM_PATH));
+    const response = yield* musicVisualizerGet(FFT_STREAM_PATH);
     yield* HttpClientResponse.filterStatusOk(response);
     yield* response.stream.pipe(
       Stream.decodeText(),
@@ -65,7 +63,7 @@ function runFftStream(
     );
   });
 
-  return Effect.runPromise(streamEffect.pipe(Effect.provide(layerForCurrentOrigin())), {
+  return Effect.runPromise(streamEffect, {
     signal,
   });
 }

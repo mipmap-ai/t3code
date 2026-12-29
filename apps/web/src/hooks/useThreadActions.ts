@@ -30,6 +30,7 @@ import { useRouter } from "@tanstack/react-router";
 
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { readLocalFavorites, setLocalFavorite } from "../supernova/localFavorites";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
@@ -1053,7 +1054,9 @@ export function useThreadActions() {
     const wokeAt = resolved ? threadWokeAt(resolved.thread, { now: nowIso }) : null;
     // The server holds this settle until the active run ends.
     const settlesWhenDone = resolved?.thread.runtime?.activeRunId != null;
+    const localFavorite = readLocalFavorites()[scopedThreadKey(target)];
     const isFavorite =
+      localFavorite ??
       appAtomRegistry.get(environmentServerConfigsAtom).get(target.environmentId)?.settings
         ?.favoriteThreads?.[target.threadId] === true;
     const undoPlan = ThreadUndo.planThreadUndo(
@@ -1077,13 +1080,16 @@ export function useThreadActions() {
       action.finish();
       return result;
     }
+    if (localFavorite === true && !settlesWhenDone) setLocalFavorite(target, undefined);
     if (wokeAt !== null) {
       markThreadVisited(scopedThreadKey(target), wokeAt);
     }
     showThreadUndoNotice({
       action: settlesWhenDone ? "SettleQueued" : "Settled",
       claim: action,
-      undo: settlesWhenDone ? () => unsettleThread(target) : () => runUndoPlan(target, undoPlan),
+      undo: settlesWhenDone
+        ? () => unsettleThread(target)
+        : () => runUndoPlan(target, undoPlan, localFavorite === true),
       failureTitle: msg("Failed to undo settle"),
     });
     return result;
@@ -1243,7 +1249,11 @@ export function useThreadActions() {
     return result;
   };
 
-  const runUndoPlan = (target: ScopedThreadRef, plan: ThreadUndo.ThreadUndoPlan) => {
+  const runUndoPlan = (
+    target: ScopedThreadRef,
+    plan: ThreadUndo.ThreadUndoPlan,
+    restoreLocalFavorite = false,
+  ) => {
     let cancelledOnDevice = false;
     return ThreadUndo.executeThreadUndo(
       plan,
@@ -1278,6 +1288,10 @@ export function useThreadActions() {
             return result === "skip" ? AsyncResult.success(undefined) : result;
           }
           case "favorite":
+            if (restoreLocalFavorite) {
+              setLocalFavorite(target, true);
+              return AsyncResult.success(undefined);
+            }
             return updateServerSettings({
               environmentId: target.environmentId,
               input: { patch: { favoriteThreads: { [target.threadId]: true } } },

@@ -50,8 +50,25 @@ export function diskSevereBytes(total: number) {
   return Math.min(5 * 1024 ** 3, total * 0.05);
 }
 
+export const SidebarMedia = Schema.Struct({
+  /** Older hosts still send `youtube`; clients hide it. */
+  source: Schema.Literals(["spotify", "youtube"]),
+  id: TrimmedNonEmptyString,
+  /** Set when the host cannot name the exact track; clients open a search for it instead. */
+  search: Schema.optionalKey(TrimmedNonEmptyString),
+  title: TrimmedNonEmptyString,
+  artist: Schema.optionalKey(TrimmedNonEmptyString),
+  durationMs: Schema.optionalKey(NonNegativeInt),
+  positionMs: NonNegativeInt,
+  sampledAt: NonNegativeInt,
+  /** 0 while paused. */
+  rate: Schema.Number,
+});
+export type SidebarMedia = typeof SidebarMedia.Type;
+
 /** Whether work on the machine is stalling, by cause. Busy is not stalling. */
 export const HostPressure = Schema.Struct({
+  nowPlaying: Schema.optionalKey(Schema.Array(SidebarMedia)),
   /** Additional bytes needed on the affected volume to leave elevated pressure. */
   diskRecoveryBytes: Schema.optionalKey(NonNegativeInt),
   memory: HostPressureLevel,

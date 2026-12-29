@@ -1,3 +1,4 @@
+import { ListSummary } from "./chat/AssistantListMarkdown";
 import { StatusMapHost } from "./chat/ThreadStatusMap";
 import { BotPortal, BotTyping } from "./chat/BotPortal";
 import {
@@ -4540,6 +4541,14 @@ export default function ChatView(props: ChatViewProps) {
             >
               <ThreadWorkspaceMutationIdProvider workspace={threadWorkspace}>
                 <ThreadTimeline
+                  listDraftTarget={
+                    canOperateThread &&
+                    !isProviderSubagent &&
+                    !pendingUserInputs.length &&
+                    !queuedRunEdit.isEditing
+                      ? composerDraftTarget
+                      : null
+                  }
                   turnNavigationRef={turnNavigationRef}
                   pendingApprovals={pendingApprovals}
                   heldApprovalRequestIds={heldApprovalRequestIds}
@@ -4731,6 +4740,12 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
+                    {canOperateThread &&
+                    !isProviderSubagent &&
+                    !pendingUserInputs.length &&
+                    !queuedRunEdit.isEditing ? (
+                      <ListSummary target={composerDraftTarget} />
+                    ) : null}
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}
                       onOpenThread={onOpenRelatedThreadStable}

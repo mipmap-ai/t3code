@@ -2,7 +2,6 @@ import type {
   PreparedConnection,
   PreparedHttpAuthorization,
 } from "@t3tools/client-runtime/connection";
-import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { TstackLoopsStatusResponse } from "@t3tools/contracts/tstackLoops";
 import * as Effect from "effect/Effect";
@@ -15,7 +14,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { environmentCatalog } from "../connection/catalog";
 import { layerForCurrentOrigin } from "../environments/primary/httpLayer";
 import { resolvePrimaryEnvironmentHttpUrl } from "../environments/primary/target";
-import { runtime } from "../lib/runtime";
+import { connectedGetHeaders } from "../environments/connectedHeaders";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentSession } from "../state/session";
 import type { ScopedTstackLoopRun } from "./tstackLoops.logic";
@@ -102,35 +101,6 @@ async function fetchPrimaryStatus(
   }
 }
 
-async function buildSecondaryHeaders(
-  authorization: PreparedHttpAuthorization | null,
-  url: string,
-  signal: AbortSignal,
-): Promise<Record<string, string>> {
-  if (authorization === null) {
-    return {};
-  }
-  if (authorization._tag === "Bearer") {
-    return { authorization: `Bearer ${authorization.token}` };
-  }
-  const proof = await runtime.runPromise(
-    ManagedRelay.ManagedRelayDpopSigner.pipe(
-      Effect.flatMap((signer) =>
-        signer.createProof({
-          method: "GET",
-          url,
-          accessToken: authorization.accessToken,
-        }),
-      ),
-    ),
-    { signal },
-  );
-  return {
-    authorization: `DPoP ${authorization.accessToken}`,
-    dpop: proof,
-  };
-}
-
 async function fetchSecondaryStatus(
   target: SecondaryTarget,
   signal: AbortSignal,
@@ -139,7 +109,12 @@ async function fetchSecondaryStatus(
   const base = target.httpBaseUrl.replace(/\/+$/u, "");
   const url = `${base}${STATUS_API_PATH}`;
   try {
-    const headers = await buildSecondaryHeaders(target.authorization, url, signal);
+    const headers = await connectedGetHeaders(
+      target.environmentId,
+      target.authorization,
+      url,
+      signal,
+    );
     const response = await globalThis.fetch(url, {
       method: "GET",
       headers,

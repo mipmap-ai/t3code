@@ -1,3 +1,10 @@
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { assistantList, listPicks, toggleListPick, withListPicks } from "./assistantList.ts";
+import {
+  collectAssistantCitations,
+  expandAssistantCitationsForProvider,
+} from "./assistantCitations.ts";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import { markdownTaskMarkerOffset } from "./markdownTaskList.ts";
@@ -67,5 +74,64 @@ describe("markdownTaskMarkerOffset", () => {
       const attachment = similar.replace("Similar<br>different", label);
       expect(markdownTaskMarkerOffset(attachment, 1, "Similar \uFFFC", true)).toBeNull();
     }
+  });
+});
+
+describe("assistant list selection", () => {
+  const source = {
+    environmentId: EnvironmentId.make("env"),
+    threadId: ThreadId.make("thread"),
+    messageId: MessageId.make("reply"),
+  };
+  it("sends only checked items and preserves later picks while a send is pending", () => {
+    const prepare = assistantList("- Install\n- **Configure**\n- Deploy", source)!;
+    const [a, b, c] = prepare("").parts();
+    toggleListPick("one", a!.token!);
+    toggleListPick("one", c!.token!);
+    toggleListPick("one", a!.token!);
+    expect(withListPicks("two", "do those").text).toBe("do those");
+    const command = withListPicks("one", "/compact");
+    expect(command.text).toBe("/compact");
+    command.commit();
+    const pending = withListPicks("one", "do those");
+    const sent = expandAssistantCitationsForProvider(pending.text);
+    expect(sent).toContain("do those");
+    expect(sent).toContain("Deploy");
+    expect(sent).not.toMatch(/Install|Configure/);
+    expect(prepare(listPicks("one")).text).toContain("[x] Deploy");
+    toggleListPick("one", b!.token!);
+    pending.commit();
+    pending.restore();
+    expect(withListPicks("one", "retry").text).toContain(c!.token!);
+    pending.commit();
+    expect(collectAssistantCitations(listPicks("one")).map((x) => x.citation.text)).toEqual([
+      "Configure",
+    ]);
+    withListPicks("one", "next").commit();
+    expect(listPicks("one")).toBe("");
+  });
+  it("keeps duplicate labels independent and skips code, tasks, quotes and numbers", () => {
+    const prepare = assistantList(
+      "- Same\n- Same\n\n1. Step\n\n> - Quote\n\n- [x] Done\n\n```\n- code\n```",
+      source,
+    )!;
+    const items = prepare("")
+      .parts()
+      .filter((x) => x.token);
+    expect(items).toHaveLength(2);
+    expect(prepare(items[1]!.token!).text).toMatch(/^- \[ \] Same\n- \[x\] Same/);
+  });
+  it("keeps links and nested selections separate", () => {
+    const parts = assistantList(
+      "Start\n\n- [Docs](https://example.org)\n  - Child\n\nEnd",
+      source,
+    )!("").parts();
+    expect(parts.map((x) => x.markdown)).toEqual([
+      "Start",
+      "[Docs](https://example.org)",
+      "Child",
+      "End",
+    ]);
+    expect(parts[1]?.title).toBe("Docs (https://example.org)");
   });
 });

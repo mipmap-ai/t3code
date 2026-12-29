@@ -39,6 +39,14 @@ export function markdownTaskMarkerOffset(
 ): number | null {
   // Native attachments replace their labels, so the remaining text could name another task.
   if (renderedText.includes("\uFFFC")) return null;
+  const task = nativeTask(markdown, index);
+  return task?.item.checked === !checked &&
+    renderedTexts(task.item).includes(lettersAndDigits(renderedText))
+    ? task.offset
+    : null;
+}
+
+function nativeTask(markdown: string, index: number) {
   const tasks: Array<{ readonly item: ListItem; readonly offset: number }> = [];
   const collect = (node: Nodes) => {
     if (node.type === "listItem") {
@@ -63,9 +71,5 @@ export function markdownTaskMarkerOffset(
     if ("children" in node) node.children.forEach(collect);
   };
   collect(parser.parse(markdown));
-  const task = tasks[index];
-  return task?.item.checked === !checked &&
-    renderedTexts(task.item).includes(lettersAndDigits(renderedText))
-    ? task.offset
-    : null;
+  return tasks[index];
 }

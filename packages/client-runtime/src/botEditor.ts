@@ -201,9 +201,12 @@ export function botColor(id: string) {
   return colors[hash % colors.length]!;
 }
 
-// Thread shells only carry the launch title. Don't guess an owner after a rename or a name collision.
-export function isBotThread(thread: { readonly title: string }): boolean {
-  return thread.title.startsWith(BOT_THREAD_TITLE_MARK);
+// Older hosts only send the launch title.
+export function isBotThread(thread: {
+  readonly title: string;
+  readonly botId?: string | undefined;
+}): boolean {
+  return thread.botId !== undefined || thread.title.startsWith(BOT_THREAD_TITLE_MARK);
 }
 
 /**
@@ -236,7 +239,8 @@ export function collapseSettledBotThreads<
   return kept.length === threads.length ? threads : kept;
 }
 
-export function threadBot(title: string, bots: readonly UltraBot[] | undefined) {
+export function threadBot(title: string, bots: readonly UltraBot[] | undefined, botId?: string) {
+  if (botId !== undefined) return bots?.find((bot) => bot.id === botId);
   const name = parseBotThreadTitle(
     title,
     bots?.map((bot) => bot.name),
@@ -249,14 +253,22 @@ export function threadBot(title: string, bots: readonly UltraBot[] | undefined) 
  * What a list shows for a Bot thread: the conversation's topic first, then the Bot's name. Older
  * threads titled only `◇ <name>` show just the name.
  */
-export function botThreadDisplay(title: string, bots: readonly UltraBot[] | undefined) {
+export function botThreadDisplay(
+  title: string,
+  bots: readonly UltraBot[] | undefined,
+  botId?: string,
+) {
   const parsed = parseBotThreadTitle(
     title,
     bots?.map((bot) => bot.name),
   );
-  if (!parsed) return;
+  const bot = threadBot(title, bots, botId);
+  if (!parsed) {
+    if (botId === undefined) return;
+    return { bot, topic: undefined, botName: title, text: title };
+  }
   return {
-    bot: threadBot(title, bots),
+    bot,
     topic: parsed.topic,
     botName: parsed.botName,
     text: parsed.topic ? `${parsed.topic} · ${parsed.botName}` : parsed.botName,

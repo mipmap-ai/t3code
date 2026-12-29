@@ -1,3 +1,4 @@
+import { SidebarNowPlaying } from "../home/SidebarMediaLinks";
 import { MOBILE_HEADER_NAME } from "../../lib/mobileHeader";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
@@ -987,6 +988,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           listProps={{
             ListHeaderComponent: (
               <>
+                <SidebarNowPlaying />
                 <SupernovaRibbon />
                 {supernovaFilterBar}
               </>
@@ -1031,6 +1033,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
+        <SidebarNowPlaying />
         <SupernovaRibbon />
         {supernovaFilterBar}
         {baseListItems.length === 0 ? (

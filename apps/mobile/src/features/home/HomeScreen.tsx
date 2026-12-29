@@ -1,3 +1,4 @@
+import { SidebarNowPlaying } from "./SidebarMediaLinks";
 import {
   createListedThreadGroupsCache,
   createThreadGroupDestinationsCache,
@@ -1135,6 +1136,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      <SidebarNowPlaying />
       {Platform.OS === "ios" ? <SupernovaRibbon /> : null}
       {Platform.OS === "ios" ? supernovaFilterBar : null}
       {Platform.OS === "ios" && workspace ? (
@@ -1212,6 +1214,7 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
+          <SidebarNowPlaying />
           <SupernovaRibbon />
           {supernovaFilterBar}
           <View className="flex-1">

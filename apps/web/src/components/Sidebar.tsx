@@ -1,3 +1,4 @@
+import { SidebarNowPlaying } from "./sidebar/SidebarMediaLinks";
 import { collapseSettledBotThreads, isBotThread } from "@t3tools/client-runtime/bot-editor";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
@@ -276,6 +277,7 @@ import {
 } from "./sidebar/SidebarThreadGroup";
 import { SidebarThreadFilters } from "../supernova/SidebarThreadFilters";
 import { countThreadFilters, filterSidebarPartition } from "../supernova/workspace.logic";
+import { localFavoritesAtom } from "../supernova/localFavorites";
 import { useThreadFilter } from "../supernova/workspaceState";
 import { useFeatureEnabled } from "../featureControls";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
@@ -666,10 +668,12 @@ function useSidebarThreads(input: {
     (thread) => (thread.tags?.length ?? 0) > 0,
   ).length;
   const favoriteKeys = useFavoriteThreadKeys();
+  const localFavorites = useAtomValue(localFavoritesAtom);
   const { favorites, rest } = separateFavoriteThreads(
     fullPartition,
     (thread: EnvironmentThreadShell) =>
-      supernovaWorkspaceEnabled && favoriteKeys.has(threadShellKey(thread)),
+      supernovaWorkspaceEnabled &&
+      (localFavorites[threadShellKey(thread)] ?? favoriteKeys.has(threadShellKey(thread))),
   );
   const favoriteRows = threadFilter === "all" || threadFilter === "favorites" ? [...favorites] : [];
   const filterCounts = countThreadFilters(openThreads, taggedThreadCount, favorites.size);
@@ -4169,6 +4173,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         }
       >
+        <SidebarNowPlaying />
         <SidebarGroup className="flex-1" role="presentation">
           {showRecentSearches ? (
             <>
