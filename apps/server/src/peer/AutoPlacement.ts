@@ -9,6 +9,7 @@ import {
   OrchestratorMcpFailure,
   type ProviderBilling,
 } from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { HOST_PRESSURE_KINDS, type HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 import type { ServerProvider } from "@t3tools/contracts/server";
