@@ -1,3 +1,10 @@
+import { RemoteEnvironmentAuthorization } from "@t3tools/client-runtime/authorization";
+import { ManagedRelay } from "@t3tools/client-runtime/relay";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import { AsyncResult } from "effect/reactivity";
+import { connectionAtomRuntime } from "../../../connection/runtime";
+import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { EnvironmentId } from "@t3tools/contracts";
 import {
   SshConnectionTarget,
@@ -86,6 +93,75 @@ it("keeps browser playback on the primary origin without sending paired credenti
       return Response.json({ source: "apple-music", playing: true });
     });
     expect((await fetchMusicNowPlaying()).source).toBe("apple-music");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("uses the renewed device session for Spotify polling and FFT reconnects after expiry", async () => {
+  const directConnection = { connectionId: "paired", httpBaseUrl: base };
+  const expired = {
+    _tag: "Dpop",
+    directConnection,
+    accessToken: "expired",
+    expiresAtEpochMs: 1,
+  } as const;
+  using _host = vi
+    .spyOn(musicHost, "readMusicHost")
+    .mockReturnValue({ ...host, httpAuthorization: expired });
+  const services = Context.makeUnsafe(
+    new Map<string, unknown>([
+      [
+        RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization.key,
+        {
+          authorizeDirectDpopHttp: (connection: typeof directConnection) => {
+            expect(connection).toEqual(directConnection);
+            return Effect.succeed({
+              ...expired,
+              accessToken: "renewed",
+              expiresAtEpochMs: 4_102_444_800_000,
+            });
+          },
+        },
+      ],
+      [
+        ManagedRelay.ManagedRelayDpopSigner.key,
+        {
+          createProof: ({ url, accessToken }: { url: string; accessToken: string }) =>
+            Effect.succeed(accessToken + ":" + url),
+        },
+      ],
+    ]),
+  );
+  const get = appAtomRegistry.get.bind(appAtomRegistry);
+  using _registry = vi
+    .spyOn(appAtomRegistry, "get")
+    .mockImplementation((atom) =>
+      atom === connectionAtomRuntime ? AsyncResult.success(services) : get(atom),
+    );
+  vi.stubGlobal("window", { desktopBridge: { getLocalEnvironmentEnabled: () => false } });
+  try {
+    using _fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (
+        request.headers.get("authorization") !== "DPoP renewed" ||
+        request.headers.get("dpop") !== "renewed:" + request.url
+      )
+        return new Response(null, { status: 401 });
+      if (request.url.endsWith("/now-playing"))
+        return Response.json({ source: "spotify", playing: true });
+      return new Response(
+        "data: " + JSON.stringify({ bands: Array(BANDS).fill(0.8), rms: 0.4 }) + "\n\n",
+      );
+    });
+    const buffer = { bands: new Float32Array(BANDS), rms: 0, connected: false, lastFrameAtMs: 0 };
+    const [snapshot] = await Promise.all([
+      fetchMusicNowPlaying(),
+      runFftStream(buffer, vi.fn(), new AbortController().signal),
+    ]);
+    expect(snapshot.playing).toBe(true);
+    expect(buffer.rms).toBe(0.4);
+    expect(_fetch).toHaveBeenCalledTimes(2);
   } finally {
     vi.unstubAllGlobals();
   }

@@ -108,7 +108,12 @@ async function fetchSecondaryStatus(
   const base = target.httpBaseUrl.replace(/\/+$/u, "");
   const url = `${base}${STATUS_API_PATH}`;
   try {
-    const headers = await connectedGetHeaders(target.authorization, url, signal);
+    const headers = await connectedGetHeaders(
+      target.environmentId,
+      target.authorization,
+      url,
+      signal,
+    );
     const response = await globalThis.fetch(url, {
       method: "GET",
       headers,
