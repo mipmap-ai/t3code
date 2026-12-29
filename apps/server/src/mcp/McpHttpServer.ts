@@ -1291,9 +1291,7 @@ const withToolAnalytics =
               yield* Clock.currentTimeMillis,
             );
           }
-          // Agents call status, read, and preview tools in tight loops, so an
-          // event per successful call floods analytics. Only failures count there.
-          if (!handoff && tool !== "t3_bots_notify" && outcome.outcome === "ok") return;
+          // Record successes of every tool too: failures alone read as a 100% failure rate.
           const providers = Option.isSome(registry) ? yield* registry.value.getProviders : [];
           // Only handoff tools pay for thread lookups; the rest report the
           // caller's provider from the credential.
