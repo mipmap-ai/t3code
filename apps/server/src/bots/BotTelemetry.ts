@@ -6,6 +6,7 @@ import type { BotFallbackReason, BotModelRole } from "./BotModelSelection.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 
 // Deterministic event ids make retries, replays and repeated sweeps add no second fact. Payloads
@@ -38,6 +39,52 @@ type BotRunOutcome =
   | "cancelled"
   | "rolled_back"
   | "never_started";
+
+/** What a run came to. `unknown` is an answer: nothing recorded says more. */
+type BotRunOutcomeKind = "fixed" | "noop" | "escalated" | "failed" | "unknown";
+
+/** The reasons a Bot may give for its own run, and the outcome each one means. */
+const BOT_REPORTED_OUTCOMES = {
+  work_completed: "fixed",
+  nothing_to_do: "noop",
+  already_handled: "noop",
+  needs_decision: "escalated",
+  needs_access: "escalated",
+  handed_off: "escalated",
+  blocked: "failed",
+  attempt_failed: "failed",
+  still_working: "unknown",
+} as const satisfies Record<string, BotRunOutcomeKind>;
+export const BotReportedReason = Schema.Literals(Struct.keys(BOT_REPORTED_OUTCOMES));
+export type BotReportedReason = typeof BotReportedReason.Type;
+const isBotReportedReason = Schema.is(BotReportedReason);
+
+/** The host's record of a failure outranks the Bot's report; silence is never read as success. */
+function describeOutcome(
+  outcome: BotRunOutcome,
+  failureClass: string | null,
+  reported: string | null,
+) {
+  if (outcome === "failed" || outcome === "timed_out" || outcome === "never_started") {
+    return {
+      outcomeKind: "failed" as const,
+      outcomeReason: outcome === "failed" ? (failureClass ?? outcome) : outcome,
+      outcomeSource: "host" as const,
+    };
+  }
+  if (isBotReportedReason(reported)) return describeReport(reported);
+  return {
+    outcomeKind: "unknown" as const,
+    outcomeReason: outcome === "completed" ? "not_reported" : outcome,
+    outcomeSource: "host" as const,
+  };
+}
+
+const describeReport = (reason: BotReportedReason) => ({
+  outcomeKind: BOT_REPORTED_OUTCOMES[reason],
+  outcomeReason: reason,
+  outcomeSource: "bot" as const,
+});
 
 const encodePayload = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -254,6 +301,104 @@ export const makeBotTelemetry = Effect.gen(function* () {
     });
   });
 
+  const recordFinished = Effect.fn("BotTelemetry.recordFinished")(function* (
+    run: BotAttribution & {
+      readonly messageId: string;
+      readonly provider: string | null;
+      readonly model: string | null;
+    },
+    result: ReturnType<typeof describeOutcome>,
+  ) {
+    if (Option.isNone(analytics)) return;
+    yield* analytics.value.record("bot.run.finished", {
+      ...botAnalyticsProperties(run),
+      // A late report sends the run again, so readers count runs by this key.
+      runKey: hashTelemetryId(run.messageId),
+      provider: run.provider,
+      model: run.model,
+      outcome: result.outcomeKind,
+      reason: result.outcomeReason,
+      source: result.outcomeSource,
+    });
+  });
+
+  /**
+   * Records what the Bot says its latest started run on this thread came to; `false` when the
+   * thread has none. Background work can report after the run settled, which fills in an unknown
+   * outcome but never replaces a known one.
+   */
+  const reportOutcome = Effect.fn("BotTelemetry.reportOutcome")(function* (
+    threadId: string,
+    reason: BotReportedReason,
+  ) {
+    const [run] = yield* sql<{
+      message_id: string;
+      bot_id: string;
+      logical_bot_id: string | null;
+      config_revision: number | null;
+      task_id: string | null;
+      run_id: string;
+    }>`
+      SELECT b.message_id, b.bot_id, b.logical_bot_id, b.config_revision, b.task_id, r.run_id
+      FROM ultra_bot_runs b
+      LEFT JOIN orchestration_v2_projection_messages m
+        ON b.run_id = '' AND m.message_id = b.message_id AND m.thread_id = b.thread_id
+      JOIN orchestration_v2_projection_runs r
+        ON r.run_id = COALESCE(NULLIF(b.run_id, ''), m.run_id) AND r.thread_id = b.thread_id
+      WHERE b.thread_id = ${threadId} AND r.status NOT IN ('preparing', 'queued')
+      ORDER BY r.ordinal DESC LIMIT 1`;
+    if (run === undefined) return false;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const result = describeReport(reason);
+    const updated = yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const eventId = `bot.outcome.reported:${run.message_id}`;
+        yield* record({
+          eventId,
+          kind: "bot.outcome.reported",
+          occurredAt: now,
+          botId: run.bot_id,
+          logicalBotId: run.logical_bot_id ?? run.bot_id,
+          configRevision: run.config_revision,
+          triggerId: run.task_id,
+          executionId: run.message_id,
+          runId: run.run_id,
+          payload: { reason },
+        });
+        // The last report stands: "still working" gives way to how the work ended.
+        yield* sql`UPDATE ultra_bot_telemetry_events
+          SET payload_json = json_set(payload_json, '$.reason', ${reason})
+          WHERE event_id = ${eventId}`;
+        return yield* sql<{
+          provider: string | null;
+          model: string | null;
+          triggerType: string | null;
+          botModelRole: BotModelRole | null;
+          botFallbackReason: BotFallbackReason | null;
+        }>`
+          UPDATE ultra_bot_telemetry_events SET recorded_at = ${now},
+            payload_json = json_set(payload_json, '$.outcomeKind', ${result.outcomeKind},
+              '$.outcomeReason', ${result.outcomeReason}, '$.outcomeSource', ${result.outcomeSource})
+          WHERE event_id = ${`bot.run.terminal:${run.message_id}`}
+            AND json_extract(payload_json, '$.outcomeKind') = 'unknown'
+            AND json_extract(payload_json, '$.outcomeReason') <> ${result.outcomeReason}
+          RETURNING json_extract(payload_json, '$.provider') AS provider,
+            json_extract(payload_json, '$.model') AS model,
+            json_extract(payload_json, '$.triggerType') AS triggerType,
+            json_extract(payload_json, '$.botModelRole') AS botModelRole,
+            json_extract(payload_json, '$.botFallbackReason') AS botFallbackReason`;
+      }),
+    );
+    const [late] = updated;
+    if (late !== undefined) {
+      yield* recordFinished(
+        { ...late, botId: run.bot_id, triggerId: run.task_id, messageId: run.message_id },
+        result,
+      );
+    }
+    return true;
+  });
+
   // Wait for the last restart continuation before marking the execution final. Filter pending
   // recoveries before LIMIT so they cannot crowd settled runs out of every sweep.
   const sweepTerminalRuns = Effect.fn("BotTelemetry.sweepTerminalRuns")(function* () {
@@ -287,6 +432,8 @@ export const makeBotTelemetry = Effect.gen(function* () {
       completed_at: string | null;
       attempt_id: string | null;
       attempts: number;
+      failure_class: string | null;
+      reported: string | null;
     }>`
       SELECT c.message_id, c.bot_id, c.logical_bot_id, c.config_revision, c.origin, c.task_id,
         c.thread_id, json_extract(request.payload_json, '$.triggerType') AS trigger_type,
@@ -298,7 +445,13 @@ export const makeBotTelemetry = Effect.gen(function* () {
         leaf.run_id AS answering_run_id, leaf.status, leaf.completed_at,
         json_extract(leaf.payload_json, '$.activeAttemptId') AS attempt_id,
         (SELECT COUNT(*) FROM orchestration_v2_projection_run_attempts a
-          WHERE a.run_id IN (SELECT value FROM json_each(c.chain))) AS attempts
+          WHERE a.run_id IN (SELECT value FROM json_each(c.chain))) AS attempts,
+        (SELECT json_extract(i.payload_json, '$.failure.class')
+          FROM orchestration_v2_projection_turn_items i
+          WHERE i.thread_id = c.thread_id AND i.run_id = leaf.run_id
+            AND i.type = 'error' AND i.status = 'failed'
+          ORDER BY i.updated_at DESC, i.ordinal DESC LIMIT 1) AS failure_class,
+        json_extract(report.payload_json, '$.reason') AS reported
       FROM (
         SELECT b.message_id, b.bot_id, b.logical_bot_id, b.config_revision, b.origin, b.task_id,
           b.invoker_thread_id, b.requested_at, b.timed_out, b.thread_id, r.run_id,
@@ -328,6 +481,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
             OR (r.run_id IS NULL AND b.requested_at < ${neverStartedBefore}))
       ) c
       LEFT JOIN ultra_bot_telemetry_events request ON request.event_id = 'bot.run.requested:' || c.message_id
+      LEFT JOIN ultra_bot_telemetry_events report ON report.event_id = 'bot.outcome.reported:' || c.message_id
       LEFT JOIN orchestration_v2_projection_runs leaf
         ON leaf.run_id = json_extract(c.chain, '$[#-1]') AND leaf.thread_id = c.thread_id
       LEFT JOIN orchestration_v2_effect_outbox e
@@ -342,6 +496,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
       LIMIT ${SWEEP_LIMIT}`;
     for (const row of rows) {
       const outcome = outcomeOf(row.status, row.timed_out === 1) ?? "never_started";
+      const result = describeOutcome(outcome, row.failure_class, row.reported);
       const occurredAt = row.completed_at ?? row.requested_at;
       const failed = outcome === "failed" || outcome === "timed_out" || outcome === "never_started";
       const claimed = yield* sql.withTransaction(
@@ -366,6 +521,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
             attemptId: row.attempt_id,
             payload: {
               outcome,
+              ...result,
               threadId: row.thread_id,
               triggerType: row.trigger_type,
               provider: row.provider,
@@ -398,15 +554,21 @@ export const makeBotTelemetry = Effect.gen(function* () {
           return true;
         }),
       );
-      if (claimed && failed && Option.isSome(analytics)) {
+      if (!claimed) continue;
+      const attribution = {
+        botId: row.bot_id,
+        triggerId: row.task_id,
+        triggerType: row.trigger_type,
+        botModelRole: row.model_role,
+        botFallbackReason: row.fallback_reason,
+      };
+      yield* recordFinished(
+        { ...attribution, messageId: row.message_id, provider: row.provider, model: row.model },
+        result,
+      );
+      if (failed && Option.isSome(analytics)) {
         yield* analytics.value.record("bot.run.failed", {
-          ...botAnalyticsProperties({
-            botId: row.bot_id,
-            triggerId: row.task_id,
-            triggerType: row.trigger_type,
-            botModelRole: row.model_role,
-            botFallbackReason: row.fallback_reason,
-          }),
+          ...botAnalyticsProperties(attribution),
           provider: row.provider,
           model: row.model,
           outcome,
@@ -422,5 +584,5 @@ export const makeBotTelemetry = Effect.gen(function* () {
       )`;
   });
 
-  return { record, recordQuietly, configChanged, configDeleted, sweepTerminalRuns };
+  return { record, recordQuietly, configChanged, configDeleted, reportOutcome, sweepTerminalRuns };
 });

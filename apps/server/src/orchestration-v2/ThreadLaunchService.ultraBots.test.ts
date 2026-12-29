@@ -1233,6 +1233,7 @@ it.live("lets a Bot job's own continuations resume it and rejects every other se
       assert.equal((yield* settled(threadId, 1)).run?.status, "completed");
       assert.lengthOf(yield* Ref.get(jobs), 1);
       assert.include((yield* Ref.get(jobs))[0]!.text, continuationBot.instructions);
+      assert.include((yield* Ref.get(jobs))[0]!.text, "t3_bots_report_outcome");
 
       const cases = [
         ["provider", { createdBy: "agent", creationSource: "provider" }, null],
@@ -1277,6 +1278,7 @@ it.live("lets a Bot job's own continuations resume it and rejects every other se
           assert.deepEqual(errors, [], id);
           assert.lengthOf(captured, before + 1, id);
           assert.notInclude(captured.at(-1)!.text, continuationBot.instructions, id);
+          assert.notInclude(captured.at(-1)!.text, "t3_bots_report_outcome", id);
         } else {
           assert.equal(run?.status, "failed", id);
           assert.deepEqual(errors, [["Bot unavailable", rejection]], id);

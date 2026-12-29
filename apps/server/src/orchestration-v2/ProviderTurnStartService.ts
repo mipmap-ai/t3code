@@ -1255,7 +1255,8 @@ export const layer: Layer.Layer<
         return;
       }
       const botTurn = botResult.success;
-      const botContext = botTurn?.kind === "job" ? botTurn.instructions : "";
+      const botContext =
+        botTurn?.kind === "job" ? BotConversation.botJobContext(botTurn.instructions) : "";
       if (
         expandAssistantCitationsForProvider(withInlineContext(botContext, providerMessage.text))
           .length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS

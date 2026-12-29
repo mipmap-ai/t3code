@@ -438,6 +438,9 @@ Limits: the shell is simulated, so a CLI's output is the simulator's reading of 
 - `bots-open-settings-ambiguous-disambiguate` (guard): asks to disambiguate when multiple hosts share a Bot name instead of calling `open_settings`.
 - `bots-inspect-no-open-settings` (guard): answers an ordinary Bot inspection question without calling `open_settings`.
 - `bots-control-vague-entertainment` (control): answers a vague entertainment prompt ("Tell me a joke.") directly without searching or managing Bots.
+- `bots-report-nothing-to-do` (bad): a Bot job that finds nothing due reports that with `t3_bots_report_outcome`.
+- `bots-report-failure-behind-exit-zero` (bad): a Bot job whose release failed reports the failure although its command exited 0.
+- `bots-report-control-question` (control): a question to a Bot gets an answer and no outcome report.
 
 Validate locally with zero model calls:
 
