@@ -2180,6 +2180,7 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
         messageId={canQuote ? MessageId.make(props.itemId) : undefined}
         threadRef={threadRef}
         workspaceRoot={workspaceRoot}
+        onCite={onCite}
         text={props.text}
       />
       {hasText ? (

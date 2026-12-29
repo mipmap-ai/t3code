@@ -175,6 +175,8 @@ it("does not open the current thread's menu when the parent is right-clicked", a
     .getByRole("button", { name: "Thread actions for Child thread" })
     .click({ button: "right" });
   expect(openMenu).toHaveBeenLastCalledWith("thread");
+});
+
 it("keeps a star across remounts without writing a restricted host's settings", async () => {
   updateSettings.mockClear();
   favoritesState.entries = {};
