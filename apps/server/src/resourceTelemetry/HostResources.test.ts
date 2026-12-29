@@ -11,7 +11,9 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { type ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
@@ -143,7 +145,7 @@ const linuxHost = (
       Layer.mergeAll(
         FileSystem.layerNoop({
           readFileString: (path) => {
-            const values = files[path];
+            const values = files[path] ?? files[path.slice(path.lastIndexOf("/") + 1)];
             if (!values) {
               return Effect.fail(
                 PlatformError.systemError({
@@ -793,6 +795,47 @@ describe("HostResources pressure on Linux", () => {
       ]);
     }).pipe(Effect.provide(pressured({}, makeHostProbes({ busy: 0.98 })))),
   );
+
+  it.effect("keeps a low disk low after a restart until it clears the recovery margin", () =>
+    Effect.gen(function* () {
+      const free = (gib: number) => ({ bavail: gib * 2 * MiB, blocks: 1000 * 2 * MiB, bsize: 512 });
+      const saved = JSON.stringify({ startedAt: 1, level: "elevated", severeAt: null, woken: {} });
+      const readAfterRestart = (gib: number, files: Record<string, ReadonlyArray<string>>) =>
+        readPressure.pipe(
+          Effect.provide(linuxHost(files, makeHostProbes({ disk: free(gib) })), { local: true }),
+          Effect.map((pressure) => pressure.disk),
+        );
+      expect(yield* readAfterRestart(22, { "disk-low-spell.json": [saved] })).toBe("elevated");
+      expect(yield* readAfterRestart(26, { "disk-low-spell.json": [saved] })).toBe("none");
+      expect(yield* readAfterRestart(22, {})).toBe("none");
+      expect(yield* readAfterRestart(22, { "disk-low-spell.json": ["{"] })).toBe("none");
+    }),
+  );
+
+  it.effect("tells unreadable storage from a recovered disk", () => {
+    const disk = { bavail: 18 * 2 * MiB, blocks: 1000 * 2 * MiB, bsize: 512 };
+    return Effect.gen(function* () {
+      const hostResources = yield* HostResources.HostResources;
+      const readings = yield* Queue.unbounded<HostResources.HostPressureReading>();
+      yield* hostResources.pressure.pipe(
+        Stream.runForEach((reading) => Queue.offer(readings, reading)),
+        Effect.forkScoped,
+      );
+      yield* TestClock.adjust("200 millis");
+      expect(yield* Queue.take(readings)).toMatchObject({ disk: "elevated" });
+      disk.bavail = Number.NaN;
+      yield* TestClock.adjust("40 seconds");
+      const unread = yield* Stream.fromQueue(readings).pipe(
+        Stream.filter((reading) => reading.disk === "none"),
+        Stream.runHead,
+      );
+      expect(Option.getOrThrow(unread)).toMatchObject({ disk: "none", diskUnread: true });
+      // 22 GiB is above the warning but inside the margin, so the spell is still on.
+      disk.bavail = 22 * 2 * MiB;
+      yield* TestClock.adjust("5 seconds");
+      expect(yield* Queue.take(readings)).toMatchObject({ disk: "elevated" });
+    }).pipe(Effect.provide(linuxHost({}, makeHostProbes({ disk }))));
+  });
 
   it.effect("stamps when each severe episode began, so a new one is told apart", () =>
     Effect.gen(function* () {

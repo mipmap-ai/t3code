@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CALM_HOST_PRESSURE,
   type HostPressure,
@@ -5,70 +6,189 @@ import {
   ScheduledTaskId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
+import * as Config from "../config.ts";
+import * as DiskLowSpell from "../resourceTelemetry/DiskLowSpell.ts";
+import { HostResources, type HostPressureReading } from "../resourceTelemetry/HostResources.ts";
 import {
-  INITIAL_DISK_LOW_EPISODE_STATE,
-  advanceDiskLowEpisode,
+  type UltraBotEventDispatch,
   advanceGitRemoteRefState,
   appendEventDetailsToPrompt,
   createEventTriggerGuardStore,
   parseGitLsRemoteSha,
+  runDiskLowBridge,
 } from "./UltraEventTriggers.ts";
 
 const GiB = 1024 ** 3;
 
 function diskPressure(
   disk: HostPressure["disk"],
-  opts?: { freeGiB?: number; recoveryGiB?: number; severeSince?: number },
+  opts?: { freeGiB?: number; recoveryGiB?: number },
 ): HostPressure {
   return {
     ...CALM_HOST_PRESSURE,
     disk,
     diskFreeBytes: opts?.freeGiB !== undefined ? opts.freeGiB * GiB : null,
     ...(opts?.recoveryGiB !== undefined ? { diskRecoveryBytes: opts.recoveryGiB * GiB } : {}),
-    ...(opts?.severeSince !== undefined ? { severeSince: { disk: opts.severeSince } } : {}),
   };
 }
 
+const diskTask = ScheduledTaskId.make("scheduled-task:disk-cleanup");
+const layerState = Config.layerTest(process.cwd(), { prefix: "disk-low-spell-" }).pipe(
+  Layer.provideMerge(NodeServices.layer),
+);
+
+/** One server run over the shared state directory. `next` waits for the next wake it sends. */
+const startServer = Effect.fnUntraced(function* (options?: {
+  readonly launches?: () => boolean;
+  readonly readPressure?: Effect.Effect<HostPressureReading>;
+}) {
+  const readings = yield* Queue.unbounded<HostPressureReading>();
+  const wakes = yield* Queue.unbounded<UltraBotEventDispatch>();
+  const bridge = yield* runDiskLowBridge((dispatch) =>
+    Effect.gen(function* () {
+      if (!dispatch.wakes?.isOwed(diskTask)) return;
+      if (options?.launches?.() ?? true) yield* dispatch.wakes.record(diskTask);
+      yield* Queue.offer(wakes, dispatch);
+    }),
+  ).pipe(
+    Effect.provideService(
+      HostResources,
+      HostResources.of({
+        read: Effect.never,
+        pressure: Stream.fromQueue(readings),
+        readPressure: options?.readPressure ?? Effect.never,
+      }),
+    ),
+    Effect.forkChild,
+  );
+  return {
+    observe: (...next: ReadonlyArray<HostPressureReading>) => Queue.offerAll(readings, next),
+    next: Queue.take(wakes).pipe(
+      Effect.map(({ episodeKey, observation }) => ({
+        episodeKey,
+        level: observation?.type === "host.disk.low" ? observation.level : undefined,
+      })),
+    ),
+    stop: Fiber.interrupt(bridge),
+  };
+});
+
 describe("UltraEventTriggers", () => {
-  it("edge-triggers host.disk.low once per episode and re-arms only after clearing to none", () => {
-    const s0 = INITIAL_DISK_LOW_EPISODE_STATE;
+  // Each check ends on a wake that must come next, so an unwanted one before it fails the test.
+  it.effect("wakes once per low disk spell across restarts, and once more if it turns severe", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(1_000);
+      const first = yield* startServer();
+      yield* first.observe(diskPressure("none"), diskPressure("elevated", { freeGiB: 18 }));
+      expect(yield* first.next).toEqual({ episodeKey: "host.disk.low:1000", level: "elevated" });
+      yield* first.stop;
 
-    // Calm -> no dispatch
-    const r1 = advanceDiskLowEpisode(s0, diskPressure("none"), 1_000);
-    expect(r1.dispatch).toBeNull();
+      yield* TestClock.setTime(2_000);
+      const second = yield* startServer();
+      yield* second.observe(
+        diskPressure("elevated", { freeGiB: 17 }),
+        diskPressure("severe", { freeGiB: 4 }),
+      );
+      expect(yield* second.next).toEqual({ episodeKey: "host.disk.low:2000", level: "severe" });
+      yield* second.stop;
 
-    // Enters elevated -> dispatches once
-    const r2 = advanceDiskLowEpisode(
-      r1.next,
-      diskPressure("elevated", { freeGiB: 18, recoveryGiB: 7 }),
-      2_000,
-    );
-    expect(r2.dispatch).not.toBeNull();
-    expect(r2.dispatch?.event).toBe("host.disk.low");
-    expect(r2.dispatch?.episodeKey).toBe("host.disk.low:2000");
-    expect(r2.dispatch?.details).toContain("Free space: ~18.0 GiB");
-    expect(r2.dispatch?.details).toContain("Needed to clear warning: ~7.0 GiB");
+      yield* TestClock.setTime(3_000);
+      const third = yield* startServer();
+      yield* third.observe(
+        diskPressure("severe", { freeGiB: 4 }),
+        diskPressure("elevated", { freeGiB: 8 }),
+        diskPressure("severe", { freeGiB: 4 }),
+        diskPressure("none"),
+        diskPressure("elevated", { freeGiB: 19 }),
+      );
+      expect(yield* third.next).toEqual({ episodeKey: "host.disk.low:3000", level: "elevated" });
+      expect(yield* DiskLowSpell.read).toEqual({
+        startedAt: 3_000,
+        level: "elevated",
+        severeAt: null,
+        woken: { [diskTask]: "elevated" },
+      });
+      yield* DiskLowSpell.write(null);
+      expect(yield* DiskLowSpell.read).toBeNull();
+    }).pipe(Effect.provide(layerState)),
+  );
 
-    // Subsequent elevated or severe samples in same episode -> no re-fire
-    const r3 = advanceDiskLowEpisode(r2.next, diskPressure("elevated", { freeGiB: 17 }), 3_000);
-    expect(r3.dispatch).toBeNull();
-    const r4 = advanceDiskLowEpisode(
-      r3.next,
-      diskPressure("severe", { freeGiB: 4, severeSince: 4_000 }),
-      4_000,
-    );
-    expect(r4.dispatch).toBeNull();
+  it.effect("does not take unreadable storage for a recovery", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer();
+      yield* server.observe(diskPressure("elevated"));
+      expect((yield* server.next).level).toBe("elevated");
+      yield* server.observe(
+        { ...diskPressure("none"), diskUnread: true },
+        diskPressure("elevated"),
+        diskPressure("severe"),
+      );
+      expect((yield* server.next).level).toBe("severe");
+    }).pipe(Effect.provide(layerState)),
+  );
 
-    // Clears to none (after 1.25x hysteresis in HostResources) -> resets episode
-    const r5 = advanceDiskLowEpisode(r4.next, diskPressure("none"), 5_000);
-    expect(r5.dispatch).toBeNull();
-    expect(r5.next.activeEpisodeKey).toBeNull();
+  it.effect("offers a wake that did not launch again, with the same start", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(1_000);
+      let launches = false;
+      const options = {
+        launches: () => launches,
+        readPressure: Effect.succeed(diskPressure("elevated")),
+      };
+      const first = yield* startServer(options);
+      expect((yield* first.next).episodeKey).toBe("host.disk.low:1000");
+      yield* TestClock.adjust("1 minute");
+      expect((yield* first.next).episodeKey).toBe("host.disk.low:1000");
+      // The server dies before the wake is recorded.
+      yield* first.stop;
 
-    // Enters elevated again -> new episode fires
-    const r6 = advanceDiskLowEpisode(r5.next, diskPressure("elevated", { freeGiB: 19 }), 6_000);
-    expect(r6.dispatch?.episodeKey).toBe("host.disk.low:6000");
-  });
+      launches = true;
+      const second = yield* startServer(options);
+      expect((yield* second.next).episodeKey).toBe("host.disk.low:1000");
+      yield* second.observe(diskPressure("severe"));
+      expect((yield* second.next).level).toBe("severe");
+    }).pipe(Effect.provide(layerState)),
+  );
+
+  it.effect("wakes as if nothing were saved when the saved spell is unreadable", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { stateDir } = yield* Config.ServerConfig;
+      yield* fs.makeDirectory(stateDir, { recursive: true });
+      const filePath = path.join(stateDir, "disk-low-spell.json");
+      yield* fs.writeFileString(filePath, '{"startedAt":');
+      yield* TestClock.setTime(1_000);
+      const server = yield* startServer();
+      yield* server.observe(diskPressure("elevated"));
+      expect((yield* server.next).episodeKey).toBe("host.disk.low:1000");
+      expect(yield* DiskLowSpell.read).toEqual({
+        startedAt: 1_000,
+        level: "elevated",
+        severeAt: null,
+        woken: { [diskTask]: "elevated" },
+      });
+      yield* server.stop;
+
+      // Nothing can be saved over a directory; the running server still wakes once per spell.
+      yield* fs.remove(filePath);
+      yield* fs.makeDirectory(path.join(filePath, "blocked"), { recursive: true });
+      const unsaved = yield* startServer();
+      yield* unsaved.observe(diskPressure("elevated"), diskPressure("elevated", { freeGiB: 17 }));
+      expect((yield* unsaved.next).level).toBe("elevated");
+      yield* unsaved.observe(diskPressure("severe"));
+      expect((yield* unsaved.next).level).toBe("severe");
+    }).pipe(Effect.provide(layerState)),
+  );
 
   it("enforces single-flight, episode dedupe, and per-trigger cooldown", () => {
     const store = createEventTriggerGuardStore();
