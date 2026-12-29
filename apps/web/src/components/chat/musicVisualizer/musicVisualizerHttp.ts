@@ -22,7 +22,7 @@ export const musicVisualizerGet = Effect.fn("musicVisualizer.get")(function* (pa
   if (!host) return yield* new MusicHostUnavailable({});
   const url = host.httpBaseUrl.replace(/\/+$/u, "") + path;
   const headers = yield* Effect.tryPromise({
-    try: (signal) => connectedGetHeaders(host.httpAuthorization, url, signal),
+    try: (signal) => connectedGetHeaders(host.environmentId, host.httpAuthorization, url, signal),
     catch: (cause) => new MusicHostUnavailable({ cause }),
   });
   return yield* HttpClient.get(url, { headers }).pipe(
