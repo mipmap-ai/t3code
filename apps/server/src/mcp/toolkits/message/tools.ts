@@ -88,7 +88,7 @@ const BotNotifyTool = Tool.make("t3_bots_notify", {
 // Read-only: it records one enum about the caller's own run, so plan mode may use it unprompted.
 const BotReportOutcomeTool = Tool.make("t3_bots_report_outcome", {
   description:
-    "In a Bot thread, record what this run came to. Pick what happened, not what you hoped: work_completed (you made the change, or produced what was asked), nothing_to_do (you checked and nothing needed doing), already_handled (someone else or an earlier run did it), needs_decision or needs_access (you stopped for the user), handed_off (another agent, thread or person now owns it), blocked (something you depend on was unavailable), attempt_failed (you tried and it did not work, or fell short of the target), still_working (background work is unfinished; report again when it ends). The user does not see this.",
+    "In a Bot thread, record what this run came to, not what you hoped. work_completed: you did or produced what was asked. nothing_to_do: you checked and nothing was needed. already_handled: someone else did it. handed_off: another agent or person owns it now. blocked: a dependency was unavailable. attempt_failed: it did not work or fell short. still_working: background work is unfinished; report again when it ends.",
   parameters: Schema.Struct({ reason: BotReportedReason }),
   success: Schema.Struct({ recorded: Schema.Boolean }),
   failure: OrchestratorMcpFailure,
