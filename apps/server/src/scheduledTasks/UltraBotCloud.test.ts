@@ -3296,6 +3296,117 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("holds an owed cloud wake until the control plane's cooldown is over", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+    const recorder: MockCloudRecorder = {
+      syncs: [],
+      polls: [],
+      acks: [],
+      nacks: [],
+      nextDispatches: [],
+      failSync: false,
+      failAckOnce: false,
+    };
+    const { deps, launches, runCloudTick } = yield* makeHarness({ cloud: makeMockCloud(recorder) });
+    const taskId = "task:disk";
+    const elevated = {
+      type: "host.disk.low",
+      startedAt: 1000,
+      level: "elevated",
+      freeBytes: 18 * 1024 ** 3,
+      recoveryBytes: null,
+    } as const;
+    const severe = { ...elevated, startedAt: 2000, level: "severe" } as const;
+    const recorded: Array<string> = [];
+    const offer = Effect.fnUntraced(function* (event: typeof elevated | typeof severe) {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      return yield* service.triggerEvent({
+        event: event.type,
+        episodeKey: `host.disk.low:${event.startedAt}`,
+        observation: event,
+        wakes: {
+          isOwed: () => !recorded.includes(event.level),
+          record: () => Effect.sync(() => void recorded.push(event.level)),
+        },
+      });
+    });
+    const poll = Effect.gen(function* () {
+      yield* TestClock.adjust("10 seconds");
+      yield* runCloudTick;
+      return recorder.polls.at(-1)?.eventReports?.map(({ event }) => event);
+    });
+
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const bot = yield* decodeBot({
+        id: "bot:disk",
+        name: "Disk",
+        description: "",
+        instructions: "Clean up.",
+        enabled: true,
+        projectId: "project:1",
+        modelSelection: { instanceId: "codex", model: "local-model" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: null,
+        cloudMode: "pinned",
+      });
+      yield* service.botCommand({ type: "save", bot, create: true });
+      yield* service.upsert(
+        yield* decodeUpsertInput({
+          ...bot,
+          botId: bot.id,
+          id: taskId,
+          title: "Event",
+          prompt: "Clean up",
+          schedule: { type: "event", event: elevated.type },
+          workspaceStrategy: { type: "root" },
+        }),
+      );
+      expect(yield* offer(elevated)).toEqual({ triggered: 1, skipped: 0 });
+      expect(recorded).toEqual(["elevated"]);
+      expect(yield* offer(elevated)).toEqual({ triggered: 0, skipped: 1 });
+      expect(yield* offer(severe)).toEqual({ triggered: 0, skipped: 1 });
+      recorder.nextDispatches = [
+        {
+          dispatchId: "dispatch:disk",
+          taskId,
+          botId: bot.id,
+          kind: "event",
+          event: elevated,
+          scheduledFor: "2026-07-01T12:00:00.000Z",
+          attempt: 1,
+          leaseToken: "lease_token_1234567890abcdef",
+          leaseExpiresAt: "2026-07-01T12:03:00.000Z",
+        },
+      ];
+      expect(yield* poll).toEqual([elevated]);
+      expect(yield* Ref.get(launches)).toHaveLength(1);
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+
+    // After a restart only the task's own last run still tells when the cooldown began.
+    yield* Effect.gen(function* () {
+      expect(yield* offer(severe)).toEqual({ triggered: 0, skipped: 1 });
+      expect(yield* poll).toEqual([]);
+      yield* TestClock.adjust("30 minutes");
+      recorder.deferredReports = [0];
+      expect(yield* offer(severe)).toEqual({ triggered: 1, skipped: 0 });
+      expect(recorded).toEqual(["elevated", "severe"]);
+      expect(yield* poll).toEqual([severe]);
+
+      // A report the control plane has not taken yet is not replaced by the next owed one.
+      recorded.length = 0;
+      yield* TestClock.adjust("30 minutes");
+      expect(yield* offer(elevated)).toEqual({ triggered: 0, skipped: 1 });
+      expect(recorded).toEqual([]);
+      expect(yield* poll).toEqual([severe]);
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("every edit to a cloud Bot or its triggers syncs without waiting for the next tick", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));

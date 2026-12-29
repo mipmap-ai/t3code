@@ -40,11 +40,15 @@ import * as Option from "effect/Option";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { Autopilot } from "./Autopilot.ts";
 import * as Config from "../config.ts";
+import * as DiskLowSpell from "./DiskLowSpell.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 import { sidebarMediaStream } from "../musicVisualizer/sidebarMedia.ts";
 import { PlacementHistory } from "./PlacementHistory.ts";
 import { readWindowsFixedDrivesNative, type WindowsFixedDrive } from "./windowsFixedDrives.ts";
+
+/** `diskUnread` marks a "none" that stands for unreadable storage. It never reaches clients. */
+export type HostPressureReading = HostPressure & { readonly diskUnread?: true };
 
 export class HostResources extends Context.Service<
   HostResources,
@@ -52,10 +56,10 @@ export class HostResources extends Context.Service<
     readonly autopilot?: Autopilot;
     readonly read: Effect.Effect<HostResourcesSnapshot>;
     /** Changes only; samples while someone listens. */
-    readonly pressure: Stream.Stream<HostPressure>;
+    readonly pressure: Stream.Stream<HostPressureReading>;
     readonly sidebar?: Stream.Stream<HostPressure>;
     /** The latest pressure, sampling once when nobody listens. */
-    readonly readPressure: Effect.Effect<HostPressure>;
+    readonly readPressure: Effect.Effect<HostPressureReading>;
   }
 >()("t3/resourceTelemetry/HostResources") {}
 
@@ -715,7 +719,9 @@ const make = Effect.fn("makeHostResources")(function* () {
   const probes = yield* HostSystemProbes;
   const config = yield* Config.ServerConfig;
   const scope = yield* Scope.Scope;
-  const levels = yield* Ref.make(CALM);
+  // A disk that was low before a restart still has to clear the recovery margin.
+  const savedSpell = yield* DiskLowSpell.read;
+  const levels = yield* Ref.make<PressureLevels>({ ...CALM, disk: savedSpell?.level ?? "none" });
   const severeSince = yield* Ref.make<HostPressureSevereSince>({});
   const macWarning = yield* Ref.make<{ since: number; lastSeen: number; critical: boolean } | null>(
     null,
@@ -1178,7 +1184,8 @@ const make = Effect.fn("makeHostResources")(function* () {
       io: unread.io >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.io,
       disk: unread.disk >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.disk,
     } satisfies PressureLevels;
-    yield* Ref.set(levels, next);
+    // Unreadable is not recovered: the disk keeps its recovery margin for the next real reading.
+    yield* Ref.set(levels, { ...next, disk: graded.disk });
     const now = yield* Clock.currentTimeMillis;
     const sampledBefore = yield* Ref.getAndSet(lastSampledAt, now);
     const unwatched = sampledBefore === null || now - sampledBefore > EPISODE_GAP_MS;
@@ -1290,11 +1297,12 @@ const make = Effect.fn("makeHostResources")(function* () {
         : {}),
       diskFreeBytes: next.disk === "none" || disk === null ? null : roundCoarsely(disk.free),
       severeSince: since,
+      ...(next.disk === "none" && disk === null ? { diskUnread: true as const } : {}),
     };
     return {
       ...pressure,
       heaviestAgents: heaviestAgents(agentUsage, hostPressureRanking(pressure)),
-    } satisfies HostPressure;
+    } satisfies HostPressureReading;
   });
 
   const sample = Effect.fn("HostResources.sample")(function* () {

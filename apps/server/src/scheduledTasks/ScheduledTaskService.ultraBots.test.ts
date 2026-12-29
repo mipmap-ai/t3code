@@ -227,6 +227,79 @@ it.effect("pausing a delayed event trigger after its run starts does not interru
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("an owed wake is recorded only once it launches, and retried after the cooldown", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const sends = yield* Queue.unbounded<void>();
+    const settled = yield* Queue.unbounded<string>();
+    let broken = true;
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: { register: () => Effect.void },
+      decorateThreadManagement: (real) => ({
+        ...real,
+        getThreadShell: (id) =>
+          Effect.succeed({ ...liveThreadShell(id), projectId: ProjectId.make("project:test") }),
+        getThreadRecords: () =>
+          Effect.succeed({ runs: [], providerThreads: [], messages: [] } as never),
+        sendToThread: () =>
+          Queue.offer(sends, undefined).pipe(
+            Effect.andThen(Effect.suspend(() => (broken ? Effect.die("offline") : Effect.void))),
+            Effect.as({} as never),
+          ),
+      }),
+    });
+
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("task:event-owed");
+      yield* service.upsert({
+        id,
+        title: "Disk check",
+        prompt: "Disk check",
+        enabled: true,
+        schedule: { type: "event", event: "host.disk.low", cooldownSeconds: 600 },
+        projectId: ProjectId.make("project:test"),
+        threadId: ThreadId.make("thread:event-owed"),
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      let owed = true;
+      const offer = service.triggerEvent({
+        event: "host.disk.low",
+        episodeKey: "host.disk.low:1000",
+        wakes: {
+          isOwed: () => owed,
+          record: (taskId) =>
+            Effect.suspend(() => {
+              owed = false;
+              return Queue.offer(settled, taskId);
+            }),
+        },
+      });
+
+      assert.deepEqual(yield* offer, { triggered: 1, skipped: 0 });
+      yield* Queue.take(sends);
+      yield* service.subscribeList().pipe(
+        Stream.filter(({ tasks }) => tasks.some((task) => task.lastRunStatus === "failed")),
+        Stream.runHead,
+      );
+      assert.isTrue(owed);
+      assert.deepEqual(yield* offer, { triggered: 0, skipped: 1 });
+
+      broken = false;
+      yield* TestClock.adjust("10 minutes");
+      assert.deepEqual(yield* offer, { triggered: 1, skipped: 0 });
+      assert.equal(yield* Queue.take(settled), id);
+      yield* TestClock.adjust("10 minutes");
+      assert.deepEqual(yield* offer, { triggered: 0, skipped: 1 });
+      assert.equal(yield* Queue.size(sends), 1);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("pausing or deleting an event trigger or its Bot drops the delayed run", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
