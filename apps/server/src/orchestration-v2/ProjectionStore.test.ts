@@ -4499,6 +4499,33 @@ it.effect.each([
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("renamed Bot threads retain their owner in live and reloaded sidebar rows", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:producer");
+    const ordinary = ThreadId.make("thread:ordinary");
+    const now = yield* DateTime.now;
+    for (const id of [threadId, ordinary]) {
+      yield* store.apply(
+        threadCreatedEvent(`event:${id}`, makeThread(id, now, { title: "Producer" })),
+      );
+    }
+    yield* sql`INSERT INTO ultra_bots(id, definition) VALUES ('bot', '{}')`;
+    yield* sql`INSERT INTO ultra_bot_chats(thread_id, bot_id) VALUES (${threadId}, 'bot')`;
+    assert.include(yield* store.getThreadShell(threadId), { botId: "bot", title: "Producer" });
+    const { threads } = yield* store.getShellSnapshot();
+    assert.include(
+      threads.find((row) => row.id === threadId),
+      { botId: "bot", title: "Producer" },
+    );
+    assert.notProperty(
+      threads.find((row) => row.id === ordinary),
+      "botId",
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "full and windowed snapshots identify the latest Bot trigger without parsing titles",
   () =>
