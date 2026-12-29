@@ -10,7 +10,6 @@ on run argv
   set trackUri to "spotify:track:" & item 1 of argv
   set offsetSeconds to (item 2 of argv) as integer
   tell application id "com.spotify.client"
-    activate
     if player state is not playing or (id of current track) is not trackUri then
       play track trackUri
     end if

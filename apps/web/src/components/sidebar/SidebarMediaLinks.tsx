@@ -1,3 +1,9 @@
+import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
+import { readEnvironmentScope } from "../../state/session";
+import { shellEnvironment } from "../../state/shell";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useState } from "react";
 import { useMessages } from "gt-react";
 import { AudioLinesIcon, ChevronDownIcon, ChevronRightIcon, PauseIcon } from "lucide-react";
@@ -14,6 +20,7 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
+  playbackArtist,
   playbackAppUrl,
   playbackLabel,
   playbackSeconds,
@@ -62,6 +69,8 @@ function Timeline({ environmentId, item }: { environmentId: EnvironmentId; item:
 
 export function SidebarMediaLinks({ environmentId }: { environmentId: EnvironmentId }) {
   const items = useAtomValue(playing(environmentId));
+  const localId = useAtomValue(localEnvironmentIdAtom);
+  const playSpotify = useAtomCommand(shellEnvironment.playSpotify, { reportFailure: false });
   const m = useMessages();
   return (
     items?.map((item) => {
@@ -71,6 +80,28 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
       const launch = async () => {
         const now = () => toServerClock(environmentId, Date.now());
         const bridge = window.desktopBridge;
+        if (bridge && localId && readEnvironmentScope(localId, AuthEnvironmentMaintainScope)) {
+          const artist = playbackArtist(item);
+          if (!item.search || artist) {
+            const result = await playSpotify(
+              {
+                environmentId: localId,
+                input: {
+                  ...(item.search ? {} : { id: item.id }),
+                  title: item.title,
+                  artist: artist ?? "",
+                  positionMs: Math.floor(
+                    item.positionMs + Math.max(0, now() - item.sampledAt) * item.rate,
+                  ),
+                  ...(item.durationMs ? { durationMs: Math.round(item.durationMs) } : {}),
+                  playing: !paused,
+                },
+              },
+              { signal: AbortSignal.timeout(6500) },
+            );
+            if (AsyncResult.isSuccess(result) && result.value) return;
+          }
+        }
         if (bridge?.playSpotifyTrack && isMacPlatform(navigator.platform)) {
           const track = await resolvePlayback(item);
           if (

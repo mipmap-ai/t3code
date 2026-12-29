@@ -8,7 +8,7 @@ export function playbackSeconds(item: SidebarMedia, now: number) {
 }
 
 /** Older hosts name the artist only at the end of the search text. */
-function playbackArtist({ artist, search, title }: SidebarMedia) {
+export function playbackArtist({ artist, search, title }: SidebarMedia) {
   if (artist || !search?.startsWith(`${title} `)) return artist;
   return search.slice(title.length + 1);
 }

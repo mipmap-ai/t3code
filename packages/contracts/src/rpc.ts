@@ -598,6 +598,7 @@ export const WS_METHODS = {
   projectsCreateFromThread: "projects.createFromThread",
   threadsMoveWorkspace: "threads.moveWorkspace",
 
+  shellPlaySpotify: "shell.playSpotify",
   shellOpenInEditor: "shell.openInEditor",
 
   filesystemBrowse: "filesystem.browse",
@@ -2059,6 +2060,22 @@ const WsThreadsMoveWorkspaceRpc = Rpc.make(WS_METHODS.threadsMoveWorkspace, {
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
 });
 
+export const SpotifyPlaybackInput = Schema.Struct({
+  id: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9]{22}$/))),
+  title: Schema.String.check(Schema.isMaxLength(512)),
+  artist: Schema.String.check(Schema.isMaxLength(512)),
+  positionMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  durationMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  playing: Schema.Boolean,
+});
+export type SpotifyPlaybackInput = typeof SpotifyPlaybackInput.Type;
+
+const WsShellPlaySpotifyRpc = Rpc.make(WS_METHODS.shellPlaySpotify, {
+  payload: SpotifyPlaybackInput,
+  success: Schema.Boolean,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsShellOpenInEditorRpc = Rpc.make(WS_METHODS.shellOpenInEditor, {
   payload: LaunchEditorInput,
   error: Schema.Union([ExternalLauncherError, EnvironmentAuthorizationError]),
@@ -3195,6 +3212,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
+  WsShellPlaySpotifyRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,
