@@ -10,9 +10,11 @@ The app remembers your choices on this device. New environments appear by defaul
 
 ## Continue playback from another environment
 
-Select a Spotify song under a remote machine’s name in the sidebar to open it on this device. Your own machine is hidden. When two or more remote machines are playing, select **Now playing** to collapse or expand the list. The list refreshes every few seconds. Pausing playback or disconnecting the environment removes the entry. The Mac desktop app can also start at the current position. Other Spotify clients may start at the beginning.
+Select a Spotify song under a remote machine’s name in the sidebar to open it on this device. In the Mac desktop app, it starts playing in Spotify at the point the other machine has reached. Other Spotify clients may start at the beginning. Your own machine is hidden. When two or more remote machines are playing, select **Now playing** to collapse or expand the list.
 
-On the Mac playing the media, detection requires the Spotify app and Automation access to it. On Linux, the server needs `playerctl` and a player that reports the media URL and position. On Windows, only Spotify is detected, in its app or in Chrome, Edge, Brave or Firefox. Windows does not share the track link, so selecting the song opens a search in the Spotify app, or on the Spotify website if this device does not have the app or you use T3 Code in a browser. Another music site that reports an album in the browser also appears as Spotify. Connected clients with permission to operate threads can see the playing titles.
+The timeline shows the time played and the time left. It follows the other machine within a few seconds when someone skips, rewinds or pauses. A paused song stays in the list for ten minutes, unless another song starts there. Disconnecting the environment removes it at once.
+
+On the Mac playing the media, detection requires the Spotify app and Automation access to it. On Linux, the server needs `playerctl` and a player that reports the media URL and position. On Windows, only Spotify is detected, in its app or in Chrome, Edge, Brave or Firefox. Windows does not share the track link, so when you select the song, the Mac desktop app and the mobile apps look it up by sending its title and artist to [ListenBrainz](https://listenbrainz.org). If ListenBrainz does not know the song, or you use another desktop app or T3 Code in a browser, a Spotify search opens instead. Another music site that reports an album in the browser also appears as Spotify. Connected clients with permission to operate threads can see the playing titles.
 
 ## Start a thread
 

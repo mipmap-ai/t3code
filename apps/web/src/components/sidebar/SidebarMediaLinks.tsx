@@ -1,8 +1,12 @@
 import { useState } from "react";
 import { useMessages } from "gt-react";
-import { AudioLinesIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { AudioLinesIcon, ChevronDownIcon, ChevronRightIcon, PauseIcon } from "lucide-react";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
-import { playingEnvironments, nowPlayingLabel } from "@t3tools/client-runtime/sidebar-media";
+import {
+  playbackPausedLabel,
+  playingEnvironments,
+  nowPlayingLabel,
+} from "@t3tools/client-runtime/sidebar-media";
 import { clientHostEnvironmentAtom } from "../../state/clientHostEnvironment";
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import { Atom } from "effect/reactivity";
@@ -11,12 +15,18 @@ import { useAtomValue } from "@effect/atom-react";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   playbackAppUrl,
-  playbackUrl,
+  playbackLabel,
   playbackSeconds,
+  playbackTimeline,
+  playbackUrl,
+  resolvePlayback,
   spotifyIcon,
   spotifyPlayback,
 } from "@t3tools/client-runtime/sidebar-media";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { toServerClock } from "@t3tools/client-runtime/clock";
+import type { EnvironmentId, SidebarMedia } from "@t3tools/contracts";
+import { useNowSecond } from "../../hooks/useNowSecond";
+import { isMacPlatform } from "../../lib/utils";
 import { ensureLocalApi } from "../../localApi";
 import { environmentPresentations } from "../../state/presentation";
 
@@ -33,23 +43,47 @@ const playing = Atom.family((id: EnvironmentId) =>
   }),
 );
 
+function Timeline({ environmentId, item }: { environmentId: EnvironmentId; item: SidebarMedia }) {
+  const timeline = playbackTimeline(item, toServerClock(environmentId, useNowSecond()));
+  if (!timeline) return null;
+  return (
+    <span aria-hidden className="flex items-center gap-2 text-xs text-secondary-label tabular-nums">
+      {timeline.elapsed}
+      <span className="h-1 flex-1 overflow-hidden rounded-full bg-foreground/20">
+        <span
+          className="block h-full rounded-full bg-foreground"
+          style={{ width: `${timeline.percent}%` }}
+        />
+      </span>
+      {timeline.remaining}
+    </span>
+  );
+}
+
 export function SidebarMediaLinks({ environmentId }: { environmentId: EnvironmentId }) {
   const items = useAtomValue(playing(environmentId));
+  const m = useMessages();
   return (
     items?.map((item) => {
-      const description = `Spotify · ${item.title}`;
+      const label = playbackLabel(item);
+      const paused = item.rate === 0;
+      const description = `Spotify · ${label}${paused ? ` · ${m(playbackPausedLabel)}` : ""}`;
       const launch = async () => {
-        if (
-          !item.search &&
-          window.desktopBridge?.playSpotifyTrack &&
-          (await window.desktopBridge
-            .playSpotifyTrack(item.id, playbackSeconds(item, Date.now()))
-            .catch(() => false))
-        )
-          return;
+        const now = () => toServerClock(environmentId, Date.now());
+        const bridge = window.desktopBridge;
+        if (bridge?.playSpotifyTrack && isMacPlatform(navigator.platform)) {
+          const track = await resolvePlayback(item);
+          if (
+            !track.search &&
+            (await bridge
+              .playSpotifyTrack(track.id, playbackSeconds(track, now()))
+              .catch(() => false))
+          )
+            return;
+        }
         const appUrl = playbackAppUrl(item);
-        if (appUrl && (await window.desktopBridge?.openExternal(appUrl).catch(() => false))) return;
-        await ensureLocalApi().shell.openExternal(playbackUrl(item, Date.now()));
+        if (appUrl && (await bridge?.openExternal(appUrl).catch(() => false))) return;
+        await ensureLocalApi().shell.openExternal(playbackUrl(item, now()));
       };
       return (
         <SharedTooltipTrigger
@@ -59,7 +93,7 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
             <button
               type="button"
               aria-label={description}
-              className="flex min-h-6 mt-0.5 w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm text-left text-sm hover:bg-accent focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring"
+              className="mt-0.5 block w-full min-w-0 cursor-pointer rounded-sm text-left text-sm hover:bg-accent focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring"
               onClick={(e) => {
                 e.stopPropagation();
                 void launch();
@@ -67,10 +101,14 @@ export function SidebarMediaLinks({ environmentId }: { environmentId: Environmen
             />
           }
         >
-          <svg aria-hidden className="size-4 shrink-0" viewBox="0 0 24 24">
-            <path fill={spotifyIcon.color} fillRule="evenodd" d={spotifyIcon.path} />
-          </svg>
-          <span className="truncate">{item.title}</span>
+          <span className="flex min-h-6 items-center gap-2">
+            <svg aria-hidden className="size-4 shrink-0" viewBox="0 0 24 24">
+              <path fill={spotifyIcon.color} fillRule="evenodd" d={spotifyIcon.path} />
+            </svg>
+            <span className="truncate">{label}</span>
+            {paused && <PauseIcon aria-hidden className="ml-auto size-3 shrink-0 fill-current" />}
+          </span>
+          <Timeline environmentId={environmentId} item={item} />
         </SharedTooltipTrigger>
       );
     }) ?? null
