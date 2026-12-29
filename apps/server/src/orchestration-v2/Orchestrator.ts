@@ -510,6 +510,7 @@ type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run
 // The server attaches the point at which it began reviewing the thread. This
 // precondition is internal and must not be accepted from wire commands.
 export type ServerDispatchCommand = OrchestrationV2ServerCommand & {
+  readonly botFinish?: { readonly after: RunId; readonly sequence: number; readonly botId: string };
   readonly keepWorkingReviewSequence?: number;
   readonly keepWorkingGeneration?: string;
   readonly keepWorkingProgress?: KeepWorkingProgress;
@@ -737,13 +738,15 @@ function wakeWorkStartedAt(
     readonly delegatedCompletion?: unknown;
     readonly restartContinuationOfRunId?: RunId | undefined;
     readonly keepWorkingAfterRunId?: RunId | undefined;
+    readonly botFinish?: ServerDispatchCommand["botFinish"];
   },
   delivery: "immediate" | "automatic-queue" | "explicit-queue" = "immediate",
 ): Pick<OrchestrationV2Run, "workStartedAt"> {
   // Keep working dispatch validates this exact predecessor. Its reminder
   // continues the user's assignment and must not reset the evidence window.
-  if (trigger.keepWorkingAfterRunId !== undefined) {
-    const source = projection.runs.find((run) => run.id === trigger.keepWorkingAfterRunId);
+  const predecessor = trigger.botFinish?.after ?? trigger.keepWorkingAfterRunId;
+  if (predecessor !== undefined) {
+    const source = projection.runs.find((run) => run.id === predecessor);
     return source?.startedAt == null
       ? {}
       : { workStartedAt: orchestrationV2RunWorkStartedAt(source) };
@@ -8611,7 +8614,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    requested: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    requested: Extract<ServerDispatchCommand, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
@@ -8630,7 +8633,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
-      command.keepWorkingAfterRunId,
+      command.botFinish?.after ?? command.keepWorkingAfterRunId,
       command.manualContinuationOfRunId,
       command.restartContinuationOfRunId,
       command.usageLimitContinuationOfRunId,
@@ -8659,7 +8662,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
-    if (command.keepWorkingAfterRunId !== undefined) {
+    const predecessor = command.botFinish?.after ?? command.keepWorkingAfterRunId;
+    if (predecessor !== undefined) {
       const shell = threadShellFromProjection(projection);
       if (
         command.creationSource !== "server" ||
@@ -8670,7 +8674,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.delegatedCompletion !== undefined ||
         shell.interactionMode === "plan" ||
         shell.handoff?.state === "pending" ||
-        shell.latestRunId !== command.keepWorkingAfterRunId ||
+        shell.latestRunId !== predecessor ||
+        (command.botFinish !== undefined &&
+          (shell.status !== "completed" ||
+            backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
+            !command.modelSelection ||
+            !modelSelectionsEqual(shell.modelSelection, command.modelSelection))) ||
         (shell.status !== "completed" && shell.status !== "failed") ||
         shell.activeRunId !== null ||
         shell.archivedAt !== null ||
@@ -8688,7 +8697,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (run) => isLiveRun(run) || run.status === "queued" || run.status === "waiting",
         ) ||
         projection.runtimeRequests.some((request) => request.status === "pending") ||
-        (yield* stopReachedRun(command, command.threadId, command.keepWorkingAfterRunId))
+        (yield* stopReachedRun(command, command.threadId, predecessor))
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -8701,6 +8710,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .pipe(mapDispatchError(command));
       const bot = owner?.bot;
       if (
+        (command.botFinish !== undefined && bot?.id !== command.botFinish.botId) ||
         (projection.thread.botId !== undefined && projection.thread.botId !== bot?.id) ||
         (bot !== undefined &&
           (!bot.enabled ||
@@ -8719,7 +8729,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "The Bot changed before Keep working could continue.",
         });
       }
-      if (owner) {
+      // An assignment is bound to the model authorized for the original request.
+      if (owner && command.botFinish === undefined) {
         const { selection } = yield* botModels.choose(owner.bot, owner.workspaceRoot);
         // Resolving the fallback can wait on a workspace scan while the Bot is edited or removed.
         const latest = yield* projectionStore
@@ -19883,15 +19894,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     const review =
-      command.type === "message.dispatch" &&
-      command.keepWorkingAfterRunId !== undefined &&
-      command.keepWorkingGeneration !== undefined &&
-      command.keepWorkingReviewSequence !== undefined
-        ? {
-            keepWorkingReviewSequence: command.keepWorkingReviewSequence,
-            keepWorkingGeneration: command.keepWorkingGeneration,
-          }
-        : {};
+      command.type === "message.dispatch" && command.botFinish !== undefined
+        ? { keepWorkingReviewSequence: command.botFinish.sequence }
+        : command.type === "message.dispatch" &&
+            command.keepWorkingAfterRunId !== undefined &&
+            command.keepWorkingGeneration !== undefined &&
+            command.keepWorkingReviewSequence !== undefined
+          ? {
+              keepWorkingReviewSequence: command.keepWorkingReviewSequence,
+              keepWorkingGeneration: command.keepWorkingGeneration,
+            }
+          : {};
     const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
       Effect.filterOrFail(

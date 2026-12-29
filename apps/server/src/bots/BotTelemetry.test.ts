@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
-import { makeBotTelemetry } from "./BotTelemetry.ts";
+import { assignedBotOutcome, makeBotTelemetry } from "./BotTelemetry.ts";
 
 const NOW = "2026-12-20T12:00:00.000Z";
 
@@ -288,3 +288,33 @@ it.effect("gives every settled Bot run one outcome, from host facts before the B
     expect(JSON.stringify(finished)).not.toContain("Private text");
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
+
+it("checks the assigned actions before trusting a report or continuing a promise", () => {
+  const task = "Install and launch Juniper.\n\nContext:\nThe other app is Cypress.";
+  const outcome = (reply: string, reason: string | null = null) =>
+    assignedBotOutcome("completed", task, reply, reason);
+  expect(outcome("Installed Juniper. I will launch it next.").outcomeReason).toBe("still_working");
+  expect(outcome("Installed Juniper. Launch is pending.", "work_completed").outcomeKind).toBe(
+    "unknown",
+  );
+  expect(outcome("Installed and launched Cypress.", "work_completed").outcomeKind).toBe("unknown");
+  expect(outcome("Installed and launched Juniper. Version 2 opened.", "work_completed")).toEqual({
+    outcomeKind: "fixed",
+    outcomeReason: "work_completed",
+    outcomeSource: "bot",
+  });
+  expect(outcome("Juniper needs your approval to launch.").outcomeKind).toBe("escalated");
+  expect(outcome("Juniper could not start.", "attempt_failed").outcomeKind).toBe("failed");
+  expect(
+    assignedBotOutcome("failed", task, "Installed and launched Juniper.", "work_completed")
+      .outcomeKind,
+  ).toBe("failed");
+  expect(
+    assignedBotOutcome(
+      "completed",
+      "Report the Juniper status only.",
+      "I will launch Juniper next.",
+      null,
+    ).outcomeReason,
+  ).toBe("insufficient_evidence");
+});

@@ -2,6 +2,7 @@ import type { ScheduledTask, UltraBot } from "@t3tools/contracts";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import * as Option from "effect/Option";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
+import { assessBotAnswer } from "./BotFinish.ts";
 import type { BotFallbackReason, BotModelRole } from "./BotModelSelection.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -85,6 +86,26 @@ const describeReport = (reason: BotReportedReason) => ({
   outcomeReason: reason,
   outcomeSource: "bot" as const,
 });
+
+export function assignedBotOutcome(
+  status: string,
+  assignment: string,
+  report: string | null,
+  reason: string | null,
+) {
+  const outcome = outcomeOf(status, false) ?? "never_started";
+  if (outcome !== "completed") return describeOutcome(outcome, null, null);
+  const assessed = assessBotAnswer(assignment, report, isBotReportedReason(reason) ? reason : null);
+  if (assessed === undefined) {
+    return {
+      outcomeKind: "unknown",
+      outcomeReason: "insufficient_evidence",
+      outcomeSource: "host",
+    } as const;
+  }
+  if (assessed === reason) return describeReport(assessed);
+  return { ...describeReport(assessed), outcomeSource: "host" as const };
+}
 
 const encodePayload = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -307,7 +328,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
       readonly provider: string | null;
       readonly model: string | null;
     },
-    result: ReturnType<typeof describeOutcome>,
+    result: ReturnType<typeof assignedBotOutcome>,
   ) {
     if (Option.isNone(analytics)) return;
     yield* analytics.value.record("bot.run.finished", {
@@ -367,7 +388,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
         });
         // The last report stands: "still working" gives way to how the work ended.
         yield* sql`UPDATE ultra_bot_telemetry_events
-          SET payload_json = json_set(payload_json, '$.reason', ${reason})
+          SET recorded_at = ${now}, payload_json = json_set(payload_json, '$.reason', ${reason})
           WHERE event_id = ${eventId}`;
         return yield* sql<{
           provider: string | null;
@@ -381,6 +402,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
               '$.outcomeReason', ${result.outcomeReason}, '$.outcomeSource', ${result.outcomeSource})
           WHERE event_id = ${`bot.run.terminal:${run.message_id}`}
             AND json_extract(payload_json, '$.outcomeKind') = 'unknown'
+            AND json_extract(payload_json, '$.assignmentChecked') IS NULL
             AND json_extract(payload_json, '$.outcomeReason') <> ${result.outcomeReason}
           RETURNING json_extract(payload_json, '$.provider') AS provider,
             json_extract(payload_json, '$.model') AS model,
@@ -401,7 +423,11 @@ export const makeBotTelemetry = Effect.gen(function* () {
 
   // Wait for the last restart continuation before marking the execution final. Filter pending
   // recoveries before LIMIT so they cannot crowd settled runs out of every sweep.
-  const sweepTerminalRuns = Effect.fn("BotTelemetry.sweepTerminalRuns")(function* () {
+  const sweepTerminalRuns = Effect.fn("BotTelemetry.sweepTerminalRuns")(function* (checked?: {
+    readonly messageId: string;
+    readonly answeringRunId: string;
+    readonly result: ReturnType<typeof assignedBotOutcome>;
+  }) {
     const now = yield* DateTime.now;
     const neverStartedBefore = DateTime.formatIso(
       DateTime.subtract(now, { hours: NEVER_STARTED_AFTER_HOURS }),
@@ -445,7 +471,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
         leaf.run_id AS answering_run_id, leaf.status, leaf.completed_at,
         json_extract(leaf.payload_json, '$.activeAttemptId') AS attempt_id,
         (SELECT COUNT(*) FROM orchestration_v2_projection_run_attempts a
-          WHERE a.run_id IN (SELECT value FROM json_each(c.chain))) AS attempts,
+          WHERE a.run_id IN (SELECT value FROM json_each(c.chain) UNION SELECT leaf.run_id)) AS attempts,
         (SELECT json_extract(i.payload_json, '$.failure.class')
           FROM orchestration_v2_projection_turn_items i
           WHERE i.thread_id = c.thread_id AND i.run_id = leaf.run_id
@@ -477,13 +503,14 @@ export const makeBotTelemetry = Effect.gen(function* () {
         LEFT JOIN orchestration_v2_projection_runs r
           ON r.run_id = COALESCE(NULLIF(b.run_id, ''), m.run_id) AND r.thread_id = b.thread_id
         WHERE b.terminal_recorded_at IS NULL
+          AND ${checked ? sql`b.message_id = ${checked.messageId}` : sql`b.invoker_status IS NOT 'pending'`}
           AND (r.status IN ${sql.in(TERMINAL_STATUSES)}
             OR (r.run_id IS NULL AND b.requested_at < ${neverStartedBefore}))
       ) c
       LEFT JOIN ultra_bot_telemetry_events request ON request.event_id = 'bot.run.requested:' || c.message_id
       LEFT JOIN ultra_bot_telemetry_events report ON report.event_id = 'bot.outcome.reported:' || c.message_id
       LEFT JOIN orchestration_v2_projection_runs leaf
-        ON leaf.run_id = json_extract(c.chain, '$[#-1]') AND leaf.thread_id = c.thread_id
+        ON leaf.run_id = COALESCE(${checked?.answeringRunId ?? null},json_extract(c.chain, '$[#-1]')) AND leaf.thread_id = c.thread_id
       LEFT JOIN orchestration_v2_effect_outbox e
         ON e.effect_id = 'effect:restart-continuation:' || leaf.run_id
       WHERE c.run_id IS NULL
@@ -496,7 +523,10 @@ export const makeBotTelemetry = Effect.gen(function* () {
       LIMIT ${SWEEP_LIMIT}`;
     for (const row of rows) {
       const outcome = outcomeOf(row.status, row.timed_out === 1) ?? "never_started";
-      const result = describeOutcome(outcome, row.failure_class, row.reported);
+      const result =
+        checked && outcome === "completed"
+          ? checked.result
+          : describeOutcome(outcome, row.failure_class, checked ? null : row.reported);
       const occurredAt = row.completed_at ?? row.requested_at;
       const failed = outcome === "failed" || outcome === "timed_out" || outcome === "never_started";
       const claimed = yield* sql.withTransaction(
@@ -522,6 +552,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
             payload: {
               outcome,
               ...result,
+              ...(checked ? { assignmentChecked: true } : {}),
               threadId: row.thread_id,
               triggerType: row.trigger_type,
               provider: row.provider,
@@ -575,6 +606,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
         });
       }
     }
+    if (checked) return;
     const cutoff = DateTime.formatIso(
       DateTime.subtract(now, { days: BOT_TELEMETRY_RETENTION_DAYS }),
     );
