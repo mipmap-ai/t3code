@@ -5,38 +5,18 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, type ChildProcessSpawner } from "effect/process";
+import { windowsMediaStream } from "./windowsMedia.ts";
 
-// Only inspect playback on YouTube pages. Never send browser URLs or inactive tabs to clients.
 const macPlayback = String.raw`
 ObjC.import("AppKit");
 const results = [];
-const running = $.NSWorkspace.sharedWorkspace.runningApplications;
-for (let i = 0; i < running.count; i++) {
-  const id = ObjC.unwrap(running.objectAtIndex(i).bundleIdentifier);
-  try {
-    if (id === "com.spotify.client") {
-      const app = Application(id);
-      if (app.playerState() === "playing") {
-        const t = app.currentTrack;
-        results.push([t.id(), t.name(), app.playerPosition(), 1]);
-      }
-    }
-    const safari = id === "com.apple.Safari";
-    if (!safari && !["com.google.Chrome","com.brave.Browser","com.microsoft.edgemac","company.thebrowser.Browser"].includes(id)) continue;
-    const app = Application(id);
-    for (const win of app.windows()) {
-      const urls = win.tabs.url();
-      for (let j = 0; j < urls.length; j++) {
-        if (!/^https:\/\/(www\.|m\.|music\.)?youtube\.com\/(watch\?|shorts\/|live\/)/.test(urls[j])) continue;
-        const tab = win.tabs[j];
-        const js = "(() => {const v=document.querySelector('video');return v && !v.paused && !v.ended && v.readyState>=2 && !document.querySelector('.ad-showing') ? JSON.stringify([location.href,document.title.replace(/ - YouTube$/, ''),v.currentTime,v.playbackRate]) : ''})()";
-        try {
-          const value = safari ? app.doJavaScript(js,{in:tab}) : tab.execute({javascript:js});
-          if (value) results.push(JSON.parse(value));
-        } catch (_) {}
-      }
-    }
-  } catch (_) {}
+const id = "com.spotify.client";
+if ($.NSRunningApplication.runningApplicationsWithBundleIdentifier(id).count > 0) {
+  const app = Application(id);
+  if (app.playerState() === "playing") {
+    const t = app.currentTrack;
+    results.push([t.id(), t.name(), app.playerPosition(), 1]);
+  }
 }
 JSON.stringify(results);
 `;
@@ -57,21 +37,13 @@ export function parsePlayback(rows: unknown, sampledAt: number): SidebarMedia[] 
       rate <= 0
     )
       continue;
-    const spotify =
+    const id =
       /^(?:spotify:track:|https:\/\/open\.spotify\.com\/track\/)([a-zA-Z0-9]{22})(?:\?|$)/.exec(
         url,
       )?.[1];
-    const page = URL.parse(url);
-    const video =
-      page && /^(?:(?:www|m|music)\.)?youtube\.com$/.test(page.hostname)
-        ? page.pathname === "/watch"
-          ? page.searchParams.get("v")
-          : /^\/(?:shorts|live)\/([^/]+)/.exec(page.pathname)?.[1]
-        : null;
-    const id = spotify ?? (video && /^[\w-]{11}$/.test(video) ? video : null);
     if (!id || items.some((item) => item.id === id)) continue;
     items.push({
-      source: spotify ? "spotify" : "youtube",
+      source: "spotify",
       id,
       title: title.trim().slice(0, 256).trimEnd(),
       positionMs: Math.round(seconds * 1000),
@@ -110,12 +82,19 @@ export function samePlayback(previous: readonly SidebarMedia[], next: readonly S
   );
 }
 
+const startEmptyWithChanges = <E, R>(samples: Stream.Stream<SidebarMedia[], E, R>) =>
+  Stream.concat(Stream.succeed<SidebarMedia[]>([]), samples.pipe(Stream.changesWith(samePlayback)));
+
 const decodeRows = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export function sidebarMediaStream(
   platform: string,
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  env: NodeJS.ProcessEnv,
 ) {
+  if (platform === "win32") {
+    return windowsMediaStream(spawner, env, process.pid).pipe(startEmptyWithChanges);
+  }
   const mac = platform === "darwin";
   if (!mac && platform !== "linux") return Stream.succeed([]);
   const command = mac
@@ -145,7 +124,5 @@ export function sidebarMediaStream(
       Effect.orElseSucceed(() => []),
     ),
     Schedule.spaced("4 seconds"),
-  ).pipe(Stream.changesWith(samePlayback), (updates) =>
-    Stream.concat(Stream.succeed<SidebarMedia[]>([]), updates),
-  );
+  ).pipe(startEmptyWithChanges);
 }

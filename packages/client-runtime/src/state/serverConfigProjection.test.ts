@@ -1,4 +1,4 @@
-import { playbackUrl } from "../sidebarMedia.ts";
+import { playbackAppUrl, playbackUrl, spotifyPlayback } from "../sidebarMedia.ts";
 import {
   CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
@@ -77,8 +77,8 @@ describe("applyServerConfigProjection provider catalogs", () => {
 
   it("shows live media on a calm host and clears it on pause", () => {
     const item = {
-      source: "youtube" as const,
-      id: "abcde123456",
+      source: "spotify" as const,
+      id: "1234567890123456789012",
       title: "Lesson",
       sampledAt: 1000,
       positionMs: 45500,
@@ -92,8 +92,16 @@ describe("applyServerConfigProjection provider catalogs", () => {
     const media = Option.getOrThrow(playing).config.hostPressure?.nowPlaying;
     expect(media).toEqual([item]);
     expect(playbackUrl(media![0]!, 4000)).toBe(
-      "https://www.youtube.com/watch?v=abcde123456&t=50s&autoplay=1",
+      "https://open.spotify.com/track/1234567890123456789012#0:50",
     );
+    const searched = { ...item, id: "Clé NTO", search: "Clé/1 NTO" };
+    expect(playbackUrl(searched, 4000)).toBe("https://open.spotify.com/search/Cl%C3%A9%2F1%20NTO");
+    expect(playbackUrl(searched, 4000, "phone")).toBe(
+      "https://open.spotify.com/search/results/Cl%C3%A9%2F1%20NTO",
+    );
+    expect(playbackAppUrl(searched)).toBe("spotify:search:Cl%C3%A9%2F1%20NTO");
+    const video = { ...item, source: "youtube" as const, id: "abcde123456" };
+    expect(spotifyPlayback([video, item])).toEqual([item]);
     const stopped = applyServerConfigProjection(playing, {
       version: 1,
       type: "hostPressureUpdated",

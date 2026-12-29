@@ -13,7 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/process";
+import { type ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Config from "../config.ts";
@@ -178,6 +178,11 @@ const read = Effect.gen(function* () {
   yield* TestClock.adjust("200 millis");
   return yield* Fiber.join(fiber);
 });
+
+const isMediaHelper = (command: ChildProcess.StandardCommand) =>
+  command.args.some(
+    (arg) => typeof arg === "string" && arg.includes("GlobalSystemMediaTransportControls"),
+  );
 
 describe("HostResources.layer", () => {
   it.effect("reports the CPU quota and usage of the server's cgroup since the last sample", () =>
@@ -469,7 +474,8 @@ describe("HostResources.layer", () => {
               Layer.succeed(
                 ChildProcessSpawner.ChildProcessSpawner,
                 ChildProcessSpawner.make((command) => {
-                  if (command._tag === "StandardCommand") commands.push(command.command);
+                  if (command._tag === "StandardCommand" && !isMediaHelper(command))
+                    commands.push(command.command);
                   return Effect.fail(
                     PlatformError.systemError({
                       _tag: "NotFound",
@@ -546,7 +552,8 @@ module.exports = {
             Layer.succeed(
               ChildProcessSpawner.ChildProcessSpawner,
               ChildProcessSpawner.make((command) => {
-                if (command._tag === "StandardCommand") commands.push(command.command);
+                if (command._tag === "StandardCommand" && !isMediaHelper(command))
+                  commands.push(command.command);
                 return Effect.fail(
                   PlatformError.systemError({
                     _tag: "NotFound",

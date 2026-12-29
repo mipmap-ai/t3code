@@ -2,8 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   playingEnvironments,
   nowPlayingLabel,
-  mediaIcons,
+  playbackAppUrl,
   playbackUrl,
+  spotifyIcon,
 } from "@t3tools/client-runtime/sidebar-media";
 import { Image, Text, View } from "nitro-ui-renderer";
 import { useState } from "react";
@@ -41,16 +42,18 @@ export function SidebarNowPlaying() {
               {group.label}
             </Text>
             {group.items.map((item) => {
-              const icon = mediaIcons[item.source];
               const uri =
                 "data:image/svg+xml," +
                 encodeURIComponent(
-                  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="${icon.color}" fill-rule="evenodd" d="${icon.path}"/></svg>`,
+                  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="${spotifyIcon.color}" fill-rule="evenodd" d="${spotifyIcon.path}"/></svg>`,
                 );
               return (
                 <Pressable
                   key={item.id}
-                  onPress={() => openUrl(playbackUrl(item, Date.now()))}
+                  onPress={() => {
+                    const webUrl = playbackUrl(item, Date.now(), "phone");
+                    openUrl(playbackAppUrl(item) ?? webUrl, webUrl);
+                  }}
                   layout={{
                     flexDirection: "row",
                     alignItems: "center",

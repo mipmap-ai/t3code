@@ -48,6 +48,10 @@ export function copyText(text: string): void {
 }
 
 /** Opens a web link in Safari (or the app that claims it). */
-export function openUrl(url: string): void {
-  void t3Platform().openURL(url);
+export function openUrl(url: string, fallbackUrl?: string): void {
+  void t3Platform()
+    .openURL(url)
+    .then((opened) => {
+      if (!opened && fallbackUrl) void t3Platform().openURL(fallbackUrl);
+    });
 }
