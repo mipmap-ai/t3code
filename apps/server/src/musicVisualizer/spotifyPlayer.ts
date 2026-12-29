@@ -13,16 +13,15 @@ export const playSpotify = Effect.fn("SpotifyPlayer.play")(function* (input: Spo
   const command = path.join(yield* HostProcess.HomeDirectory, ".t3", "tools", "spotify", "play");
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   return yield* spawner
-    .exitCode(
+    .string(
       ChildProcess.make(command, [encode(input)], {
         stdin: "ignore",
-        stdout: "ignore",
         stderr: "ignore",
       }),
     )
     .pipe(
       Effect.timeout("5 seconds"),
-      Effect.map((code) => code === 0),
-      Effect.orElseSucceed(() => false),
+      Effect.map((output) => (/^[a-zA-Z0-9]{22}$/.test(output.trim()) ? output.trim() : null)),
+      Effect.orElseSucceed(() => null),
     );
 });

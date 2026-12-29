@@ -2060,8 +2060,10 @@ const WsThreadsMoveWorkspaceRpc = Rpc.make(WS_METHODS.threadsMoveWorkspace, {
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
 });
 
+const SpotifyTrackId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9]{22}$/));
 export const SpotifyPlaybackInput = Schema.Struct({
-  id: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9]{22}$/))),
+  id: Schema.optionalKey(SpotifyTrackId),
+  previousId: Schema.optionalKey(SpotifyTrackId),
   title: Schema.String.check(Schema.isMaxLength(512)),
   artist: Schema.String.check(Schema.isMaxLength(512)),
   positionMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -2072,7 +2074,7 @@ export type SpotifyPlaybackInput = typeof SpotifyPlaybackInput.Type;
 
 const WsShellPlaySpotifyRpc = Rpc.make(WS_METHODS.shellPlaySpotify, {
   payload: SpotifyPlaybackInput,
-  success: Schema.Boolean,
+  success: Schema.NullOr(SpotifyTrackId),
   error: EnvironmentAuthorizationError,
 });
 

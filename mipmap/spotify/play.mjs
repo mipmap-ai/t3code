@@ -13,14 +13,13 @@ export async function playLocal(
   settle = NodeTimersPromises.setTimeout,
 ) {
   const started = now();
-  const [devices, tracks, current] = await Promise.all([
+  const [devices, tracks] = await Promise.all([
     fetchSpotify("me/player/devices"),
     input.id
       ? undefined
       : fetchSpotify("search", {
           query: { type: "track", q: [input.title, input.artist].join(" "), limit: 10 },
         }),
-    fetchSpotify("me/player"),
   ]);
   const local = devices.devices.filter(
     (d) => d.id && d.type === "Computer" && d.name === computer && !d.is_restricted,
@@ -42,6 +41,16 @@ export async function playLocal(
   const query = { device_id: local[0].id };
   const playingHere = (state) =>
     state?.device?.id === query.device_id && state.item?.id === id && state.is_playing;
+  // Check after the lookup so a local pause or manual selection wins during a slow search.
+  const current = await fetchSpotify("me/player");
+  if (
+    input.previousId &&
+    !playingHere(current) &&
+    (current?.device?.id !== query.device_id ||
+      current.item?.id !== input.previousId ||
+      !current.is_playing)
+  )
+    return false;
   if (!playingHere(current)) {
     await fetchSpotify("me/player/play", {
       method: "PUT",
@@ -51,14 +60,14 @@ export async function playLocal(
     // Spotify may acknowledge play before the new item is active. Never seek the previous song.
     await settle(900);
     const startedTrack = await fetchSpotify("me/player").catch(() => undefined);
-    if (!playingHere(startedTrack)) return true;
-    if (Math.abs(startedTrack.progress_ms - position()) < 1000) return true;
+    if (!playingHere(startedTrack)) return id;
+    if (Math.abs(startedTrack.progress_ms - position()) < 1000) return id;
   }
   await fetchSpotify("me/player/seek", {
     method: "PUT",
     query: { ...query, position_ms: position() },
   });
-  return true;
+  return id;
 }
 
 if (import.meta.main) {
@@ -68,5 +77,7 @@ if (import.meta.main) {
   const computer = NodeChildProcess.execFileSync("/usr/sbin/scutil", ["--get", "ComputerName"], {
     encoding: "utf8",
   }).trim();
-  process.exitCode = (await playLocal(spotifyFetch, computer, JSON.parse(process.argv[2]))) ? 0 : 1;
+  const id = await playLocal(spotifyFetch, computer, JSON.parse(process.argv[2]));
+  if (id) process.stdout.write(id);
+  else process.exitCode = 1;
 }
