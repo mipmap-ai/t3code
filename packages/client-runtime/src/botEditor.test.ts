@@ -638,6 +638,19 @@ describe("Avatar design from the editor", () => {
 describe("Bot thread titles", () => {
   const ops = { ...bot, id: "ops", name: "Scout · Ops" };
 
+  it("keeps a custom title and resolves only the saved owner in this environment", () => {
+    const thread = { title: "Producer", botId: bot.id };
+    expect(isBotThread(thread)).toBe(true);
+    expect(botThreadDisplay(thread.title, [ops, bot], thread.botId)).toMatchObject({
+      bot,
+      text: thread.title,
+    });
+    expect(botThreadDisplay(thread.title, [ops], thread.botId)?.bot).toBeUndefined();
+    expect(botThreadDisplay("◇ Scout", [bot], ops.id)?.bot).toBeUndefined();
+    expect(isBotThread({ title: thread.title })).toBe(false);
+    expect(botThreadDisplay(thread.title, [bot])).toBeUndefined();
+  });
+
   it("keeps the Bot identity when a thread title carries a topic", () => {
     const title = "◇ Scout · Clamp snow depth at zero";
     expect(isBotThread({ title })).toBe(true);

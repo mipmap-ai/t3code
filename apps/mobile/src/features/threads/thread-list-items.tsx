@@ -1,4 +1,8 @@
-import { botColor, botThreadDisplay } from "@t3tools/client-runtime/bot-editor";
+import { Image } from "expo-image";
+import { useAvatarImage } from "./BotPortal";
+import { portalArt } from "./botPortalArt";
+import { avatarCharacter } from "@t3tools/client-runtime/bot-portal";
+import { botThreadDisplay, isBotThread } from "@t3tools/client-runtime/bot-editor";
 import { useEnvironmentQuery } from "../../state/query";
 import type { ThreadGroupRow } from "@t3tools/client-runtime/state/thread-groups";
 import { useAtomValue } from "@effect/atom-react";
@@ -2431,6 +2435,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ? rowAppearance.mutedForegroundClassName
       : rowAppearance.foregroundClassName;
   const rowItemContent: ThreadRowItemContent = {
+    botId: thread.botId,
     environmentId: thread.environmentId,
     title: thread.title,
     titleClassName: cn(
@@ -2877,11 +2882,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               )}
               numberOfLines={1}
             >
-              {thread.title.startsWith("◇ ") ? (
-                <BotThreadTitle title={thread.title} environmentId={thread.environmentId} />
-              ) : (
-                thread.title
-              )}
+              {isBotThread(thread) ? <BotThreadTitle thread={thread} /> : thread.title}
             </Text>
             {!inFolder && providerNameLabel ? (
               <Text
@@ -3058,6 +3059,7 @@ export function useThreadRowMetrics() {
 
 /** What a thread row shows for each layout item, so the list and the settings preview match. */
 export interface ThreadRowItemContent {
+  readonly botId?: string | undefined;
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly titleClassName: string;
@@ -3143,11 +3145,7 @@ export function threadRowItemNode(
           numberOfLines={token.form === "truncate" ? 1 : 2}
           onTextLayout={metrics.onTitleTextLayout}
         >
-          {content.title.startsWith("◇ ") ? (
-            <BotThreadTitle title={content.title} environmentId={content.environmentId} />
-          ) : (
-            content.title
-          )}
+          {isBotThread(content) ? <BotThreadTitle thread={content} /> : content.title}
         </Text>
       );
     case "projectIcon":
@@ -3490,16 +3488,29 @@ export function ThreadRowLines(props: {
   );
 }
 
-function BotThreadTitle({ title, environmentId }: { title: string; environmentId: EnvironmentId }) {
+function BotThreadTitle({
+  thread,
+}: {
+  thread: Pick<ThreadRowItemContent, "title" | "botId" | "environmentId">;
+}) {
+  const { title, environmentId, botId } = thread;
   const query = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  const display = botThreadDisplay(title, query.data?.bots);
+  const display = botThreadDisplay(title, query.data?.bots, botId);
+  const avatar = useAvatarImage(environmentId, display?.bot?.avatar?.still);
   if (!display) return title;
   const { bot, topic, botName } = display;
   return (
     <>
-      {bot ? <SymbolView name="robot" size={16} tintColor={botColor(bot.id)} /> : null}{" "}
+      {bot ? (
+        <Image
+          source={avatar ?? portalArt[avatarCharacter(bot.avatarDescription, bot.name)].idleStill}
+          style={{ width: 16, height: 16, borderRadius: 8 }}
+        />
+      ) : (
+        <SymbolView name="robot" size={16} />
+      )}{" "}
       {topic ?? botName}
       {topic ? <Text className="font-t3-regular text-foreground-muted"> · {botName}</Text> : null}
     </>

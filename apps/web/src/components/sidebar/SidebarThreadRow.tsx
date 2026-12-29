@@ -1,4 +1,5 @@
-import { botColor, botThreadDisplay, isBotThread } from "@t3tools/client-runtime/bot-editor";
+import { BotAvatar } from "../chat/BotComposer";
+import { botThreadDisplay, isBotThread } from "@t3tools/client-runtime/bot-editor";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useFeatureEnabled } from "../../featureControls";
@@ -1509,11 +1510,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
       dir={textDirection(thread.title)}
     >
-      {thread.title.startsWith("◇ ") ? (
-        <BotThreadTitle title={thread.title} environmentId={thread.environmentId} />
-      ) : (
-        thread.title
-      )}
+      {isBotThread(thread) ? <BotThreadTitle thread={thread} /> : thread.title}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
       ) : null}
@@ -2670,11 +2667,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                     : "text-foreground",
               )}
             >
-              {thread.title.startsWith("◇ ") ? (
-                <BotThreadTitle title={thread.title} environmentId={thread.environmentId} />
-              ) : (
-                thread.title
-              )}
+              {isBotThread(thread) ? <BotThreadTitle thread={thread} /> : thread.title}
               {isRegeneratingTitle ? (
                 <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
               ) : null}
@@ -2706,20 +2699,29 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   );
 });
 
-function BotThreadTitle({ title, environmentId }: { title: string; environmentId: EnvironmentId }) {
+function BotThreadTitle({
+  thread,
+}: {
+  thread: Pick<SidebarThreadSummary, "title" | "botId" | "environmentId">;
+}) {
+  const { title, environmentId, botId } = thread;
   const query = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  const display = botThreadDisplay(title, query.data?.bots);
+  const display = botThreadDisplay(title, query.data?.bots, botId);
   if (!display) return title;
   const { bot, topic, botName } = display;
   return (
     <>
-      <BotIcon
-        aria-hidden
-        className="me-1 inline-block size-4 align-text-bottom"
-        style={bot ? { color: botColor(bot.id) } : undefined}
-      />
+      {bot ? (
+        <BotAvatar
+          environmentId={environmentId}
+          bot={bot}
+          className="me-1 inline-block size-4 align-text-bottom"
+        />
+      ) : (
+        <BotIcon aria-hidden className="me-1 inline-block size-4 align-text-bottom" />
+      )}
       {topic ?? botName}
       {topic ? <span className="font-normal text-muted-foreground"> · {botName}</span> : null}
     </>

@@ -1679,6 +1679,7 @@ export type AgentAwarenessThread = Pick<OrchestrationV2ThreadShell, "tags"> &
   Required<Pick<OrchestrationV2ThreadShell, "lastVisitedAt" | "opens">>;
 
 type ShellThreadRow = {
+  readonly bot_id: string | null;
   readonly thread_id: string;
   readonly payload_json: string;
   readonly inherits_history: number;
@@ -11899,6 +11900,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             SELECT
               t.thread_id,
               t.payload_json,
+              (SELECT c.bot_id FROM ultra_bot_chats c WHERE c.thread_id = t.thread_id) AS bot_id,
               ${inheritsShellHistory} AS inherits_history,
               json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
               presented.run_id AS latest_run_id,
@@ -12946,7 +12948,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id = fork.sourceId;
           }
         }
-        shells.push(shellFromState({ state, visibleItemCount }));
+        const shell = shellFromState({ state, visibleItemCount });
+        shells.push(row.bot_id === null ? shell : { ...shell, botId: row.bot_id });
       }
       return shells;
     });

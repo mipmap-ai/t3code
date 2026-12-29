@@ -48,6 +48,15 @@ describe("orchestration cache envelopes", () => {
     }),
   );
 
+  it("refreshes rows from clients that cached titles without Bot IDs", () => {
+    const written = encodeStoredShellSnapshot({
+      schemaVersion: ORCHESTRATION_CACHE_SCHEMA_VERSION,
+      environmentId,
+      snapshot: v2ShellSnapshot,
+    });
+    expect(() => decodeStoredShellSnapshotSync({ ...written, schemaVersion: 4 })).toThrow();
+  });
+
   // v0.1.15 wrote this same envelope (schema 3, with an origin) but its
   // decoder dropped `thread.group`, so resuming from it hides group membership.
   it("does not let a shell cache from a client without thread groups resume", () => {
