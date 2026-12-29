@@ -79,6 +79,11 @@ const ProjectListTool = Tool.make("t3_project_list", {
 const ProjectReadTool = Tool.make("t3_project_read", {
   ...shared,
   description: "Read one project: workspace and saved scripts.",
+  success: Schema.Struct({
+    ...Project.fields,
+    dataFolderNames: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  dependencies: [...shared.dependencies, FileSystem.FileSystem],
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
