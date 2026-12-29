@@ -38,6 +38,13 @@ export function formatBotWakeText(
   return [bot.instructions, skillContext, assignment.trim()].filter(Boolean).join("\n\n");
 }
 
+const BOT_OUTCOME_GUIDANCE =
+  "If this message asked you to do or check something, call t3_bots_report_outcome once, just before your final reply. Skip it when you only answered a question.";
+
+/** What a Bot job's provider turn receives: its private context, then how to report its outcome. */
+export const botJobContext = (instructions: string) =>
+  [instructions, BOT_OUTCOME_GUIDANCE].filter(Boolean).join("\n\n");
+
 /** Avatar requests are carried out by the host itself, so they never start an agent turn. */
 export function isAvatarRequest(text: string, draft?: string): boolean {
   return isAvatarUndo(text) || avatarBrief(text, draft) !== undefined;

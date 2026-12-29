@@ -496,6 +496,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_bots_manage: tool(["Manage", "Managing", "Managed", "an Ultra Bot"], "schedule-update"),
   t3_bot_avatar: tool(["Design", "Designing", "Designed", "a Bot avatar"], "schedule-update"),
   t3_bots_notify: tool(["Send", "Sending", "Sent", "a Bot alert"], "send-to-user"),
+  t3_bots_report_outcome: tool(
+    ["Report", "Reporting", "Reported", "the Bot run's outcome"],
+    "watch-outcome",
+  ),
   watch_outcome: tool(["Watch", "Watching", "Watching", "a verified outcome"], "watch-outcome"),
   request_picks: tool(["Ask for", "Asking for", "Asked for", "picks"], "pick-request"),
   t3_resolve_models: tool(["Pick", "Picking", "Picked", "model routes"], "model-routing"),

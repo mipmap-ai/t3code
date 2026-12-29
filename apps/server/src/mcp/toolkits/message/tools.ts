@@ -2,7 +2,9 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { SEND_TO_USER_MAX_LENGTH, SEND_TO_USER_TOOL_NAME } from "@t3tools/shared/toolOutput";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import { BotReportedReason } from "../../../bots/BotTelemetry.ts";
 import { BotNotifyInput, UltraPush } from "../../../relay/UltraPush.ts";
 import { WatchInput } from "../../../relay/VerifiedOutcome.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -83,4 +85,30 @@ const BotNotifyTool = Tool.make("t3_bots_notify", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const MessageToolkit = Toolkit.make(SendToUserTool, WatchOutcomeTool, BotNotifyTool);
+// Read-only: it records one enum about the caller's own run, so plan mode may use it unprompted.
+const BotReportOutcomeTool = Tool.make("t3_bots_report_outcome", {
+  description:
+    "In a Bot thread, record what this run came to, not what you hoped. work_completed: you did or produced what was asked. nothing_to_do: you checked and nothing was needed. already_handled: someone else did it. handed_off: another agent or person owns it now. blocked: a dependency was unavailable. attempt_failed: it did not work or fell short. still_working: background work is unfinished; report again when it ends.",
+  parameters: Schema.Struct({ reason: BotReportedReason }),
+  success: Schema.Struct({ recorded: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    SqlClient.SqlClient,
+  ],
+})
+  .annotate(Tool.Title, "Report a Bot run's outcome")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const MessageToolkit = Toolkit.make(
+  SendToUserTool,
+  WatchOutcomeTool,
+  BotNotifyTool,
+  BotReportOutcomeTool,
+);

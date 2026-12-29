@@ -19,7 +19,7 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
       Effect.provideService(AnalyticsService, {
         record: (event, properties) =>
           Effect.sync(() => {
-            failures.push({ event, properties });
+            if (event === "bot.run.failed") failures.push({ event, properties });
             return true;
           }),
         recordOwners: () => Effect.void,
@@ -202,5 +202,89 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
     const [held] = yield* sql<{ count: number }>`
       SELECT COUNT(*) AS count FROM ultra_bot_telemetry_events WHERE execution_id LIKE 'message:held:%'`;
     expect(held?.count).toBe(0);
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("gives every settled Bot run one outcome, from host facts before the Bot's report", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(NOW));
+    const sql = yield* SqlClient.SqlClient;
+    const finished: Array<Readonly<Record<string, unknown>> | undefined> = [];
+    const telemetry = yield* makeBotTelemetry.pipe(
+      Effect.provideService(AnalyticsService, {
+        record: (event, properties) =>
+          Effect.sync(() => {
+            if (event === "bot.run.finished") finished.push(properties);
+            return true;
+          }),
+        recordOwners: () => Effect.void,
+        flush: Effect.void,
+      }),
+    );
+    const start = (name: string, status = "running") =>
+      Effect.all([
+        sql`INSERT INTO ultra_bot_runs(message_id, bot_id, thread_id, run_id, assignment, requested_at, mode)
+          VALUES(${name}, 'bot', ${`thread:${name}`}, ${`run:${name}`}, 'a', ${NOW}, 'new_thread')`,
+        sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+          VALUES(${`run:${name}`}, ${`thread:${name}`}, 1, 'codex', ${status}, ${NOW}, '{}')`,
+      ]);
+    const settle = (name: string, status: string) =>
+      sql`UPDATE orchestration_v2_projection_runs SET status = ${status}, completed_at = ${NOW}
+        WHERE run_id = ${`run:${name}`}`;
+    const outcomes = Effect.fnUntraced(function* () {
+      const rows = yield* sql<{ execution_id: string; result: string }>`
+        SELECT execution_id, json_extract(payload_json, '$.outcomeKind') || ':' ||
+          json_extract(payload_json, '$.outcomeReason') || ':' ||
+          json_extract(payload_json, '$.outcomeSource') AS result
+        FROM ultra_bot_telemetry_events WHERE kind = 'bot.run.terminal'`;
+      return Object.fromEntries(rows.map((row) => [row.execution_id, row.result]));
+    });
+
+    for (const name of ["silent", "stopped", "reported", "crashed", "background"])
+      yield* start(name);
+    yield* telemetry.reportOutcome("thread:reported", "still_working");
+    yield* telemetry.reportOutcome("thread:reported", "nothing_to_do");
+    // A Bot can say it finished and still have its run fail under it.
+    yield* telemetry.reportOutcome("thread:crashed", "work_completed");
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+      VALUES('error', 'thread:crashed', 'run:crashed', 1, 'error', 'failed', ${NOW},
+        ${JSON.stringify({ failure: { class: "usage_limit", message: "Private text" } })})`;
+    yield* telemetry.reportOutcome("thread:background", "still_working");
+    // Not a Bot thread, and a Bot run that has not started, have nothing to report on.
+    expect(yield* telemetry.reportOutcome("thread:other", "work_completed")).toBe(false);
+    yield* start("queued", "queued");
+    expect(yield* telemetry.reportOutcome("thread:queued", "work_completed")).toBe(false);
+
+    for (const name of ["silent", "reported", "background"]) yield* settle(name, "completed");
+    yield* settle("stopped", "interrupted");
+    yield* settle("crashed", "failed");
+    yield* telemetry.sweepTerminalRuns();
+    yield* telemetry.sweepTerminalRuns();
+    const settled = {
+      silent: "unknown:not_reported:host",
+      stopped: "unknown:interrupted:host",
+      reported: "noop:nothing_to_do:bot",
+      crashed: "failed:usage_limit:host",
+      background: "unknown:still_working:bot",
+    };
+    expect(yield* outcomes()).toEqual(settled);
+    expect(finished).toHaveLength(5);
+
+    // Work left in the background fills in the unknown; known outcomes stay as recorded.
+    yield* telemetry.reportOutcome("thread:background", "needs_decision");
+    yield* telemetry.reportOutcome("thread:background", "work_completed");
+    yield* telemetry.reportOutcome("thread:crashed", "work_completed");
+    yield* telemetry.reportOutcome("thread:reported", "work_completed");
+    expect(yield* outcomes()).toEqual({
+      ...settled,
+      background: "escalated:needs_decision:bot",
+    });
+    expect(finished).toHaveLength(6);
+    const runKey = hashTelemetryId("background");
+    expect(finished.filter((event) => event?.runKey === runKey)).toMatchObject([
+      { outcome: "unknown", reason: "still_working", source: "bot" },
+      { outcome: "escalated", reason: "needs_decision", source: "bot" },
+    ]);
+    expect(JSON.stringify(finished)).not.toContain("Private text");
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );

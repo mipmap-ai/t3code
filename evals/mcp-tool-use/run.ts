@@ -67,6 +67,7 @@ import {
   withInlineContext,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
+import { botJobContext } from "../../apps/server/src/bots/BotConversation.ts";
 import { BotsToolkit } from "../../apps/server/src/mcp/toolkits/bots/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
@@ -397,6 +398,8 @@ export const McpToolUseCase = Schema.Struct({
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
     precedingScheduledResponse: Schema.optional(Schema.String),
+    /** A Bot job: these saved instructions reach the model the way a Bot turn sends them. */
+    botInstructions: Schema.optional(Schema.String),
     remoteQuestion: Schema.optional(
       Schema.Struct({
         taskId: Schema.String,
@@ -1338,9 +1341,14 @@ export const buildMessages = (sample: Sample) => {
     testCase.promptContext === undefined
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
-  const scheduled = testCase.setup.precedingScheduledResponse;
+  const { precedingScheduledResponse: scheduled, botInstructions } = testCase.setup;
   const prompt = withInlineContext(
-    sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
+    sideChatContext ??
+      (botInstructions !== undefined
+        ? botJobContext(botInstructions)
+        : scheduled === undefined
+          ? ""
+          : scheduledResponseContext(scheduled)),
     userText,
   );
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });

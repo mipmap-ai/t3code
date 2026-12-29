@@ -516,6 +516,25 @@ it.effect("records Bot notification outcomes without alert or failure text", () 
         });
         expect(JSON.stringify(event)).not.toContain("Private");
       }
+      const report = (reason: string) =>
+        server
+          .callTool({ name: "t3_bots_report_outcome", arguments: { reason } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      // This caller is no Bot, and a Bot's own words must not get past the closed list.
+      expect(declaredFailure(yield* report("work_completed"))).toMatchObject({
+        code: "invalid_request",
+      });
+      expect(yield* Queue.take(events)).toMatchObject({
+        properties: { tool: "t3_bots_report_outcome", outcome: "error" },
+      });
+      expect(yield* report("Private reason").pipe(Effect.flip)).toMatchObject({
+        _tag: "InvalidParams",
+      });
+      expect(JSON.stringify(yield* Queue.take(events))).not.toContain("Private");
+
       const invalid = yield* server
         .callTool({
           name: "t3_bots_notify",
