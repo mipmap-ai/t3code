@@ -1,3 +1,4 @@
+import * as FileSystem from "effect/FileSystem";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -132,11 +133,13 @@ interface TimelineEntry {
 }
 
 interface BoxLoad {
+  readonly availableMemoryBytes?: number;
   readonly cpuUtilization: number;
   readonly memory: HostPressureLevel;
 }
 
 interface BoxThread {
+  readonly folders: Ref.Ref<Project["trackedFolders"]>;
   readonly timeline: Ref.Ref<ReadonlyArray<TimelineEntry> | null>;
   readonly pageSize: Ref.Ref<number>;
   readonly holdRefill: Ref.Ref<boolean>;
@@ -193,10 +196,7 @@ interface BoxThread {
   /** Runs as the launch there is answered, before the laptop hears back. */
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
   /** What the box's machine has free. */
-  readonly machine: Ref.Ref<{
-    readonly cpuUtilization: number;
-    readonly memory: HostPressureLevel;
-  }>;
+  readonly machine: Ref.Ref<BoxLoad>;
   /** The Codex both machines have, as the box reports its sign-in and usage. */
   readonly codex: Ref.Ref<ServerProvider>;
   /** Once set, the box's thread calls go to this real orchestration. */
@@ -227,6 +227,7 @@ const makeBoxThread = Effect.gen(function* () {
     executedModel: yield* Ref.make<string | null>(null),
     waitedFor: yield* Ref.make<ReadonlyArray<RunId | undefined>>([]),
     nested: yield* Ref.make(false),
+    folders: yield* Ref.make<Project["trackedFolders"]>(undefined),
     nestedWaiting: yield* Deferred.make<void>(),
     nestedSettled: yield* Deferred.make<void>(),
     gone: yield* Ref.make(false),
@@ -833,10 +834,10 @@ const boxToolkitLayer = (thread: BoxThread) => {
         HostResources.HostResources,
         HostResources.HostResources.of({
           read: Ref.get(thread.machine).pipe(
-            Effect.map(({ cpuUtilization }) => ({
+            Effect.map(({ cpuUtilization, availableMemoryBytes }) => ({
               ...laptopLoad,
               cpuUtilization,
-              availableMemoryBytes: 12e9,
+              availableMemoryBytes: availableMemoryBytes ?? 12e9,
             })),
           ),
           pressure: Stream.never,
@@ -884,8 +885,14 @@ const boxToolkitLayer = (thread: BoxThread) => {
           ProjectService.ProjectService.of({
             ...real,
             getById: (id) =>
-              Effect.succeed(
-                Option.fromNullishOr(boxProjects.find((project) => project.id === id)),
+              Ref.get(thread.folders).pipe(
+                Effect.map((folders) =>
+                  Option.fromNullishOr(boxProjects.find((project) => project.id === id)).pipe(
+                    Option.map((project) =>
+                      folders ? { ...project, trackedFolders: folders } : project,
+                    ),
+                  ),
+                ),
               ),
             // More than a page, so finding the project with this repository pages.
             listPage: ({ cursor, limit }) =>
@@ -1012,6 +1019,8 @@ const makeLaptop = (
       Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
       Layer.provideMerge(Layer.merge(layerOrchestrator, layerSettings)),
     );
+    const beforeProjectRead = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+    const folders = yield* Ref.make<Project["trackedFolders"]>(undefined);
     const laptopProject: Project = {
       id: ProjectId.make("project:laptop"),
       title: "app",
@@ -1039,7 +1048,16 @@ const makeLaptop = (
         Effect.map(ProjectService.ProjectService, (real) =>
           ProjectService.ProjectService.of({
             ...real,
-            getById: () => Effect.succeedSome(laptopProject),
+            getById: () =>
+              Ref.get(beforeProjectRead).pipe(
+                Effect.flatten,
+                Effect.andThen(Ref.get(folders)),
+                Effect.map((trackedFolders) =>
+                  Option.some(
+                    trackedFolders ? { ...laptopProject, trackedFolders } : laptopProject,
+                  ),
+                ),
+              ),
           }),
         ),
       ),
@@ -1161,6 +1179,9 @@ const makeLaptop = (
     return {
       codex,
       launchedHere,
+      folders,
+      beforeProjectRead,
+      placement: Context.get(here, AutoPlacement.AutoPlacement),
       autoLaunch: Context.get(here, AutoLaunch.AutoLaunch),
       environment: Context.get(linking, ServerEnvironment.ServerEnvironment),
       links: Context.get(linking, PeerLinks.PeerLinks),
@@ -1841,6 +1862,68 @@ const launchAuto = (...args: Parameters<typeof callAutoLaunch>) =>
       return result.structuredContent as { threadId: ThreadId; environment: unknown };
     }),
   );
+
+it.effect("an auto burst counts pending work across projects and releases cancelled probes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation();
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0.85, memory: "none" });
+      const choose = (id: string) =>
+        a.placement.choose(parentScope, {
+          projectId: ProjectId.make(id),
+          modelSelection,
+          runtimeMode: "full-access",
+          baseRef: "origin/main",
+        });
+      const reading = yield* Deferred.make<void>();
+      yield* Ref.set(
+        a.beforeProjectRead,
+        Deferred.succeed(reading, undefined).pipe(Effect.andThen(Effect.never)),
+      );
+      const first = yield* choose("project:first").pipe(Effect.forkScoped);
+      yield* Deferred.await(reading);
+      yield* Ref.set(a.beforeProjectRead, Effect.void);
+      expect(yield* choose("project:second")).toBeUndefined();
+      yield* Fiber.interrupt(first);
+      expect((yield* choose("project:second"))?.environmentId).toBe(box.environmentId);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("an auto burst shares work only with a peer that has the same data folders", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const local = yield* fs.makeTempDirectoryScoped();
+      const remote = yield* fs.makeTempDirectoryScoped();
+      const { thread, a } = yield* setupDelegation();
+      yield* Ref.set(a.folders, [{ name: "data", path: local }]);
+      const launch = (id: string) =>
+        launchAuto(a, id, {
+          workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
+        }).pipe(Effect.map((result) => result.environment));
+      const here = { environmentId: laptop.environmentId, label: "Laptop" };
+      const there = { environmentId: box.environmentId, label: "Box" };
+      yield* Ref.set(thread.folders, [{ name: "data", path: remote }]);
+      yield* Ref.set<BoxLoad>(thread.machine, {
+        cpuUtilization: 0.5,
+        availableMemoryBytes: 2e9,
+        memory: "none",
+      });
+      const placements = yield* Effect.forEach([0, 2629, 322, 301, 297], (delay, i) =>
+        TestClock.adjust(delay).pipe(Effect.andThen(launch(`burst-${i}`))),
+      );
+      expect(placements).toEqual([here, there, here, there, here]);
+      yield* TestClock.adjust("1 minute");
+      yield* Ref.set(thread.folders, undefined);
+      yield* Ref.set<BoxLoad>(thread.machine, { cpuUtilization: 0, memory: "none" });
+      expect(yield* launch("missing")).toEqual(here);
+      yield* Ref.set(thread.folders, [{ name: "data", path: remote }]);
+      yield* fs.makeDirectory(`${local}/.git`);
+      expect(yield* launch("extra-repository")).toEqual(here);
+    }),
+  ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
+);
 
 it.effect("an auto launch goes to the machine with room once, however often it is sent", () =>
   Effect.scoped(
