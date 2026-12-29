@@ -5510,6 +5510,8 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "manual-snooze",
     "auto-settle",
     "auto-settle-disabled",
+    "delegated-auto-settle",
+    "delegated-auto-settle-disabled",
   ] as const)("guards a scheduled usage-limit continuation against %s", (scenario) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -5594,13 +5596,17 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           },
         ],
       });
-      const delegated = scenario === "auto-settle" || scenario === "auto-settle-disabled";
-      if (delegated) {
+      const delegated = scenario.startsWith("delegated-");
+      const autoSettles = scenario.includes("auto-settle");
+      const autoResume = !scenario.endsWith("-disabled");
+      if (autoSettles) {
         const settings = yield* ServerSettings.ServerSettingsService;
-        yield* settings.updateSettings({ autoResumeLimitedThreads: scenario === "auto-settle" });
+        yield* settings.updateSettings({ autoResumeLimitedThreads: autoResume });
         yield* Effect.addFinalizer(() =>
           settings.updateSettings({ autoResumeLimitedThreads: false }).pipe(Effect.ignore),
         );
+      }
+      if (delegated) {
         const parentThreadId = ThreadId.make(`recovery:parent:${scenario}`);
         yield* orchestrator.dispatch({
           type: "thread.create",
@@ -5634,6 +5640,8 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             },
           ],
         });
+      }
+      if (autoSettles) {
         const result = yield* orchestrator
           .dispatch({
             type: "thread.auto-settle",
@@ -5642,10 +5650,10 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             snapshotAt: now,
           })
           .pipe(Effect.exit);
-        assert.equal(result._tag, scenario === "auto-settle" ? "Failure" : "Success");
+        assert.equal(result._tag, autoResume ? "Failure" : "Success");
         const current = (yield* orchestrator.getThreadProjection(threadId)).thread;
-        assert.equal(current.settledOverride, scenario === "auto-settle" ? null : "settled");
-        if (scenario === "auto-settle-disabled") return;
+        assert.equal(current.settledOverride, autoResume ? null : "settled");
+        if (!autoResume) return;
       }
       const shell = (yield* orchestrator.getShellSnapshot()).threads.find(
         (thread) => thread.id === threadId,
@@ -5661,7 +5669,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       let armedShell = (yield* orchestrator.getShellSnapshot()).threads.find(
         (thread) => thread.id === threadId,
       )!;
-      if (delegated) {
+      if (autoSettles) {
         assert.equal(DateTime.toEpochMillis(armedShell.updatedAt), DateTime.toEpochMillis(now));
         const error = yield* orchestrator
           .dispatch({
@@ -5672,7 +5680,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           })
           .pipe(Effect.flip);
         assert(error._tag === "OrchestratorDispatchError");
-        assert.equal(error.cause, "The delegated thread is waiting for usage-limit recovery.");
+        assert.equal(error.cause, "The thread is waiting for usage-limit recovery.");
         assert.isTrue(
           (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.autoResume,
         );
@@ -5740,7 +5748,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       yield* orchestrator.dispatch(resume!);
       yield* orchestrator.dispatch(resume!);
       const after = yield* orchestrator.getThreadProjection(threadId);
-      const resumes = scenario === "resume" || scenario === "auto-settle";
+      const resumes = scenario === "resume" || autoSettles;
       assert.lengthOf(after.runs, before.runs.length + (resumes ? 1 : 0));
       if (resumes) {
         assert.equal(after.runs.at(-1)?.status, "starting");
