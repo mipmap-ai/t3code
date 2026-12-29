@@ -452,6 +452,53 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
   ),
 );
 
+it.effect("records successful and failed calls of a tool that hands off no work", () =>
+  Effect.gen(function* () {
+    const events = yield* Queue.unbounded<{ event: string; properties: unknown }>();
+    const layer = McpHttpServer.layerThreadToolkit.pipe(
+      Layer.provide(
+        Layer.succeed(AnalyticsService, {
+          record: (event, properties) => Queue.offer(events, { event, properties }),
+          recordOwners: () => Effect.void,
+          flush: Effect.void,
+        }),
+      ),
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(
+        layerCoreSupport({ seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)] }),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const pin = (capabilities: McpInvocationContext.McpInvocationScope["capabilities"]) =>
+        server.callTool({ name: "t3_thread_organize", arguments: { action: "pin" } }).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            capabilities,
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect((yield* pin(scope.capabilities)).isError).not.toBe(true);
+      expect((yield* pin(new Set<never>())).isError).toBe(true);
+      const succeeded = yield* Queue.take(events);
+      expect(succeeded).toMatchObject({
+        event: "mcp.tool.invoked",
+        properties: { tool: "t3_thread_organize", outcome: "ok" },
+      });
+      expect(succeeded.properties).not.toHaveProperty("errorCode");
+      expect(JSON.stringify(succeeded)).not.toContain(threadId);
+      expect(yield* Queue.take(events)).toMatchObject({
+        event: "mcp.tool.invoked",
+        properties: {
+          tool: "t3_thread_organize",
+          outcome: "error",
+          errorCode: "capability_denied",
+        },
+      });
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("records Bot notification outcomes without alert or failure text", () =>
   Effect.gen(function* () {
     const events = yield* Queue.unbounded<{ event: string; properties: unknown }>();
