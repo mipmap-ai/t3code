@@ -16,12 +16,15 @@ const song = {
   album: "La clé des champs",
   seconds: 400.94,
   rate: 1,
+  length: 455.2,
 };
 const shared: SidebarMedia = {
   source: "spotify",
   id: "La clé des champs NTO",
   search: "La clé des champs NTO",
   title: "La clé des champs",
+  artist: "NTO",
+  durationMs: 455200,
   positionMs: 400940,
   rate: 1,
   sampledAt: 100,
@@ -35,17 +38,13 @@ describe("Windows media", () => {
     expect(parseWindowsSessions([{ ...song, app: "Spotify.exe", album: "" }], 100)).toEqual([
       shared,
     ]);
-    expect(parseWindowsSessions([song, { ...song, app: "MSEdge" }], 100)).toHaveLength(1);
+    expect(parseWindowsSessions([{ ...song, rate: 0, length: 0 }], 100)).toEqual([
+      expect.not.objectContaining({ durationMs: expect.anything() }),
+    ]);
   });
 
   it("never shares browser videos, other players or unnamed media", () => {
-    for (const change of [
-      { album: "" },
-      { app: "VLC" },
-      { title: " " },
-      { artist: "" },
-      { rate: 0 },
-    ]) {
+    for (const change of [{ album: "" }, { app: "VLC" }, { title: " " }, { artist: "" }]) {
       expect(parseWindowsSessions([{ ...song, ...change }], 100)).toEqual([]);
     }
   });

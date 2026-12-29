@@ -1,4 +1,10 @@
-import { playbackAppUrl, playbackUrl, spotifyPlayback } from "../sidebarMedia.ts";
+import {
+  playbackAppUrl,
+  playbackLabel,
+  playbackTimeline,
+  playbackUrl,
+  spotifyPlayback,
+} from "../sidebarMedia.ts";
 import {
   CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
@@ -100,6 +106,18 @@ describe("applyServerConfigProjection provider catalogs", () => {
       "https://open.spotify.com/search/results/Cl%C3%A9%2F1%20NTO",
     );
     expect(playbackAppUrl(searched)).toBe("spotify:search:Cl%C3%A9%2F1%20NTO");
+    expect(playbackLabel(item)).toBe("Lesson");
+    expect(playbackLabel({ ...item, title: "Clé/1", search: "Clé/1 NTO" })).toBe("Clé/1 - NTO");
+    expect(playbackLabel({ ...item, artist: "NTO" })).toBe("Lesson - NTO");
+    expect(playbackTimeline(item, 4000)).toBeUndefined();
+    const timed = { ...item, durationMs: 200_000 };
+    expect(playbackTimeline(timed, 4000)).toEqual({
+      elapsed: "0:50",
+      remaining: "-2:30",
+      percent: 25,
+    });
+    expect(playbackTimeline({ ...timed, rate: 0 }, 60_000)?.elapsed).toBe("0:45");
+    expect(playbackTimeline(timed, 900_000)?.remaining).toBe("-0:00");
     const video = { ...item, source: "youtube" as const, id: "abcde123456" };
     expect(spotifyPlayback([video, item])).toEqual([item]);
     const stopped = applyServerConfigProjection(playing, {

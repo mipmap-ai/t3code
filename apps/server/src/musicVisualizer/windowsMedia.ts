@@ -14,6 +14,7 @@ const WindowsSession = Schema.Struct({
   album: Schema.String,
   seconds: Schema.Number,
   rate: Schema.Number,
+  length: Schema.Number,
 });
 type WindowsSession = typeof WindowsSession.Type;
 
@@ -40,10 +41,11 @@ while (Get-Process -Id ${serverPid} -ErrorAction SilentlyContinue) {
   foreach ($session in $manager.GetSessions()) {
     try {
       $playback = $session.GetPlaybackInfo()
-      if ([string]$playback.PlaybackStatus -ne 'Playing') { continue }
+      $status = [string]$playback.PlaybackStatus
+      if ($status -ne 'Playing' -and $status -ne 'Paused') { continue }
       $media = Await ($session.TryGetMediaPropertiesAsync()) $mediaType
       $timeline = $session.GetTimelineProperties()
-      $rate = if ($playback.PlaybackRate) { $playback.PlaybackRate } else { 1 }
+      $rate = if ($status -eq 'Paused') { 0 } elseif ($playback.PlaybackRate) { $playback.PlaybackRate } else { 1 }
       $seconds = $timeline.Position.TotalSeconds
       if ($timeline.LastUpdatedTime.Year -gt 2000) {
         $seconds += ([DateTimeOffset]::Now - $timeline.LastUpdatedTime).TotalSeconds * $rate
@@ -57,11 +59,12 @@ while (Get-Process -Id ${serverPid} -ErrorAction SilentlyContinue) {
         album = [string]$media.AlbumTitle
         seconds = [Math]::Max(0, $seconds)
         rate = $rate
+        length = $end
       }
     } catch {}
   }
   [Console]::Out.WriteLine((ConvertTo-Json -Compress -InputObject @($rows)))
-  Start-Sleep -Seconds 4
+  Start-Sleep -Seconds 2
 }
 `;
 
@@ -77,25 +80,26 @@ export function parseWindowsSessions(
   sessions: readonly WindowsSession[],
   sampledAt: number,
 ): SidebarMedia[] {
-  const items = new Map<string, SidebarMedia>();
-  for (const { app, title: rawTitle, artist, album, seconds, rate } of sessions) {
+  const items: SidebarMedia[] = [];
+  for (const { app, title: rawTitle, artist, album, seconds, rate, length } of sessions) {
     const title = rawTitle.trim().slice(0, 256).trimEnd();
     const performer = artist.trim().slice(0, 256).trimEnd();
-    if (!title || !performer || rate <= 0 || seconds < 0) continue;
+    if (!title || !performer || rate < 0 || seconds < 0) continue;
     if (!spotifyApp.test(app) && !(browser.test(app) && album.trim())) continue;
     const search = `${title} ${performer}`;
-    if (items.has(search)) continue;
-    items.set(search, {
+    items.push({
       source: "spotify",
       id: search,
       search,
       title,
+      artist: performer,
+      ...(length > 0 && { durationMs: Math.round(length * 1000) }),
       positionMs: Math.round(seconds * 1000),
       rate,
       sampledAt,
     });
   }
-  return [...items.values()];
+  return items;
 }
 
 const decodeSessions = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(WindowsSession)));

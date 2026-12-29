@@ -13,9 +13,11 @@ const results = [];
 const id = "com.spotify.client";
 if ($.NSRunningApplication.runningApplicationsWithBundleIdentifier(id).count > 0) {
   const app = Application(id);
-  if (app.playerState() === "playing") {
+  const state = app.playerState();
+  if (state !== "stopped") {
     const t = app.currentTrack;
-    results.push([t.id(), t.name(), app.playerPosition(), 1]);
+    const rate = state === "playing" ? 1 : 0;
+    results.push([t.id(), t.name(), app.playerPosition(), rate, t.artist(), t.duration() / 1000]);
   }
 }
 JSON.stringify(results);
@@ -26,7 +28,7 @@ export function parsePlayback(rows: unknown, sampledAt: number): SidebarMedia[] 
   const items: SidebarMedia[] = [];
   for (const row of rows) {
     if (!Array.isArray(row)) continue;
-    const [url, title, seconds, rate] = row;
+    const [url, title, seconds, rate, artist, length] = row;
     if (
       typeof url !== "string" ||
       typeof title !== "string" ||
@@ -34,18 +36,21 @@ export function parsePlayback(rows: unknown, sampledAt: number): SidebarMedia[] 
       !Number.isFinite(seconds) ||
       seconds < 0 ||
       !Number.isFinite(rate) ||
-      rate <= 0
+      rate < 0
     )
       continue;
     const id =
       /^(?:spotify:track:|https:\/\/open\.spotify\.com\/track\/)([a-zA-Z0-9]{22})(?:\?|$)/.exec(
         url,
       )?.[1];
-    if (!id || items.some((item) => item.id === id)) continue;
+    if (!id) continue;
     items.push({
       source: "spotify",
       id,
       title: title.trim().slice(0, 256).trimEnd(),
+      ...(typeof artist === "string" &&
+        artist.trim() && { artist: artist.trim().slice(0, 256).trimEnd() }),
+      ...(Number.isFinite(length) && length > 0 && { durationMs: Math.round(length * 1000) }),
       positionMs: Math.round(seconds * 1000),
       rate,
       sampledAt,
@@ -57,14 +62,39 @@ export function parsePlayback(rows: unknown, sampledAt: number): SidebarMedia[] 
 export function parsePlayers(output: string, sampledAt: number) {
   return parsePlayback(
     output.split("\n").map((line) => {
-      const [status, url, position, title] = line.split("\t");
-      return status === "Playing" && position ? [url, title, Number(position) / 1e6, 1] : null;
+      const [status, url, position, length, artist, title] = line.split("\t");
+      if ((status !== "Playing" && status !== "Paused") || !position) return null;
+      const rate = status === "Playing" ? 1 : 0;
+      return [url, title, Number(position) / 1e6, rate, artist, Number(length) / 1e6];
     }),
     sampledAt,
   );
 }
 
-// A progressing clock needs no network update. A seek, stall or rate change does.
+const PAUSED_SONG_SHOWN_MS = 10 * 60_000;
+
+/** One row per song. A paused song shows only when nothing plays, and not for long. */
+export function visiblePlayback(
+  pausedSince: ReadonlyMap<string, number>,
+  items: readonly SidebarMedia[],
+): readonly [ReadonlyMap<string, number>, SidebarMedia[]] {
+  const playing = items.filter((item) => item.rate > 0);
+  if (playing.length) return [new Map(), uniqueSongs(playing)];
+  const paused = uniqueSongs(items);
+  const since = new Map(
+    paused.map((item) => [item.id, pausedSince.get(item.id) ?? item.sampledAt]),
+  );
+  return [
+    since,
+    paused.filter((item) => item.sampledAt - since.get(item.id)! < PAUSED_SONG_SHOWN_MS),
+  ];
+}
+
+const uniqueSongs = (items: readonly SidebarMedia[]) => [
+  ...new Map(items.map((item) => [item.id, item])).values(),
+];
+
+// A progressing clock needs no network update. A seek, stall, pause or rate change does.
 export function samePlayback(previous: readonly SidebarMedia[], next: readonly SidebarMedia[]) {
   return (
     previous.length === next.length &&
@@ -75,6 +105,8 @@ export function samePlayback(previous: readonly SidebarMedia[], next: readonly S
       return (
         current.id === item.id &&
         current.title === item.title &&
+        current.artist === item.artist &&
+        current.durationMs === item.durationMs &&
         current.rate === item.rate &&
         Math.abs(current.positionMs - expected) < 1000
       );
@@ -83,7 +115,19 @@ export function samePlayback(previous: readonly SidebarMedia[], next: readonly S
 }
 
 const startEmptyWithChanges = <E, R>(samples: Stream.Stream<SidebarMedia[], E, R>) =>
-  Stream.concat(Stream.succeed<SidebarMedia[]>([]), samples.pipe(Stream.changesWith(samePlayback)));
+  Stream.concat(
+    Stream.succeed<SidebarMedia[]>([]),
+    samples.pipe(
+      Stream.mapAccum(
+        (): ReadonlyMap<string, number> => new Map(),
+        (pausedSince, items) => {
+          const [since, visible] = visiblePlayback(pausedSince, items);
+          return [since, [visible]] as const;
+        },
+      ),
+      Stream.changesWith(samePlayback),
+    ),
+  );
 
 const decodeRows = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -108,7 +152,7 @@ export function sidebarMediaStream(
           "--all-players",
           "metadata",
           "--format",
-          "{{status}}\t{{xesam:url}}\t{{position}}\t{{title}}",
+          "{{status}}\t{{xesam:url}}\t{{position}}\t{{mpris:length}}\t{{xesam:artist}}\t{{title}}",
         ],
         { stderr: "ignore", stdin: "ignore" },
       );

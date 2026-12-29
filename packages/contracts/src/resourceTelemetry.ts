@@ -57,8 +57,11 @@ export const SidebarMedia = Schema.Struct({
   /** Set when the host cannot name the exact track; clients open a search for it instead. */
   search: Schema.optionalKey(TrimmedNonEmptyString),
   title: TrimmedNonEmptyString,
+  artist: Schema.optionalKey(TrimmedNonEmptyString),
+  durationMs: Schema.optionalKey(NonNegativeInt),
   positionMs: NonNegativeInt,
   sampledAt: NonNegativeInt,
+  /** 0 while paused. */
   rate: Schema.Number,
 });
 export type SidebarMedia = typeof SidebarMedia.Type;
