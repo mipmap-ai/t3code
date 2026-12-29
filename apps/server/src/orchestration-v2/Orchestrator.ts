@@ -136,6 +136,7 @@ import {
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import {
   backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
   backgroundWorkNeedsUserAction,
   derivePendingBackgroundWork,
   hasPendingBackgroundSubagent,
@@ -8677,7 +8678,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         shell.latestRunId !== predecessor ||
         (command.botFinish !== undefined &&
           (shell.status !== "completed" ||
-            backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? []) ||
+            (shell.pendingBackgroundTasks ?? []).some(
+              (task) =>
+                !isPullRequestWatchTask(task) && (!task.runId || task.runId === predecessor),
+            ) ||
             !command.modelSelection ||
             !modelSelectionsEqual(shell.modelSelection, command.modelSelection))) ||
         (shell.status !== "completed" && shell.status !== "failed") ||
@@ -19895,7 +19899,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const review =
       command.type === "message.dispatch" && command.botFinish !== undefined
-        ? { keepWorkingReviewSequence: command.botFinish.sequence }
+        ? {
+            keepWorkingReviewSequence: command.botFinish.sequence,
+            botFinish: {
+              botId: command.botFinish.botId,
+              messageId: command.messageId,
+              after: command.botFinish.after,
+            },
+          }
         : command.type === "message.dispatch" &&
             command.keepWorkingAfterRunId !== undefined &&
             command.keepWorkingGeneration !== undefined &&

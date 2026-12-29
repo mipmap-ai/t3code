@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 import { assessBotAnswer } from "./BotFinish.ts";
 import type { BotFallbackReason, BotModelRole } from "./BotModelSelection.ts";
+import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -249,6 +250,10 @@ export const botAnalyticsProperties = ({
 });
 
 export const makeBotTelemetry = Effect.gen(function* () {
+  const checkAssignments = yield* Config.Boolean("ULTRA_BOT_FINISH_CHECK").pipe(
+    Config.withDefault(true),
+    Effect.orElseSucceed(() => false),
+  );
   const sql = yield* SqlClient.SqlClient;
   const analytics = yield* Effect.serviceOption(AnalyticsService);
 
@@ -471,7 +476,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
         leaf.run_id AS answering_run_id, leaf.status, leaf.completed_at,
         json_extract(leaf.payload_json, '$.activeAttemptId') AS attempt_id,
         (SELECT COUNT(*) FROM orchestration_v2_projection_run_attempts a
-          WHERE a.run_id IN (SELECT value FROM json_each(c.chain) UNION SELECT leaf.run_id)) AS attempts,
+          WHERE a.run_id IN (SELECT value FROM json_each(c.chain) UNION SELECT leaf.run_id UNION SELECT c.run_id)) AS attempts,
         (SELECT json_extract(i.payload_json, '$.failure.class')
           FROM orchestration_v2_projection_turn_items i
           WHERE i.thread_id = c.thread_id AND i.run_id = leaf.run_id
@@ -484,7 +489,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
           json_extract(r.payload_json, '$.startedAt') AS started_at,
           CASE WHEN r.run_id IS NULL THEN NULL ELSE (
             WITH RECURSIVE chain(run_id, depth) AS (
-              SELECT r.run_id, 0
+              SELECT COALESCE(f.run_id,r.run_id), 0
               UNION ALL
               SELECT (
                 SELECT s.run_id FROM orchestration_v2_projection_runs AS s
@@ -502,8 +507,10 @@ export const makeBotTelemetry = Effect.gen(function* () {
           ON b.run_id = '' AND m.message_id = b.message_id AND m.thread_id = b.thread_id
         LEFT JOIN orchestration_v2_projection_runs r
           ON r.run_id = COALESCE(NULLIF(b.run_id, ''), m.run_id) AND r.thread_id = b.thread_id
+        LEFT JOIN orchestration_v2_projection_messages f
+          ON f.message_id='bot-finish:'||b.message_id AND f.thread_id=b.thread_id
         WHERE b.terminal_recorded_at IS NULL
-          AND ${checked ? sql`b.message_id = ${checked.messageId}` : sql`b.invoker_status IS NOT 'pending'`}
+          AND ${checked ? sql`b.message_id = ${checked.messageId}` : sql`(b.invoker_status IS NOT 'pending' OR (${!checkAssignments} AND f.run_id IS NULL))`}
           AND (r.status IN ${sql.in(TERMINAL_STATUSES)}
             OR (r.run_id IS NULL AND b.requested_at < ${neverStartedBefore}))
       ) c
@@ -616,5 +623,13 @@ export const makeBotTelemetry = Effect.gen(function* () {
       )`;
   });
 
-  return { record, recordQuietly, configChanged, configDeleted, reportOutcome, sweepTerminalRuns };
+  return {
+    checkAssignments,
+    record,
+    recordQuietly,
+    configChanged,
+    configDeleted,
+    reportOutcome,
+    sweepTerminalRuns,
+  };
 });

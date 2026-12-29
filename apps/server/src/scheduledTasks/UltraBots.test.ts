@@ -1071,7 +1071,21 @@ function makeMcpLayer() {
   }> = [];
   const receipts = new Set<CommandId>();
   const archived = new Set<ThreadId>();
-  const state = { failLaunch: false, failSend: false, runSeq: 0, pending: false, stopped: false };
+  const state = {
+    failLaunch: false,
+    failSend: false,
+    runSeq: 0,
+    pending: false,
+    stopped: false,
+    callerStopped: false,
+    latest: "run-mcp-1",
+    tasks: [] as Array<{
+      taskId: string;
+      kind: "command" | "monitor";
+      awaited?: true;
+      runId?: string;
+    }>,
+  };
   const continuations: Array<
     Parameters<ThreadManagementService.ThreadManagementService["Service"]["dispatch"]>[0]
   > = [];
@@ -1091,8 +1105,9 @@ function makeMcpLayer() {
           pinnedAt: null,
           settledOverride: null,
           activeRunId: null,
-          latestRunId: "run-mcp-1",
-          latestRunStopRequested: state.stopped,
+          latestRunId: state.latest,
+          pendingBackgroundTasks: state.tasks,
+          latestRunStopRequested: threadId === INVOKER ? state.callerStopped : state.stopped,
         }),
       dispatch: (command: (typeof continuations)[number]) =>
         Effect.sync(() => {
@@ -1272,6 +1287,158 @@ it.effect.each([false, true])(
     );
   },
 );
+
+it.effect.each([
+  "deadline",
+  "no limit",
+  "command",
+  "monitor",
+  "watch",
+  "off",
+  "superseded",
+  "second",
+  "delete",
+  "race",
+  "upgrade",
+  "archive",
+  "caller stopped",
+] as const)("protects assigned Bot work across scheduler races (%s)", (scenario) => {
+  const { layer, state, sent, continuations, archived } = makeMcpLayer();
+  return Effect.gen(function* () {
+    const bots = yield* makeBots;
+    const sql = yield* SqlClient.SqlClient;
+    const bot = makeBot("scheduler", {
+      interactionMode: "default",
+      mcpTool: { enabled: true },
+      limitMinutes: scenario === "no limit" ? null : 5,
+    });
+    yield* bots.command({ type: "save", create: true, bot }, () => Effect.void);
+    const start = () =>
+      bots.command(
+        { type: "run", id: bot.id, assignment: "Calculate the amber ledger total." },
+        () => Effect.void,
+        {
+          ...mcpRun(bot.id, normalizeBotMcpToolName(bot.name)),
+          grant: { ...MCP_GRANT, maxInteractionMode: "default" },
+        },
+      );
+    const { threadId, runId, messageId } = (yield* start()).receipt!;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+        VALUES(${threadId},${PROJECT_ID},'t','codex','approval-required','default','1970-01-01','1970-01-01','{}')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+        VALUES(${runId},${threadId},1,'codex','completed','1970-01-01','{"startedAt":"1970-01-01T00:00:00.000Z"}')`;
+    const answer = "Calculated the amber ledger total. 5 + 3 = 8.";
+    const text =
+      scenario === "race" || scenario === "watch"
+        ? answer
+        : "I will calculate the amber ledger total.";
+    yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+        VALUES('answer',${threadId},${runId},1,'assistant_message','completed','1970-01-01',${JSON.stringify({ text })})`;
+    if (scenario === "off") {
+      yield* bots.expire();
+      yield* (yield* makeBotTelemetry).sweepTerminalRuns();
+      const [row] = yield* sql`SELECT limit_minutes,terminal_recorded_at FROM ultra_bot_runs`;
+      expect(row?.limit_minutes).toBeNull();
+      expect(row?.terminal_recorded_at).toBeTruthy();
+      yield* sql`DELETE FROM orchestration_v2_projection_turn_items`;
+      yield* bots.reconcileMcpCompletions();
+      expect(sent[0]?.text).toContain("The Bot's run returned no final answer.");
+      return;
+    }
+    if (scenario === "superseded") {
+      yield* start();
+      expect(continuations).toHaveLength(0);
+      return;
+    }
+    if (
+      scenario === "delete" ||
+      scenario === "second" ||
+      scenario === "archive" ||
+      scenario === "caller stopped"
+    ) {
+      const running = scenario !== "second";
+      yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,updated_at,created_at,payload_json)
+          VALUES(${"bot-finish:" + messageId},${threadId},'retry','user',0,'1970-01-01','1970-01-01','{}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+          VALUES('retry',${threadId},2,'codex',${running ? "running" : "completed"},'1970-01-01','{}')`;
+      state.latest = "retry";
+      if (scenario === "delete") {
+        const error = yield* Effect.flip(
+          bots.command({ type: "delete", id: bot.id }, () => Effect.void),
+        );
+        expect(error.message).toContain("running");
+      } else if (scenario === "archive" || scenario === "caller stopped") {
+        if (scenario === "archive") archived.add(INVOKER);
+        else state.callerStopped = true;
+        yield* bots.reconcileMcpCompletions();
+        expect(sent).toHaveLength(0);
+        expect(continuations).toHaveLength(0);
+        expect((yield* sql`SELECT invoker_status FROM ultra_bot_runs`)[0]?.invoker_status).toBe(
+          "dropped",
+        );
+      } else {
+        yield* sql`UPDATE ultra_bot_runs SET invoker_status='notified'`;
+        yield* start();
+        expect(continuations[0]).toMatchObject({
+          type: "thread.settle",
+          expectedLatestRunId: "retry",
+        });
+      }
+      return;
+    }
+    if (scenario === "deadline" || scenario === "no limit") {
+      state.pending = true;
+      yield* bots.reconcileMcpCompletions();
+      expect(sent).toHaveLength(0);
+      yield* TestClock.adjust(scenario === "deadline" ? "5 minutes" : "60 minutes");
+      state.failSend = true;
+      yield* bots.reconcileMcpCompletions();
+      expect(sent).toHaveLength(0);
+      state.failSend = false;
+      const resumed = yield* makeBots;
+      yield* resumed.reconcileMcpCompletions();
+      expect(sent[0]?.text).toContain("reached its limit");
+      expect(sent[0]?.text).toContain("could not verify");
+      expect(continuations).toHaveLength(0);
+      expect(
+        (yield* sql`SELECT terminal_recorded_at FROM ultra_bot_runs`)[0]?.terminal_recorded_at,
+      ).toBeTruthy();
+      return;
+    }
+    if (scenario === "command" || scenario === "monitor") {
+      state.tasks = [{ kind: scenario, taskId: "work", runId }];
+      yield* bots.reconcileMcpCompletions();
+      expect(continuations).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+      state.tasks = [];
+      yield* sql`UPDATE orchestration_v2_projection_turn_items SET payload_json=${JSON.stringify({ text: answer })}`;
+    }
+    if (scenario === "upgrade") {
+      const resumed = yield* makeBots;
+      yield* resumed.reconcileMcpCompletions();
+      expect(continuations[0]).toMatchObject({ type: "message.dispatch" });
+      return;
+    }
+    if (scenario === "watch")
+      state.tasks = [{ kind: "monitor", taskId: "pull-request-watch:previous", awaited: true }];
+    if (scenario === "race") {
+      state.stopped = true;
+      yield* sql`UPDATE ultra_bot_runs SET timed_out=1`;
+    }
+    yield* bots.reconcileMcpCompletions();
+    expect(sent[0]?.text).toContain("finished.");
+    expect(continuations).toHaveLength(0);
+  }).pipe(
+    Effect.provide(
+      Layer.merge(
+        layer,
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { ULTRA_BOT_FINISH_CHECK: String(scenario !== "off") } }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect.each(["finish", "repeat", "stop", "edited", "blocked"] as const)(
   "an assigned Bot waits for its own work, checks the assignment and answers once (%s)",

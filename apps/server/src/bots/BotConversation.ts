@@ -310,7 +310,9 @@ export const make = Effect.gen(function* () {
       const continuing = isBotJobContinuation(message);
       const keepWorking =
         continuing && message.creationSource === "server" && message.id.startsWith("keep-working:");
-      if (job && (direct || keepWorking || isBotQuestionAnswer(message))) {
+      const finishing =
+        continuing && message.creationSource === "server" && message.id.startsWith("bot-finish:");
+      if (job && (direct || keepWorking || finishing || isBotQuestionAnswer(message))) {
         // An earlier turn already gave this provider session the Bot's instructions. A session
         // opened by a provider switch or /clear, or rolled back to its start, has none yet.
         const [known] = yield* sql`
@@ -323,10 +325,18 @@ export const make = Effect.gen(function* () {
               WHERE n.node_id = t.node_id AND n.status = 'rolled_back')
           LIMIT 1`;
         if (known) return undefined;
-        if (keepWorking) {
+        if (keepWorking || finishing) {
           // The server's message key binds the enabled generation and the run it follows.
           // Recheck the saved recipient before giving a fresh provider the Bot's identity.
-          const [active] = yield* sql`
+          const [active] = yield* finishing
+            ? sql`
+            SELECT 1 FROM ultra_bot_runs b
+            JOIN ultra_bot_identities id ON id.bot_id=b.bot_id AND id.revision=b.config_revision
+            JOIN ultra_bots owner ON owner.id=b.bot_id AND owner.definition=${chat.definition}
+            WHERE b.thread_id=${thread.id} AND b.bot_id=${bot.id}
+              AND b.message_id=${message.id.slice("bot-finish:".length)}
+              AND b.invoker_thread_id IS NOT NULL`
+            : sql`
             SELECT 1 FROM ultra_keep_working k
             JOIN orchestration_v2_projection_runs r ON r.thread_id = k.thread_id
             JOIN ultra_bot_chats c ON c.thread_id = k.thread_id

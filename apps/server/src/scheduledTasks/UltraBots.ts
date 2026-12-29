@@ -32,8 +32,10 @@ import {
   botThreadTopic,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import * as Config from "effect/Config";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
@@ -424,10 +426,14 @@ export const makeBots = Effect.gen(function* () {
   const cloud = yield* UltraBotCloud.UltraBotCloud;
   const cloudConfigured = cloud !== null;
   const telemetry = yield* makeBotTelemetry;
-  const checkAssignments = yield* Config.Boolean("ULTRA_BOT_FINISH_CHECK").pipe(
-    Config.withDefault(true),
-    Effect.orElseSucceed(() => false),
-  );
+  const { checkAssignments } = telemetry;
+  // The root owns the budget. Once dispatched, the continuation is the run to protect and settle.
+  const botRunHead = sql`
+    LEFT JOIN orchestration_v2_projection_messages m ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
+    JOIN orchestration_v2_projection_runs root ON root.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND root.thread_id=b.thread_id
+    LEFT JOIN orchestration_v2_projection_messages f ON f.message_id='bot-finish:'||b.message_id AND f.thread_id=b.thread_id
+    JOIN orchestration_v2_projection_runs r ON r.run_id=COALESCE(f.run_id,root.run_id) AND r.thread_id=b.thread_id`;
+  const checkingPending = sql`b.invoker_status='pending' AND (${checkAssignments} OR f.run_id IS NOT NULL)`;
   const locks = yield* RcMap.make({ lookup: (_id: string) => Semaphore.make(1) });
   const serialized = <A, E>(id: string, work: Effect.Effect<A, E>) =>
     RcMap.get(locks, id).pipe(
@@ -644,11 +650,8 @@ export const makeBots = Effect.gen(function* () {
     const rows = yield* sql<{ thread_id: ThreadId; run_id: RunId }>`
       SELECT b.thread_id, r.run_id FROM ultra_bot_runs b
       JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id
-      LEFT JOIN orchestration_v2_projection_messages m
-        ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
-      JOIN orchestration_v2_projection_runs r
-        ON r.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND r.thread_id=b.thread_id
-      WHERE b.bot_id=${botId} AND b.thread_id<>${latest}
+      ${botRunHead}
+      WHERE b.bot_id=${botId} AND b.thread_id<>${latest} AND (${checkingPending}) IS NOT TRUE
         AND b.thread_id NOT LIKE 'thread:bot-chat:%'
         AND b.message_id = (SELECT message_id FROM ultra_bot_runs
           WHERE thread_id=b.thread_id ORDER BY requested_at DESC, rowid DESC LIMIT 1)
@@ -1099,24 +1102,10 @@ export const makeBots = Effect.gen(function* () {
     report: string | null,
   ) {
     if (!row.model_choice) return false;
-    const [allowed] = yield* sql`
-      SELECT 1 FROM ultra_bot_runs b
+    const [unchanged] = yield* sql`SELECT 1 FROM ultra_bot_runs b
       JOIN ultra_bot_identities id ON id.bot_id=b.bot_id AND id.revision=b.config_revision
-      JOIN ultra_bots u ON u.id=b.bot_id AND json_extract(u.definition,'$.enabled')=1
-        AND json_extract(u.definition,'$.mcpTool.enabled')=1
-      WHERE b.message_id=${row.message_id} AND b.invoker_status='pending' AND b.timed_out=0
-        AND b.terminal_recorded_at IS NULL
-        AND NOT EXISTS (SELECT 1 FROM ultra_keep_working WHERE thread_id=b.thread_id)
-        AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
-          WHERE i.thread_id=b.thread_id AND i.run_id IN (b.run_id,${after}) AND i.type='run_interrupt_request')`;
-    if (!allowed) return false;
-    if (
-      row.limit_minutes !== null &&
-      (!row.deadline_start ||
-        DateTime.toEpochMillis(yield* DateTime.now) >=
-          Date.parse(row.deadline_start) + row.limit_minutes * 60000)
-    )
-      return false;
+      WHERE b.message_id=${row.message_id} AND b.terminal_recorded_at IS NULL`;
+    if (!unchanged) return false;
     const { selection } = yield* decodeRunModel(row.model_choice);
     const key = `bot-finish:${row.message_id}`;
     const sent = yield* threads
@@ -1141,12 +1130,19 @@ export const makeBots = Effect.gen(function* () {
     return !!accepted;
   });
 
+  const waitLimitNotice = "The wait for the Bot's outstanding work reached its limit.";
   const reconcileMcpCompletion = Effect.fn("UltraBots.reconcileMcpCompletion")(function* (
     row: PendingAssignment,
     now: number,
   ) {
     const invoker = yield* threads.getThreadShell(row.invoker_thread_id);
-    if (!invoker || invoker.deletedAt !== null || invoker.archivedAt !== null)
+    const checking = checkAssignments || row.follow_up !== null;
+    if (
+      !invoker ||
+      invoker.deletedAt !== null ||
+      invoker.archivedAt !== null ||
+      (checking && (invoker.latestRunStopRequested || invoker.status === "interrupted"))
+    )
       return yield* markInvoker(row.message_id, "dropped");
     const graceOver = now - Date.parse(row.requested_at) >= ORPHANED_MCP_RUN_GRACE_MS;
     const botShell = yield* threads.getThreadShell(row.thread_id);
@@ -1155,9 +1151,18 @@ export const makeBots = Effect.gen(function* () {
     if (!botShell || botShell.deletedAt !== null) {
       headline = "ended: failed";
       report = "The Bot's thread was deleted before it reported back.";
-    } else if (row.checked_run && row.checked_status && row.checked_kind && row.checked_reason) {
+    } else if (
+      checking &&
+      row.checked_run &&
+      row.checked_status &&
+      row.checked_kind &&
+      row.checked_reason
+    ) {
       // Delivery to a busy caller can resume on another tick or after a restart.
-      report = yield* finalReport(row.thread_id, row.checked_run);
+      report =
+        row.checked_reason === "wait_limit"
+          ? waitLimitNotice
+          : yield* finalReport(row.thread_id, row.checked_run);
       headline = botFinishHeadline(row.checked_status, {
         outcomeKind: row.checked_kind,
         outcomeReason: row.checked_reason,
@@ -1167,55 +1172,79 @@ export const makeBots = Effect.gen(function* () {
       return;
     } else {
       if (!TERMINAL_RUN_STATUSES.includes(row.run_status)) return;
-      // While the last checkpoint is being captured the shell can still be waiting.
-      // Dispatching now would consume the one command id with a durable rejection.
-      const [capture] = yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
-        WHERE thread_id=${row.thread_id} AND effect_type='checkpoint.capture'
-        AND status IN ('pending','running') LIMIT 1`;
-      if (capture) return;
-      const sequence = yield* keepWorkingReviewSequence(sql, row.thread_id);
+      // Bound waits for children, commands and checkpoint capture even on jobs without a run limit.
+      const deadline =
+        Date.parse(row.deadline_start ?? row.requested_at) + (row.limit_minutes ?? 60) * 60_000;
+      const expired = now >= deadline;
+      const sequence = checking ? yield* keepWorkingReviewSequence(sql, row.thread_id) : 0;
       const settled = yield* threads.waitForThread({
         projectId: botShell.projectId,
         threadId: row.thread_id,
         runId: row.run_id,
-        untilDelegatedWorkSettled: checkAssignments || !!row.follow_up,
+        untilDelegatedWorkSettled: checking,
         timeoutMs: 1,
       });
-      if (settled.timedOut || settled.run === null) return;
-      const answer = settled.resultRun ?? settled.run;
-      report = yield* finalReport(row.thread_id, answer.id);
-      if (!checkAssignments) {
-        headline = answer.status === "completed" ? "finished" : `ended: ${answer.status}`;
+      if (!checking) {
+        if (settled.timedOut || !settled.run) return;
+        const { status, id } = settled.run;
+        headline = status === "completed" ? "finished" : `ended: ${status}`;
+        report =
+          (yield* finalReport(row.thread_id, id)) ??
+          `The Bot's run ${status === "completed" ? "returned no final answer" : status}.`;
       } else {
-        if (
-          answer.status === "completed" &&
-          backgroundWorkHoldsCompletion(
-            (botShell.pendingBackgroundTasks ?? []).filter(
-              (task) => !task.runId || task.runId === answer.id || task.runId === row.run_id,
-            ),
-          )
-        )
-          return;
-        const stopped = botShell.latestRunId === answer.id && botShell.latestRunStopRequested;
-        const status = stopped || row.timed_out ? "interrupted" : answer.status;
-        const result = assignedBotOutcome(
+        const answer = settled.resultRun ?? settled.run;
+        const answerId = answer?.id ?? row.run_id;
+        const stopped =
+          !row.timed_out && botShell.latestRunId === answerId && botShell.latestRunStopRequested;
+        const status = stopped ? "interrupted" : (answer?.status ?? row.run_status);
+        report = yield* finalReport(row.thread_id, answerId);
+        let result = assignedBotOutcome(
           status,
           row.assignment,
           report && report.length > MAX_MCP_RESULT_CHARS ? null : report,
           row.reported,
         );
-        if (
+        const tasks = (botShell.pendingBackgroundTasks ?? []).filter(
+          (task) =>
+            !isPullRequestWatchTask(task) &&
+            (!task.runId || task.runId === answerId || task.runId === row.run_id),
+        );
+        // Dispatch while a checkpoint is being captured consumes the command id with a durable rejection.
+        const [capture] = yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE thread_id=${row.thread_id} AND effect_type='checkpoint.capture'
+          AND status IN ('pending','running') LIMIT 1`;
+        const waiting =
+          settled.timedOut ||
+          !answer ||
+          !!capture ||
+          (status === "completed" &&
+            (backgroundWorkHoldsCompletion(tasks) ||
+              (result.outcomeReason === "still_working" && tasks.length > 0)));
+        if (waiting && !stopped) {
+          if (!expired) return;
+          result = { outcomeKind: "unknown", outcomeReason: "wait_limit", outcomeSource: "host" };
+          report = waitLimitNotice;
+        } else if (
+          !expired &&
+          !row.timed_out &&
           result.outcomeReason === "still_working" &&
           !row.follow_up &&
-          (yield* continueAssignment(row, answer.id, sequence, report))
+          (yield* continueAssignment(row, answerId, sequence, report))
         )
           return;
         yield* telemetry.sweepTerminalRuns({
           messageId: row.message_id,
-          answeringRunId: answer.id,
+          answeringRunId: answerId,
           result,
         });
-        headline = botFinishHeadline(row.timed_out ? "timed_out" : status, result);
+        headline = botFinishHeadline(
+          waiting && !stopped
+            ? "completed"
+            : row.timed_out && status !== "completed"
+              ? "timed_out"
+              : status,
+          result,
+        );
       }
     }
     const name = row.definition
@@ -1286,9 +1315,8 @@ export const makeBots = Effect.gen(function* () {
       WHERE b.invoker_status='pending'
       ORDER BY b.requested_at LIMIT 50`;
     if (rows.length === 0) return;
-    const now = DateTime.toEpochMillis(yield* DateTime.now);
     for (const row of rows) {
-      yield* withBotLock(row.bot_id, reconcileMcpCompletion(row, now)).pipe(
+      yield* reconcileMcpCompletion(row, DateTime.toEpochMillis(yield* DateTime.now)).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not deliver an MCP Bot result", {
             messageId: row.message_id,
@@ -1309,19 +1337,16 @@ export const makeBots = Effect.gen(function* () {
       limit_minutes: number | null;
       timed_out: number;
       auto_settle: number;
-      invoker_status: string | null;
+      checking: number;
       original_start: string | null;
     }>`
-    SELECT b.message_id,b.thread_id,r.run_id,r.status,b.limit_minutes,b.timed_out,b.auto_settle,b.invoker_status,
+    SELECT b.message_id,b.thread_id,r.run_id,r.status,b.limit_minutes,b.timed_out,b.auto_settle,(${checkingPending}) AS checking,
       json_extract(root.payload_json,'$.startedAt') AS original_start FROM ultra_bot_runs b
-    LEFT JOIN orchestration_v2_projection_messages m ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
-    JOIN orchestration_v2_projection_runs root ON root.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND root.thread_id=b.thread_id
-    LEFT JOIN orchestration_v2_projection_messages f ON f.message_id='bot-finish:'||b.message_id AND f.thread_id=b.thread_id
-    JOIN orchestration_v2_projection_runs r ON r.run_id=COALESCE(f.run_id,root.run_id) AND r.thread_id=b.thread_id
+    ${botRunHead}
     WHERE (b.limit_minutes IS NOT NULL AND b.timed_out=0) OR b.auto_settle=1`;
     for (const row of rows) {
       if (TERMINAL_RUN_STATUSES.includes(row.status)) {
-        if (row.invoker_status === "pending") continue;
+        if (row.checking) continue;
         if (row.status === "completed" && row.timed_out === 0 && row.auto_settle === 1) {
           const result = yield* settleCompletedRun(row.thread_id, row.run_id, "bot-auto-settle");
           if (result === "defer") continue;
@@ -1557,8 +1582,7 @@ export const makeBots = Effect.gen(function* () {
     // finishes, so neither keeps blocking removal.
     const running = yield* sql`
       SELECT 1 FROM ultra_bot_runs b
-      LEFT JOIN orchestration_v2_projection_messages m ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
-      JOIN orchestration_v2_projection_runs r ON r.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND r.thread_id=b.thread_id
+      ${botRunHead}
       JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id AND t.deleted_at IS NULL
       WHERE b.bot_id=${id} AND r.status IN ${sql.in(ACTIVE_RUN_STATUSES)} LIMIT 1`;
     if (running.length > 0)

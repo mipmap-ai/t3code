@@ -318,3 +318,97 @@ it("checks the assigned actions before trusting a report or continuing a promise
     ).outcomeReason,
   ).toBe("insufficient_evidence");
 });
+
+it("uses the latest state of the assigned work even after a successful step", () => {
+  const task = "Roll out Juniper and verify the canary.";
+  for (const text of [
+    "Waiting for compilation to finish.",
+    "Still running the preflight command.",
+    "Waiting for compilation before starting the rollout.",
+    "I'll proceed with the canary once that completes.",
+    "Running the staging command now.",
+    "Updated the Juniper manifest. Running the preflight now.",
+    "Verified Juniper staging. The canary build is queued.",
+    "The release is building now.",
+    "Checked Juniper. I'll promote it after the build.",
+  ])
+    expect(assignedBotOutcome("completed", task, text, null).outcomeReason, text).toBe(
+      "still_working",
+    );
+  expect(
+    assignedBotOutcome(
+      "completed",
+      "Open the Juniper PR and wait for CI.",
+      "Opened the Juniper PR and verified the diff. Watching CI now.",
+      null,
+    ).outcomeReason,
+  ).toBe("still_working");
+  for (const text of [
+    "Rolled out Juniper and verified it. Another build is still running.",
+    "Rolled out Juniper and verified it. I left the monitor running on purpose.",
+    "Rolled out Juniper and verified it. I'll run it again if you want.",
+    "Rolled out Juniper and verified it. The next check is scheduled for tomorrow.",
+    "Rolled out Juniper and verified it. You can check the dashboard now.",
+    "While waiting for the build I checked the logs. Rolled out Juniper and verified it.",
+  ])
+    expect(assignedBotOutcome("completed", task, text, null).outcomeKind, text).toBe("fixed");
+  for (const verb of [
+    "Roll out",
+    "Enable",
+    "Give access to",
+    "Update",
+    "Fix",
+    "Merge",
+    "Remove",
+    "Configure",
+  ])
+    expect(
+      assignedBotOutcome("completed", verb + " Juniper.", "Checked Juniper.", "work_completed")
+        .outcomeKind,
+      verb,
+    ).toBe("unknown");
+});
+
+it("distinguishes a handoff, another review and an access failure from progress", () => {
+  const assess = (task: string, text: string) => assignedBotOutcome("completed", task, text, null);
+  expect(
+    assess(
+      "Verify Juniper tests.",
+      "Verified Juniper tests. Reading the diff and running the gate is up to you.",
+    ).outcomeKind,
+  ).toBe("fixed");
+  expect(
+    assess("Check the Juniper patch.", "Checked Juniper. A separate review is pending.")
+      .outcomeReason,
+  ).not.toBe("still_working");
+  expect(
+    assess(
+      "Read-only check of Juniper access.",
+      "I could not verify Juniper access. No changes made.",
+    ).outcomeKind,
+  ).toBe("unknown");
+});
+
+it("keeps an unresolved next step open after an observation about another step", () => {
+  expect(
+    assignedBotOutcome(
+      "completed",
+      "Read-only inspection of Juniper builds.",
+      "The Juniper build is running. I will verify the result. Found the earlier log.",
+      null,
+    ).outcomeKind,
+  ).toBe("unknown");
+});
+
+it("distinguishes an active step from a clean workspace or idle host", () => {
+  for (const text of [
+    "Working tree clean.",
+    "Nothing is running on this host.",
+    "The service is still running and I left it alone.",
+  ])
+    expect(
+      assignedBotOutcome("completed", "Update Juniper.", "Updated Juniper. " + text, null)
+        .outcomeKind,
+      text,
+    ).toBe("fixed");
+});
