@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { ForwardedSends } from "../../../forwardedSends/ForwardedSends.ts";
 import { ModelRoutingService } from "../../../modelRouting/service.ts";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -240,64 +241,88 @@ const handlers = {
         return yield* service.update(scope, input);
       }),
   ),
-  t3_thread_send: McpToolAccess.afterForwarding(
-    McpToolAccess.writesThreads(
-      (input) => [input.threadId],
-      (input) =>
+  // Outermost, so it sees refusals from both the access check and the send itself.
+  t3_thread_send: McpToolAccess.whenEscalationDenied(
+    McpToolAccess.afterForwarding(
+      McpToolAccess.writesThreads(
+        (input) => [input.threadId],
+        (input) =>
+          Effect.gen(function* () {
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            if (input.resolvedRoute !== undefined) {
+              const routing = yield* Effect.serviceOption(ModelRoutingService);
+              if (Option.isNone(routing)) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "Model routing admission service is unavailable.",
+                });
+              }
+              const admission = yield* routing.value.admit(input.resolvedRoute);
+              if (!admission.admitted) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `Resolved route admission refused: ${admission.reasons.join("; ")}`,
+                });
+              }
+              const { threads } = yield* readCaller();
+              const target = yield* threads
+                .getThreadShell(input.threadId)
+                .pipe(Effect.mapError(unavailable));
+              if (target === null || target.deletedAt !== null) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "thread_not_found",
+                  message: "Target thread was not found.",
+                });
+              }
+              const actualOptions = target.modelSelection.options ?? [];
+              const routeOptions = input.resolvedRoute.options;
+              const optionsMatch =
+                actualOptions.length === Object.keys(routeOptions).length &&
+                actualOptions.every((entry) => routeOptions[entry.id] === entry.value);
+              if (
+                target.modelSelection.instanceId !== input.resolvedRoute.route.providerInstanceId ||
+                target.modelSelection.model !== input.resolvedRoute.route.model ||
+                !optionsMatch
+              ) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message:
+                    "Target thread modelSelection does not match the admitted resolvedRoute.",
+                });
+              }
+            }
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.sendToThread(scope, input);
+          }),
+      ),
+      // There the thread's parent is here, so only this side can make a follow-up a task.
+      (input, environmentId, sent) =>
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
-          if (input.resolvedRoute !== undefined) {
-            const routing = yield* Effect.serviceOption(ModelRoutingService);
-            if (Option.isNone(routing)) {
-              return yield* new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: "Model routing admission service is unavailable.",
-              });
-            }
-            const admission = yield* routing.value.admit(input.resolvedRoute);
-            if (!admission.admitted) {
-              return yield* new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: `Resolved route admission refused: ${admission.reasons.join("; ")}`,
-              });
-            }
-            const { threads } = yield* readCaller();
-            const target = yield* threads
-              .getThreadShell(input.threadId)
-              .pipe(Effect.mapError(unavailable));
-            if (target === null || target.deletedAt !== null) {
-              return yield* new OrchestratorMcpFailure({
-                code: "thread_not_found",
-                message: "Target thread was not found.",
-              });
-            }
-            const actualOptions = target.modelSelection.options ?? [];
-            const routeOptions = input.resolvedRoute.options;
-            const optionsMatch =
-              actualOptions.length === Object.keys(routeOptions).length &&
-              actualOptions.every((entry) => routeOptions[entry.id] === entry.value);
-            if (
-              target.modelSelection.instanceId !== input.resolvedRoute.route.providerInstanceId ||
-              target.modelSelection.model !== input.resolvedRoute.route.model ||
-              !optionsMatch
-            ) {
-              return yield* new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: "Target thread modelSelection does not match the admitted resolvedRoute.",
-              });
-            }
-          }
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.sendToThread(scope, input);
+          const remote = yield* RemoteDelegation.RemoteDelegation;
+          return yield* remote.followUp(scope, environmentId, input, sent);
         }),
     ),
-    // There the thread's parent is here, so only this side can make a follow-up a task.
-    (input, environmentId, sent) =>
+    (input, refusal) =>
       Effect.gen(function* () {
+        const forwarded = yield* Effect.serviceOption(ForwardedSends);
+        if (Option.isNone(forwarded)) return yield* refusal;
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        const remote = yield* RemoteDelegation.RemoteDelegation;
-        return yield* remote.followUp(scope, environmentId, input, sent);
+        return yield* forwarded.value.submit(scope, input, refusal);
       }),
+  ),
+  t3_forwarded_send_status: McpToolAccess.reads(({ requestId }) =>
+    Effect.gen(function* () {
+      const forwarded = yield* Effect.serviceOption(ForwardedSends);
+      if (Option.isNone(forwarded)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "This environment does not review messages.",
+        });
+      }
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      return yield* forwarded.value.status(scope, requestId);
+    }),
   ),
   t3_thread_wait: McpToolAccess.afterForwarding(
     McpToolAccess.reads((input) =>

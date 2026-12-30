@@ -138,6 +138,9 @@ import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
 import * as BotMcpHttpServer from "./mcp/BotMcpHttpServer.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
+import * as ForwardedSendMcpHttpServer from "./forwardedSends/ForwardedSendMcpHttpServer.ts";
+import * as ForwardedSends from "./forwardedSends/ForwardedSends.ts";
+import * as ForwardedSendStore from "./forwardedSends/ForwardedSendStore.ts";
 import * as ThreadWaitWakeStore from "./mcp/threadWaitWakes/ThreadWaitWakeStore.ts";
 import * as ThreadWaitWakes from "./mcp/threadWaitWakes/ThreadWaitWakes.ts";
 import * as DeviceService from "./device/DeviceService.ts";
@@ -1096,6 +1099,8 @@ const layerMakeRoutes = Layer.mergeAll(
   BotMcpHttpServer.layer.pipe(
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
   ),
+  // Ultra: the review Bot's one tool, for sends an outside client was refused.
+  ForwardedSendMcpHttpServer.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
@@ -1122,7 +1127,13 @@ const layerMakeRoutes = Layer.mergeAll(
         Layer.provide(ProjectionStoreV2.layer),
         Layer.provide(layerHostResources),
       ),
-      ThreadWaitWakes.layer.pipe(Layer.provide(ThreadWaitWakeStore.layer)),
+      Layer.merge(
+        ThreadWaitWakes.layer.pipe(Layer.provide(ThreadWaitWakeStore.layer)),
+        ForwardedSends.layer.pipe(
+          Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+          Layer.provideMerge(ForwardedSendStore.layer),
+        ),
+      ),
     ),
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.

@@ -66,9 +66,16 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+  type McpProviderSessionConfig,
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import {
+  FORWARDED_SEND_DRIVER,
+  FORWARDED_SEND_MCP_SERVER_NAME,
+  forwardedSendMcpServer,
+} from "../forwardedSends/forwardedSendMcpTools.ts";
+import { ForwardedSendStore } from "../forwardedSends/ForwardedSendStore.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import {
@@ -968,6 +975,40 @@ export const layerWithOptions = (
         (effect, _threadId, _providerInstanceId, _credential, _subagent, tools) =>
           effect.pipe(Effect.orElseSucceed(() => tools)),
       );
+      const forwardedSends = yield* Effect.serviceOption(ForwardedSendStore);
+      /** Ultra: the review Bot's one tool, and the card it leaves when Auto refuses. */
+      const withForwardedSends = Effect.fn("ProviderSessionManagerV2.withForwardedSends")(
+        function* (
+          threadId: ThreadId,
+          providerInstanceId: ProviderInstanceId,
+          session: McpProviderSessionConfig,
+        ) {
+          if (Option.isNone(forwardedSends) || session.subagent === true) return session;
+          const hidden = yield* forwardedSends.value.hidden;
+          if (hidden.botId === undefined || !hidden.threadIds.has(threadId)) return session;
+          const adapter = yield* registry.get(providerInstanceId);
+          const turnEndApproval = yield* Ref.get(forwardedSends.value.turnEndApproval);
+          if (adapter.driver !== FORWARDED_SEND_DRIVER || turnEndApproval === undefined) {
+            return session;
+          }
+          const { servers, disabledSkills, disabledAgentMcpServers } =
+            session.tools ?? EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+          return {
+            ...session,
+            turnEndApproval,
+            tools: agentTools(
+              [
+                ...servers.filter((server) => server.name !== FORWARDED_SEND_MCP_SERVER_NAME),
+                forwardedSendMcpServer(session),
+              ],
+              disabledSkills,
+              disabledAgentMcpServers,
+            ),
+          };
+        },
+        (effect, _threadId, _providerInstanceId, session) =>
+          effect.pipe(Effect.orElseSucceed(() => session)),
+      );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
@@ -1036,18 +1077,20 @@ export const layerWithOptions = (
                 // secret store, so an interruption before the caller gets the credential
                 // releases the reservation, as during resolution.
                 yield* Effect.gen(function* () {
-                  yield* mcpSessions.set({
-                    ...existing,
-                    mcpProject,
-                    ...gatewaySignInRequiredFor(threadId),
-                    tools: yield* withBotMcpTools(
-                      threadId,
-                      providerInstanceId,
-                      existing,
-                      subagent,
-                      yield* routeThroughGateway(threadId, providerInstanceId, existing, tools),
-                    ),
-                  });
+                  yield* mcpSessions.set(
+                    yield* withForwardedSends(threadId, providerInstanceId, {
+                      ...existing,
+                      mcpProject,
+                      ...gatewaySignInRequiredFor(threadId),
+                      tools: yield* withBotMcpTools(
+                        threadId,
+                        providerInstanceId,
+                        existing,
+                        subagent,
+                        yield* routeThroughGateway(threadId, providerInstanceId, existing, tools),
+                      ),
+                    }),
+                  );
                 }).pipe(
                   Effect.onInterrupt(() =>
                     Effect.sync(() =>
@@ -1076,34 +1119,41 @@ export const layerWithOptions = (
               capabilities,
               subagent,
             });
-            yield* mcpSessions.set({
-              ...credential.config,
-              subagent,
-              mcpProject,
-              ...gatewaySignInRequiredFor(threadId),
-              tools: yield* withBotMcpTools(
-                threadId,
-                providerInstanceId,
-                credential.config,
+            yield* mcpSessions.set(
+              yield* withForwardedSends(threadId, providerInstanceId, {
+                ...credential.config,
                 subagent,
-                yield* routeThroughGateway(threadId, providerInstanceId, credential.config, tools),
-              ),
-              hasPendingWake: Effect.all([
-                projectionStore.getThreadRecords(threadId, ["runs", "subagents"]).pipe(
-                  Effect.map(delegatedTaskWillWake),
-                  Effect.orElseSucceed(() => false),
+                mcpProject,
+                ...gatewaySignInRequiredFor(threadId),
+                tools: yield* withBotMcpTools(
+                  threadId,
+                  providerInstanceId,
+                  credential.config,
+                  subagent,
+                  yield* routeThroughGateway(
+                    threadId,
+                    providerInstanceId,
+                    credential.config,
+                    tools,
+                  ),
                 ),
-                projectionStore
-                  .hasPendingBotMcpRun(threadId)
-                  .pipe(Effect.orElseSucceed(() => false)),
-                Option.isNone(threadWaitWakes)
-                  ? Effect.succeed(false)
-                  : threadWaitWakes.value.listForCaller(threadId).pipe(
-                      Effect.map((wakes) => wakes.length > 0),
-                      Effect.orElseSucceed(() => false),
-                    ),
-              ]).pipe(Effect.map((pending) => pending.includes(true))),
-            });
+                hasPendingWake: Effect.all([
+                  projectionStore.getThreadRecords(threadId, ["runs", "subagents"]).pipe(
+                    Effect.map(delegatedTaskWillWake),
+                    Effect.orElseSucceed(() => false),
+                  ),
+                  projectionStore
+                    .hasPendingBotMcpRun(threadId)
+                    .pipe(Effect.orElseSucceed(() => false)),
+                  Option.isNone(threadWaitWakes)
+                    ? Effect.succeed(false)
+                    : threadWaitWakes.value.listForCaller(threadId).pipe(
+                        Effect.map((wakes) => wakes.length > 0),
+                        Effect.orElseSucceed(() => false),
+                      ),
+                ]).pipe(Effect.map((pending) => pending.includes(true))),
+              }),
+            );
             reserveMcpCredential(threadId, credential.config.providerSessionId);
             return { mcpCredentialId: credential.config.providerSessionId, issued: true };
           }),

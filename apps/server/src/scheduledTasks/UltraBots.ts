@@ -267,6 +267,8 @@ export interface BotCommandOptions {
   readonly avatarChange?: ServerAvatarChange;
   /** For `message`: the authenticated session that sent it, which scopes its `requestId`. */
   readonly sender?: string;
+  /** For `run`: names the run's message, so the host can tell which request the run is for. */
+  readonly runKey?: string;
 }
 
 /** A run requested by an agent through the Bot's MCP tool. */
@@ -1598,7 +1600,7 @@ export const makeBots = Effect.gen(function* () {
       const key =
         input.type === "message" && input.requestId !== undefined && options?.sender !== undefined
           ? yield* botMessageRequestKey(options.sender, input)
-          : yield* random.uuidV4();
+          : ((input.type === "run" ? options?.runKey : undefined) ?? (yield* random.uuidV4()));
       return {
         runs: [],
         threadId: yield* wake(

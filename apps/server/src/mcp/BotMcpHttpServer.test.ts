@@ -19,6 +19,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as BotMcpHttpServer from "./BotMcpHttpServer.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import { SESSION_MCP_PROTOCOL_VERSION } from "./SessionMcpHttp.ts";
 
 const bot = (id: string, name: string): UltraBot => ({
   id,
@@ -138,7 +139,7 @@ it.effect(
 
       const init = yield* rpc("initialize", { protocolVersion: "2025-06-18" });
       expect(init.json.result).toMatchObject({
-        protocolVersion: BotMcpHttpServer.BOT_MCP_PROTOCOL_VERSION,
+        protocolVersion: SESSION_MCP_PROTOCOL_VERSION,
         serverInfo: { name: "ultra-bots" },
       });
       expect((yield* rpc("server/discover")).json.error.code).toBe(-32601);

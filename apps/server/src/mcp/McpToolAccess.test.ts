@@ -287,6 +287,10 @@ const ProbeToolkit = Toolkit.make(
     ...probe,
     parameters: Schema.Struct({ threadId: Schema.optional(ThreadId) }),
   }),
+  Tool.make("writes_threads_or_forwards", {
+    ...probe,
+    parameters: Schema.Struct({ threadId: Schema.optional(ThreadId) }),
+  }),
   Tool.make("starts_threads", {
     ...probe,
     parameters: Schema.Struct({
@@ -307,6 +311,13 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
   writes_threads: McpToolAccess.writesThreads(
     (input) => [input.threadId],
     () => ran,
+  ),
+  writes_threads_or_forwards: McpToolAccess.whenEscalationDenied(
+    McpToolAccess.writesThreads(
+      (input) => [input.threadId],
+      () => ran,
+    ),
+    (input) => Effect.succeed({ ran: `forwarded ${input.threadId}` }),
   ),
   starts_threads: McpToolAccess.startsThreads(
     (input) => input,
@@ -476,6 +487,21 @@ it.layer(probeServer())("local tool access", (it) => {
       "runtime_mode_escalation_denied",
     ],
     ["writes_threads", supervised, { threadId: "thread:missing" }, "ran"],
+
+    ["writes_threads_or_forwards", supervisedClient, { threadId: supervisedThreadId }, "ran"],
+    [
+      "writes_threads_or_forwards",
+      supervisedClient,
+      { threadId: fullAccessThreadId },
+      `forwarded ${fullAccessThreadId}`,
+    ],
+    [
+      "writes_threads_or_forwards",
+      readOnlyClient,
+      { threadId: fullAccessThreadId },
+      "capability_denied",
+    ],
+    ["writes_threads_or_forwards", ended, { threadId: supervisedThreadId }, "parent_not_active"],
 
     ["starts_threads", supervised, {}, "approval-required/default"],
     [

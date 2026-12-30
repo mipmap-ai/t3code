@@ -156,6 +156,9 @@ export const withRuntimeModeCeiling = (
   };
 };
 
+/** An outside client's request ids are its own: its session scopes them. */
+export const clientRequestNamespace = (sessionId: string) => `client:${sessionId}`;
+
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
   readonly questionCursor?: string | undefined;
@@ -173,6 +176,8 @@ export interface McpInvocationScope {
   readonly runtimeModeCeiling?: RuntimeMode | undefined;
   /** True while Labs → Workflows is on here; `/mcp` reads it per request. Unset is off. */
   readonly workflows?: boolean;
+  /** True while refused sends can be held for review here; `/mcp` reads it per request. Unset is off. */
+  readonly forwardedSends?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
   readonly threadGroups?: boolean;
   /**
@@ -311,6 +316,13 @@ export const hiddenUnlessWorkflowEvents = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope !== undefined && scope.thread === undefined && scope.workflows === true;
+};
+
+/** `McpSchema.EnabledWhen` for checking a held send: outside clients only, while sends are held. */
+export const hiddenUnlessForwardedSends = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope !== undefined && scope.thread === undefined && scope.forwardedSends === true;
 };
 
 /** `McpSchema.EnabledWhen` for tools that act on the thread's forge, hidden where it has none. */

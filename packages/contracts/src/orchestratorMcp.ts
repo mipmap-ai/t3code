@@ -682,6 +682,23 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadSendResult = typeof OrchestratorMcpThreadSendResult.Type;
 
+export const OrchestratorMcpForwardedSendStatusInput = Schema.Struct({
+  requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)).annotate({
+    description: "From the `t3_thread_send` answer that said the message is being reviewed.",
+  }),
+});
+export type OrchestratorMcpForwardedSendStatusInput =
+  typeof OrchestratorMcpForwardedSendStatusInput.Type;
+
+export const OrchestratorMcpForwardedSendStatusResult = Schema.Struct({
+  requestId: Schema.String,
+  threadId: ThreadId,
+  status: Schema.Literals(["reviewing", "waiting_on_user", "sent", "denied", "expired"]),
+  detail: Schema.String,
+});
+export type OrchestratorMcpForwardedSendStatusResult =
+  typeof OrchestratorMcpForwardedSendStatusResult.Type;
+
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -1258,6 +1275,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "orchestration_error",
       "thread_credential_required",
       "target_required",
+      "send_under_review",
     ]),
     message: Schema.String,
   },

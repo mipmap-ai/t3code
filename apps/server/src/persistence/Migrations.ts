@@ -498,6 +498,7 @@ const migrationEntries = [
   [177, "UltraBotRunModelChoice", () => import("./Migrations/177_UltraBotRunModelChoice.ts")],
   [178, "KeepWorking", () => import("./Migrations/178_KeepWorking.ts")],
   [179, "UltraKeepWorkingRevisions", () => import("./Migrations/179_UltraKeepWorkingRevisions.ts")],
+  [180, "UltraForwardedSends", () => import("./Migrations/180_UltraForwardedSends.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -19,6 +19,8 @@ import {
   OrchestratorMcpRequestSecretInput,
   OrchestratorMcpRequestSecretResult,
   OrchestratorMcpFailure,
+  OrchestratorMcpForwardedSendStatusInput,
+  OrchestratorMcpForwardedSendStatusResult,
   OrchestratorMcpListScheduledTasksInput,
   OrchestratorMcpListScheduledTasksResult,
   OrchestratorMcpSaveScheduledTaskInput,
@@ -304,6 +306,21 @@ const ThreadSendTool = Tool.make("t3_thread_send", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+const ForwardedSendStatusTool = Tool.make("t3_forwarded_send_status", {
+  description:
+    "Check a `t3_thread_send` that answered it is being reviewed. Nothing tells you when it is decided, so check back.",
+  parameters: OrchestratorMcpForwardedSendStatusInput,
+  success: OrchestratorMcpForwardedSendStatusResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Check a message under review")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessForwardedSends);
+
 const ThreadWaitTool = Tool.make("t3_thread_wait", {
   description:
     "Wait for a thread's run. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.",
@@ -415,6 +432,7 @@ export const OrchestratorToolkit = Toolkit.make(
   ThreadReadTool,
   ThreadUpdateTool,
   ThreadSendTool,
+  ForwardedSendStatusTool,
   ThreadWaitTool,
   ThreadInterruptTool,
   ThreadForceStopTool,

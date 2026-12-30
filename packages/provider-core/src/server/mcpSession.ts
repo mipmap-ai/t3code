@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderInstanceId,
   ResolvedMcpServer,
@@ -55,6 +56,28 @@ export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {
   fingerprint: "",
 };
 
+/** Only Claude's adapter honors it, so only a Claude session is given one. */
+export interface McpTurnEndApproval {
+  /** The permission review refused a tool call in the turn `messageId` started. */
+  readonly toolDenied: (input: {
+    readonly messageId: MessageId;
+    readonly toolName: string;
+    readonly reason: string;
+  }) => Effect.Effect<void>;
+  /** The card to show before the turn `messageId` started may end, if it left one to answer. */
+  readonly pending: (messageId: MessageId) => Effect.Effect<
+    | {
+        readonly prompt: string;
+        readonly expiresInMs: number;
+        /** `cancel` when nobody answered. A returned note goes to the agent before its turn ends. */
+        readonly decide: (
+          decision: "approve" | "deny" | "cancel",
+        ) => Effect.Effect<string | undefined>;
+      }
+    | undefined
+  >;
+}
+
 export interface McpProviderSessionConfig {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -69,6 +92,8 @@ export interface McpProviderSessionConfig {
   readonly agentDeviceEnvironment?: Readonly<Record<string, string>>;
   /** True while a delegated task this thread started will wake it with its result. */
   readonly hasPendingWake?: Effect.Effect<boolean>;
+  /** Ultra: asks the user before a turn ends, when what the turn was for is still undecided. */
+  readonly turnEndApproval?: McpTurnEndApproval;
   /** The user's servers and skill switches; absent means none. */
   readonly tools?: McpProviderSessionTools;
   readonly mcpProject?:

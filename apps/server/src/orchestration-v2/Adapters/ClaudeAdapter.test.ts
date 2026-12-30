@@ -5052,6 +5052,106 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "holds the turn's end on a card for what Auto refused, and tells the turn when an approval failed",
+    () =>
+      Effect.gen(function* () {
+        const decisions: Array<string> = [];
+        const denied: Array<unknown> = [];
+        const h = yield* makeClaudeHarness();
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(h.threadId, {
+            turnEndApproval: {
+              toolDenied: (denial) => Effect.sync(() => void denied.push(denial)),
+              pending: () =>
+                Effect.succeed({
+                  prompt: "Send this message?",
+                  expiresInMs: 60_000,
+                  decide: (decision) =>
+                    Effect.sync(() => {
+                      decisions.push(decision);
+                      return decision === "approve" ? "It was not sent." : undefined;
+                    }),
+                }),
+            },
+          }),
+        );
+        const turn = yield* h.startTurn("Review the message.", {
+          runtimePolicy: { runtimeMode: "auto" },
+        });
+        const hooks = h.claude.latestOptions()?.hooks;
+        const base = { session_id: NATIVE_SESSION, transcript_path: "/tmp/t.jsonl", cwd: "/tmp" };
+
+        yield* Effect.forEach(
+          (hooks?.PermissionDenied ?? []).flatMap((matcher) => matcher.hooks),
+          (hook) =>
+            Effect.promise((signal) =>
+              hook(
+                {
+                  ...base,
+                  hook_event_name: "PermissionDenied",
+                  tool_name: "mcp__ultra-forwarded__send_to_thread",
+                  tool_input: {},
+                  tool_use_id: "toolu_send",
+                  reason: "Deletes a branch",
+                },
+                "toolu_send",
+                { signal },
+              ),
+            ),
+        );
+        assert.deepEqual(denied, [
+          {
+            messageId: turn.message.messageId,
+            toolName: "mcp__ultra-forwarded__send_to_thread",
+            reason: "Deletes a branch",
+          },
+        ]);
+
+        const seen = new Set<string>();
+        const stopWith = (answer: "accept" | "decline" | "cancel") =>
+          Effect.gen(function* () {
+            const stopping = yield* Effect.forEach(
+              (hooks?.Stop ?? []).flatMap((matcher) => matcher.hooks),
+              (hook) =>
+                Effect.promise((signal) =>
+                  hook({ ...base, hook_event_name: "Stop", stop_hook_active: false }, undefined, {
+                    signal,
+                  }),
+                ),
+              { concurrency: "unbounded" },
+            ).pipe(Effect.forkScoped);
+            const card = yield* h.harness.awaitRequest((request) => !seen.has(request.id));
+            seen.add(card.id);
+            assert.equal(card.kind, "mcp-elicitation");
+            const shown = yield* h.harness.awaitEventOf(
+              "turn_item.updated",
+              ({ turnItem }) =>
+                turnItem.type === "approval_request" && turnItem.requestId === card.id,
+            );
+            assert.deepInclude(shown.turnItem, {
+              prompt: "Send this message?",
+              options: [
+                { decision: "cancel", label: "Cancel" },
+                { decision: "decline", label: "Decline" },
+                { decision: "accept", label: "Approve" },
+              ],
+            });
+            assert.isUndefined(stopping.pollUnsafe());
+            yield* h.runtime.respondToRuntimeRequest({ requestId: card.id, decision: answer });
+            return Object.assign({}, ...(yield* Fiber.join(stopping)));
+          });
+
+        assert.deepEqual(yield* stopWith("decline"), {});
+        assert.deepEqual(yield* stopWith("cancel"), {});
+        assert.deepEqual(yield* stopWith("accept"), {
+          decision: "block",
+          reason: "It was not sent.",
+        });
+        assert.deepEqual(decisions, ["deny", "cancel", "approve"]);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   describe("MCP elicitations", () => {
     const approvalOnly: ElicitationRequest = {
       serverName: "deploys",

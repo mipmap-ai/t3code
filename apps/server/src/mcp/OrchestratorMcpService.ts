@@ -1037,7 +1037,7 @@ function stablePart(value: string): string {
 }
 
 export function stableCommandId(input: {
-  readonly scope: McpInvocationScope;
+  readonly scope: Pick<McpInvocationScope, "requestNamespace">;
   readonly requestKey: string;
   readonly operation: string;
   readonly index?: number;
@@ -1087,7 +1087,7 @@ function stableMessageId(input: {
 }
 
 function stableOperationMessageId(input: {
-  readonly scope: McpInvocationScope;
+  readonly scope: Pick<McpInvocationScope, "requestNamespace">;
   readonly requestKey: string;
   readonly operation: string;
 }): MessageId {
@@ -1101,6 +1101,12 @@ function stableOperationMessageId(input: {
     ].join(":"),
   );
 }
+
+/** A send's ids. A held send is delivered under the same ones, so a direct retry cannot repeat it. */
+export const threadSendIds = (requestNamespace: string, requestKey: string) => {
+  const input = { scope: { requestNamespace }, requestKey, operation: "thread-send" };
+  return { commandId: stableCommandId(input), messageId: stableOperationMessageId(input) };
+};
 
 function threadTitle(input: {
   readonly parentTitle: string;
@@ -4585,19 +4591,11 @@ const make = Effect.gen(function* () {
         );
       }
       const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
-        scope,
-        requestKey: key,
-        operation: "thread-send",
-      });
+      const { commandId, messageId } = threadSendIds(scope.requestNamespace, key);
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
