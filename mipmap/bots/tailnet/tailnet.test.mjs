@@ -1733,8 +1733,22 @@ NodeTest.test(
   "only an allow-listed, signed webhook is accepted directly and queued for any Mac",
   async (t) => {
     const taskId = "scheduled-task:public:1";
+    const hashOf = (id) =>
+      NodeCrypto.createHash("sha256")
+        .update(`/v1/hooks/${encodeURIComponent(id)}/${WEBHOOK_TOKEN}`)
+        .digest("hex");
     const { entryWorker, env, plane } = createWorkerFixture(t, {
-      extraEnv: { ULTRA_BOTS_PUBLIC_HOOK_TASK_IDS: `${taskId}, unsigned-task` },
+      extraEnv: {
+        ULTRA_BOTS_PUBLIC_HOOK_PATH_HASHES: `${hashOf("unsigned-task")}, ${hashOf(taskId)}`,
+      },
+    });
+    let planeCalls = 0;
+    const planeStub = env.BOT_CONTROL_PLANE.get();
+    env.BOT_CONTROL_PLANE.get = () => ({
+      fetch: (...args) => {
+        planeCalls += 1;
+        return planeStub.fetch(...args);
+      },
     });
     const signature = { header: "x-hub-signature-256", prefix: "sha256=", encoding: "hex" };
     const trigger = (id, schedule, secret) => ({
@@ -1767,10 +1781,10 @@ NodeTest.test(
           {
             method: overrides.method ?? "POST",
             headers: {
-              "content-type": "application/json",
+              "content-type": overrides.contentType ?? "application/json",
               "x-hub-signature-256": overrides.signature ?? sign(body),
             },
-            ...(overrides.method === "GET" ? {} : { body }),
+            ...(overrides.method === "GET" ? {} : { body: overrides.body ?? body }),
           },
         ),
         overrides.env ?? env,
@@ -1778,17 +1792,21 @@ NodeTest.test(
 
     for (const response of [
       await send("private-task"),
-      await send("unsigned-task"),
       await send("unknown-task"),
       await send(taskId, { token: "x".repeat(32) }),
       await send(taskId, { query: "?a=1" }),
       await send(taskId, { method: "GET" }),
       await send(taskId, { origin: "http://bots.example" }),
-      await send(taskId, { env: { ...env, ULTRA_BOTS_PUBLIC_HOOK_TASK_IDS: undefined } }),
+      await send(taskId, { contentType: "text/plain" }),
+      await send(taskId, { token: "x".repeat(32), body: "x".repeat(1024 * 1024 + 1) }),
+      await send(taskId, { env: { ...env, ULTRA_BOTS_PUBLIC_HOOK_PATH_HASHES: undefined } }),
+      await send(taskId, { env: { ...env, BOT_CONTROL_PLANE: undefined } }),
     ]) {
       NodeAssert.equal(response.status, 404);
       NodeAssert.equal(await response.text(), "");
     }
+    NodeAssert.equal(planeCalls, 0);
+    NodeAssert.equal((await send("unsigned-task")).status, 404);
     NodeAssert.equal((await send(taskId, { signature: sign("other") })).status, 401);
     NodeAssert.equal((await send(taskId)).status, 202);
 

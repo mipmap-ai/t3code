@@ -189,30 +189,19 @@ function createCfAccessVerifier({ fetchJwks, now }) {
 }
 
 /**
- * Task IDs an outside service may call directly, from the comma-separated
- * ULTRA_BOTS_PUBLIC_HOOK_TASK_IDS secret. Unset means no public hooks.
+ * Webhook addresses an outside service may call directly: comma-separated SHA-256 hashes of
+ * the full `/v1/hooks/<taskId>/<token>` path. Matching the hash first means a caller without
+ * the token gets the generic 404 before any body is read or any storage is touched.
  */
 function isPublicHookRequest(request, url, env) {
-  const allowed = env?.ULTRA_BOTS_PUBLIC_HOOK_TASK_IDS;
-  if (typeof allowed !== "string" || !allowed.trim()) return false;
+  const allowed = env?.ULTRA_BOTS_PUBLIC_HOOK_PATH_HASHES;
+  if (typeof allowed !== "string" || !env.BOT_CONTROL_PLANE) return false;
   if (url.protocol !== "https:" || url.search.length > 0) return false;
-  const parts = url.pathname.split("/");
-  if (parts.length !== 5 || parts[1] !== "v1" || parts[2] !== "hooks") return false;
+  if (!url.pathname.startsWith("/v1/hooks/")) return false;
   const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (contentType !== "application/json") return false;
-  let taskId;
-  try {
-    taskId = decodeURIComponent(parts[3]);
-  } catch {
-    return false;
-  }
-  return (
-    taskId.length > 0 &&
-    allowed
-      .split(",")
-      .map((id) => id.trim())
-      .includes(taskId)
-  );
+  const pathHash = sha256Hex(url.pathname);
+  return allowed.split(",").some((hash) => hash.trim() === pathHash);
 }
 
 export class TailnetReplayGuard {
@@ -348,7 +337,7 @@ export function createTailnetEntry(options) {
       } catch {
         return genericNotFound();
       }
-      if (env?.BOT_CONTROL_PLANE && isPublicHookRequest(request, url, env)) {
+      if (isPublicHookRequest(request, url, env)) {
         const response = await handleWebhookRequest(request, env, { requireSignature: true });
         return response.status === 404 ? genericNotFound() : response;
       }
