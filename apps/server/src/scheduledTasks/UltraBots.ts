@@ -1130,7 +1130,12 @@ export const makeBots = Effect.gen(function* () {
     return !!accepted;
   });
 
-  const waitLimitNotice = "The wait for the Bot's outstanding work reached its limit.";
+  // The Bot's last answer still goes to the caller, who has no other copy of it.
+  const waitLimitReport = (report: string | null) =>
+    [
+      "The wait for the Bot's outstanding work reached its limit.",
+      ...(report ? [report] : []),
+    ].join("\n\n");
   const reconcileMcpCompletion = Effect.fn("UltraBots.reconcileMcpCompletion")(function* (
     row: PendingAssignment,
     now: number,
@@ -1161,7 +1166,7 @@ export const makeBots = Effect.gen(function* () {
       // Delivery to a busy caller can resume on another tick or after a restart.
       report =
         row.checked_reason === "wait_limit"
-          ? waitLimitNotice
+          ? waitLimitReport(yield* finalReport(row.thread_id, row.checked_run))
           : yield* finalReport(row.thread_id, row.checked_run);
       headline = botFinishHeadline(row.checked_status, {
         outcomeKind: row.checked_kind,
@@ -1210,20 +1215,21 @@ export const makeBots = Effect.gen(function* () {
             (!task.runId || task.runId === answerId || task.runId === row.run_id),
         );
         // Dispatch while a checkpoint is being captured consumes the command id with a durable rejection.
+        // Past the deadline nothing more is dispatched, so the answer need not wait for it.
         const [capture] = yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
           WHERE thread_id=${row.thread_id} AND effect_type='checkpoint.capture'
           AND status IN ('pending','running') LIMIT 1`;
         const waiting =
           settled.timedOut ||
           !answer ||
-          !!capture ||
+          (!!capture && !expired) ||
           (status === "completed" &&
             (backgroundWorkHoldsCompletion(tasks) ||
               (result.outcomeReason === "still_working" && tasks.length > 0)));
         if (waiting && !stopped) {
           if (!expired) return;
           result = { outcomeKind: "unknown", outcomeReason: "wait_limit", outcomeSource: "host" };
-          report = waitLimitNotice;
+          report = waitLimitReport(report);
         } else if (
           !expired &&
           !row.timed_out &&

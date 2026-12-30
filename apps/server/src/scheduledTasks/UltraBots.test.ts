@@ -1302,6 +1302,7 @@ it.effect.each([
   "upgrade",
   "archive",
   "caller stopped",
+  "late answer",
 ] as const)("protects assigned Bot work across scheduler races (%s)", (scenario) => {
   const { layer, state, sent, continuations, archived } = makeMcpLayer();
   return Effect.gen(function* () {
@@ -1329,7 +1330,7 @@ it.effect.each([
         VALUES(${runId},${threadId},1,'codex','completed','1970-01-01','{"startedAt":"1970-01-01T00:00:00.000Z"}')`;
     const answer = "Calculated the amber ledger total. 5 + 3 = 8.";
     const text =
-      scenario === "race" || scenario === "watch"
+      scenario === "race" || scenario === "watch" || scenario === "late answer"
         ? answer
         : "I will calculate the amber ledger total.";
     yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
@@ -1399,11 +1400,19 @@ it.effect.each([
       yield* resumed.reconcileMcpCompletions();
       expect(sent[0]?.text).toContain("reached its limit");
       expect(sent[0]?.text).toContain("could not verify");
+      expect(sent[0]?.text).toContain(text);
       expect(continuations).toHaveLength(0);
       expect(
         (yield* sql`SELECT terminal_recorded_at FROM ultra_bot_runs`)[0]?.terminal_recorded_at,
       ).toBeTruthy();
       return;
+    }
+    if (scenario === "late answer") {
+      yield* sql`INSERT INTO orchestration_v2_effect_outbox(effect_id,command_id,thread_id,effect_type,payload_json,status,available_at,created_at,updated_at)
+        VALUES('capture','capture',${threadId},'checkpoint.capture','{}','running','1970-01-01','1970-01-01','1970-01-01')`;
+      yield* bots.reconcileMcpCompletions();
+      expect(sent).toHaveLength(0);
+      yield* TestClock.adjust("5 minutes");
     }
     if (scenario === "command" || scenario === "monitor") {
       state.tasks = [{ kind: scenario, taskId: "work", runId }];
