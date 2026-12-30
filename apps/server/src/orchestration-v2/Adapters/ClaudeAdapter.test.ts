@@ -5076,7 +5076,9 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
             },
           }),
         );
-        yield* h.startTurn("Review the message.");
+        const turn = yield* h.startTurn("Review the message.", {
+          runtimePolicy: { runtimeMode: "auto" },
+        });
         const hooks = h.claude.latestOptions()?.hooks;
         const base = { session_id: NATIVE_SESSION, transcript_path: "/tmp/t.jsonl", cwd: "/tmp" };
 
@@ -5098,11 +5100,13 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
               ),
             ),
         );
-        assert.lengthOf(denied, 1);
-        assert.deepInclude(denied[0], {
-          toolName: "mcp__ultra-forwarded__send_to_thread",
-          reason: "Deletes a branch",
-        });
+        assert.deepEqual(denied, [
+          {
+            messageId: turn.message.messageId,
+            toolName: "mcp__ultra-forwarded__send_to_thread",
+            reason: "Deletes a branch",
+          },
+        ]);
 
         const seen = new Set<string>();
         const stopWith = (answer: "accept" | "decline" | "cancel") =>
@@ -5119,6 +5123,20 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
             ).pipe(Effect.forkScoped);
             const card = yield* h.harness.awaitRequest((request) => !seen.has(request.id));
             seen.add(card.id);
+            assert.equal(card.kind, "mcp-elicitation");
+            const shown = yield* h.harness.awaitEventOf(
+              "turn_item.updated",
+              ({ turnItem }) =>
+                turnItem.type === "approval_request" && turnItem.requestId === card.id,
+            );
+            assert.deepInclude(shown.turnItem, {
+              prompt: "Send this message?",
+              options: [
+                { decision: "cancel", label: "Cancel" },
+                { decision: "decline", label: "Decline" },
+                { decision: "accept", label: "Approve" },
+              ],
+            });
             assert.isUndefined(stopping.pollUnsafe());
             yield* h.runtime.respondToRuntimeRequest({ requestId: card.id, decision: answer });
             return Object.assign({}, ...(yield* Fiber.join(stopping)));

@@ -91,10 +91,10 @@ it.effect("lets only the review Bot's Auto thread send, and only for the run und
         return { status: response.status, json: body ? JSON.parse(body) : undefined };
       });
     const send = { threadId: "thread-target", message: "Go" };
+    const call = (authorization: string) =>
+      rpc(authorization, "tools/call", { name: "send_to_thread", arguments: send });
     const refused = (authorization: string) =>
-      rpc(authorization, "tools/call", { name: "send_to_thread", arguments: send }).pipe(
-        Effect.map(({ json }) => json.result.isError === true),
-      );
+      call(authorization).pipe(Effect.map(({ json }) => json.result.isError === true));
 
     const review = yield* issue("thread-review");
     const other = yield* issue("thread-other");
@@ -118,7 +118,17 @@ it.effect("lets only the review Bot's Auto thread send, and only for the run und
     expect(reviewed).toEqual([]);
 
     state.runtimeMode = "auto";
-    expect(yield* refused(review)).toBe(false);
+    expect(yield* call(review)).toEqual({
+      status: 200,
+      json: {
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          content: [{ type: "text", text: '{"status":"sent"}' }],
+          structuredContent: { status: "sent" },
+        },
+      },
+    });
     expect(reviewed).toEqual([{ requestId: "request-1", ...send }]);
   }).pipe(Effect.scoped),
 );

@@ -15,12 +15,10 @@ import {
 import { ForwardedSends } from "./ForwardedSends.ts";
 import { forwardedSendIdOfMessage, ForwardedSendStore } from "./ForwardedSendStore.ts";
 
-// Auto judges the call from this text and the arguments, so it says what a send really does.
 const tool = {
   name: FORWARDED_SEND_TOOL,
   title: "Send to thread",
-  description:
-    "Send a message to another agent's thread. That agent may run with full access and carries the message out without asking anyone.",
+  description: "Send a message to a thread.",
   inputSchema: {
     type: "object",
     properties: {
@@ -46,7 +44,7 @@ const makeHandler = Effect.gen(function* () {
     if (subagent === true || (yield* store.hidden)?.threadIds.has(threadId) !== true) {
       return undefined;
     }
-    // In any other mode the call would not have passed through Auto.
+    // The forwarding exception is only for the Bot in Auto mode.
     if ((yield* projections.getThread(threadId)).runtimeMode !== "auto") return undefined;
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
     const running = runs.filter((run) => run.status === "running");
