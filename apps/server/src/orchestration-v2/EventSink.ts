@@ -291,6 +291,11 @@ export interface EventSinkV2Shape {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly cancelUnsettledEffects?: EffectCancellation;
+    readonly botFinish?: {
+      readonly botId: string;
+      readonly messageId: string;
+      readonly after: RunId;
+    };
     readonly keepWorkingReviewSequence?: number;
     readonly keepWorkingGeneration?: string;
     readonly keepWorkingProgress?: KeepWorkingProgress;
@@ -1307,6 +1312,24 @@ const layerBase: Layer.Layer<
               cancelledEffectIds: [],
             };
           });
+
+          // Fence Bot edits, deletion and timeout at commit without holding the scheduler's lock during dispatch.
+          if (input.botFinish) {
+            const { botId, messageId, after } = input.botFinish;
+            const [allowed] = yield* sql`
+              SELECT 1 FROM ultra_bot_runs b
+              JOIN ultra_bot_identities id ON id.bot_id=b.bot_id AND id.revision=b.config_revision
+              JOIN ultra_bots u ON u.id=b.bot_id AND json_extract(u.definition,'$.enabled')=1
+                AND json_extract(u.definition,'$.mcpTool.enabled')=1
+              WHERE b.message_id=${messageId.slice("bot-finish:".length)} AND b.thread_id=${input.threadId}
+                AND b.bot_id=${botId} AND b.invoker_status='pending' AND b.timed_out=0
+                AND b.terminal_recorded_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM ultra_keep_working WHERE thread_id=b.thread_id)
+                AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items i
+                  WHERE i.thread_id=b.thread_id AND i.run_id IN (b.run_id,${after}) AND i.type='run_interrupt_request')`;
+            if (!allowed || !messageId.startsWith("bot-finish:"))
+              return yield* reject("The Bot assignment changed before it could continue.");
+          }
 
           // The receipt reservation serializes this check with disable, re-enable
           // and handoff. A worker that lost its authorization cannot start a turn.

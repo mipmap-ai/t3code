@@ -12,6 +12,7 @@ import {
   RunId,
   ScheduledTaskError,
   ThreadId,
+  TurnItemId,
   UltraBot,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
@@ -34,7 +35,7 @@ import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAda
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import { makeRun, runEvent } from "../../testkit/PersistenceFixtures.ts";
+import { makeRun, runEvent, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as BotConversation from "./BotConversation.ts";
@@ -268,6 +269,89 @@ const rejection = (exit: Exit.Exit<unknown, unknown>) =>
     : [];
 
 describe("BotConversation background continuations", () => {
+  it.effect.each(["accepted", "stopped", "settled", "changed"] as const)(
+    "guards a Bot finish dispatch through the Orchestrator (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        yield* seedBot;
+        const sql = yield* SqlClient.SqlClient;
+        const saved = { ...bot, mcpTool: { enabled: true } };
+        yield* sql`UPDATE ultra_bots SET definition=${yield* encodeBot(saved)}`;
+        yield* sql`UPDATE ultra_bot_runs SET invoker_status='pending',invoker_thread_id='thread:caller',config_revision=2`;
+        const after = yield* seedJobRun("completed");
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        if (scenario === "settled")
+          yield* orchestrator.dispatch({
+            type: "thread.settle",
+            threadId: jobThreadId,
+            commandId: CommandId.make("settle"),
+          });
+        if (scenario === "stopped") {
+          const now = yield* DateTime.now;
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              turnItemUpdatedEvent("stop-job", {
+                id: TurnItemId.make("stop-job"),
+                threadId: jobThreadId,
+                runId: after,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: "Interrupt",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                type: "run_interrupt_request",
+                message: "Stopped",
+              }),
+            ],
+          });
+        }
+        const sequence = yield* EventSink.keepWorkingReviewSequence(sql, jobThreadId);
+        if (scenario === "changed")
+          yield* sql`UPDATE ultra_bots SET definition=${yield* encodeBot({ ...saved, instructions: "Edited" })}`;
+        const key = "bot-finish:bot-message:job";
+        const messageId = MessageId.make(key);
+        const attempt = orchestrator.dispatch({
+          type: "message.dispatch",
+          threadId: jobThreadId,
+          commandId: CommandId.make(key),
+          messageId,
+          modelSelection,
+          botFinish: { after, sequence, botId: bot.id },
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Finish the build check.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        if (scenario !== "accepted") {
+          const refused = yield* Effect.flip(attempt);
+          assert.equal(
+            refused._tag,
+            scenario === "changed"
+              ? "OrchestratorCommandPreviouslyRejectedError"
+              : "OrchestratorDispatchError",
+          );
+          assert.lengthOf((yield* orchestrator.getThreadProjection(jobThreadId)).runs, 1);
+          return;
+        }
+        yield* attempt;
+        const { thread, run, message } = yield* turnInputs(jobThreadId, messageId);
+        assert.equal(run.ordinal, 2);
+        assert.deepEqual(run.modelSelection, modelSelection);
+        const conversation = yield* BotConversation.make;
+        assert.deepEqual(yield* conversation.resolveBotTurn(thread, run, message), {
+          kind: "job",
+          instructions: BotConversation.formatBotWakeText(saved, ""),
+        });
+      }).pipe(Effect.provide(testLayer), Effect.scoped),
+  );
+
   it.effect.each(["fresh", "revoked", "steered queue"] as const)(
     "checks the saved Bot identity on a Keep working fallback session (%s)",
     (scenario) =>

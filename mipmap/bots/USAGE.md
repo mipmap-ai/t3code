@@ -28,6 +28,16 @@ To open the editor from any regular thread, ask **“Take me to Joker’s settin
 
 If the editor doesn’t open, check that the device is connected to the Bot’s machine and open **Settings → Bots → Edit** there. You can also ask **“What is Joker set up to do?”** to get an answer in chat.
 
+## Assign work from another thread
+
+When an agent uses a Bot’s MCP tool, Ultra waits for the Bot’s background work and checks the answer against the assignment. If the Bot stops with an unfinished step, Ultra can ask it once to finish in the same thread. The original permissions and time limit still apply. Stop the Bot to cancel the work.
+
+The calling thread receives the result, a request for input, or a notice that completion could not be confirmed. The wait ends at the original deadline, or one hour from the start for jobs without a time limit. Pull request watches can stay active independently. Stopping or archiving the caller suppresses delivery. A Bot already working can finish quietly within its original limits. To cancel it, stop the Bot itself.
+
+Scheduled runs and direct messages are unchanged. To disable new checks, start the host with `ULTRA_BOT_FINISH_CHECK=false`. An automatic follow-up already sent still gets its result checked.
+
+On upgrade, pending assignments are checked before delivery. Ultra only retries work with a saved model and matching Bot configuration that has no recorded terminal outcome. Before rolling back, disable new checks and let existing follow-ups finish and report back. An older host can mistake the first turn for the final answer and clear the time limit on a follow-up in progress.
+
 ## Chat with a Bot
 
 Open **New Thread** and select the Bot from the picker or type `@` and choose its name. Ask **“What did you do on your last run?”** and choose **Send**. The Bot uses its saved responsibilities and recent run reports to answer. Only your own words appear in your message. Questions leave the run history and automatic triggers alone.

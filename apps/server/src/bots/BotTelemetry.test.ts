@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
-import { makeBotTelemetry } from "./BotTelemetry.ts";
+import { assignedBotOutcome, makeBotTelemetry } from "./BotTelemetry.ts";
 
 const NOW = "2026-12-20T12:00:00.000Z";
 
@@ -288,3 +288,167 @@ it.effect("gives every settled Bot run one outcome, from host facts before the B
     expect(JSON.stringify(finished)).not.toContain("Private text");
   }).pipe(Effect.provide(Sqlite.layerMemory)),
 );
+
+it("checks the assigned actions before trusting a report or continuing a promise", () => {
+  const task = "Install and launch Juniper.\n\nContext:\nThe other app is Cypress.";
+  const outcome = (reply: string, reason: string | null = null) =>
+    assignedBotOutcome("completed", task, reply, reason);
+  expect(outcome("Installed Juniper. I will launch it next.")).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "still_working",
+    outcomeSource: "host",
+  });
+  expect(outcome("Installed Juniper. Launch is pending.", "work_completed")).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
+  expect(outcome("Installed and launched Cypress.", "work_completed")).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
+  expect(outcome("Installed and launched Juniper. Version 2 opened.", "work_completed")).toEqual({
+    outcomeKind: "fixed",
+    outcomeReason: "work_completed",
+    outcomeSource: "bot",
+  });
+  expect(outcome("Juniper needs your approval to launch.")).toEqual({
+    outcomeKind: "escalated",
+    outcomeReason: "needs_decision",
+    outcomeSource: "host",
+  });
+  expect(outcome("Juniper could not start.", "attempt_failed")).toEqual({
+    outcomeKind: "failed",
+    outcomeReason: "attempt_failed",
+    outcomeSource: "bot",
+  });
+  expect(
+    assignedBotOutcome("failed", task, "Installed and launched Juniper.", "work_completed"),
+  ).toEqual({ outcomeKind: "failed", outcomeReason: "failed", outcomeSource: "host" });
+  expect(
+    assignedBotOutcome(
+      "completed",
+      "Report the Juniper status only.",
+      "I will launch Juniper next.",
+      null,
+    ),
+  ).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
+});
+
+it("uses the latest state of the assigned work even after a successful step", () => {
+  const task = "Roll out Juniper and verify the canary.";
+  for (const text of [
+    "Waiting for compilation to finish.",
+    "Still running the preflight command.",
+    "Waiting for compilation before starting the rollout.",
+    "I'll proceed with the canary once that completes.",
+    "Running the staging command now.",
+    "Updated the Juniper manifest. Running the preflight now.",
+    "Verified Juniper staging. The canary build is queued.",
+    "The release is building now.",
+    "Checked Juniper. I'll promote it after the build.",
+  ])
+    expect(assignedBotOutcome("completed", task, text, null), text).toEqual({
+      outcomeKind: "unknown",
+      outcomeReason: "still_working",
+      outcomeSource: "host",
+    });
+  expect(
+    assignedBotOutcome(
+      "completed",
+      "Open the Juniper PR and wait for CI.",
+      "Opened the Juniper PR and verified the diff. Watching CI now.",
+      null,
+    ),
+  ).toEqual({ outcomeKind: "unknown", outcomeReason: "still_working", outcomeSource: "host" });
+  for (const text of [
+    "Rolled out Juniper and verified it. Another build is still running.",
+    "Rolled out Juniper and verified it. I left the monitor running on purpose.",
+    "Rolled out Juniper and verified it. I'll run it again if you want.",
+    "Rolled out Juniper and verified it. The next check is scheduled for tomorrow.",
+    "Rolled out Juniper and verified it. You can check the dashboard now.",
+    "While waiting for the build I checked the logs. Rolled out Juniper and verified it.",
+  ])
+    expect(assignedBotOutcome("completed", task, text, null), text).toEqual({
+      outcomeKind: "fixed",
+      outcomeReason: "work_completed",
+      outcomeSource: "host",
+    });
+  for (const verb of [
+    "Roll out",
+    "Enable",
+    "Give access to",
+    "Update",
+    "Fix",
+    "Merge",
+    "Remove",
+    "Configure",
+  ])
+    expect(
+      assignedBotOutcome("completed", verb + " Juniper.", "Checked Juniper.", "work_completed"),
+      verb,
+    ).toEqual({
+      outcomeKind: "unknown",
+      outcomeReason: "insufficient_evidence",
+      outcomeSource: "host",
+    });
+});
+
+it("distinguishes a handoff, another review and an access failure from progress", () => {
+  const assess = (task: string, text: string) => assignedBotOutcome("completed", task, text, null);
+  expect(
+    assess(
+      "Verify Juniper tests.",
+      "Verified Juniper tests. Reading the diff and running the gate is up to you.",
+    ),
+  ).toEqual({ outcomeKind: "fixed", outcomeReason: "work_completed", outcomeSource: "host" });
+  expect(
+    assess("Check the Juniper patch.", "Checked Juniper. A separate review is pending."),
+  ).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
+  expect(
+    assess(
+      "Read-only check of Juniper access.",
+      "I could not verify Juniper access. No changes made.",
+    ),
+  ).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
+});
+
+it("keeps an unresolved next step open after an observation about another step", () => {
+  expect(
+    assignedBotOutcome(
+      "completed",
+      "Read-only inspection of Juniper builds.",
+      "The Juniper build is running. I will verify the result. Found the earlier log.",
+      null,
+    ),
+  ).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
+});
+
+it("distinguishes an active step from a clean workspace or idle host", () => {
+  for (const text of [
+    "Working tree clean.",
+    "Nothing is running on this host.",
+    "The service is still running and I left it alone.",
+  ])
+    expect(
+      assignedBotOutcome("completed", "Update Juniper.", "Updated Juniper. " + text, null),
+      text,
+    ).toEqual({ outcomeKind: "fixed", outcomeReason: "work_completed", outcomeSource: "host" });
+});
