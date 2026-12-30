@@ -55,6 +55,7 @@ import {
   shouldNotifyBot,
   UltraPush,
 } from "./UltraPush.ts";
+import { remindWaiting, waitsForUser } from "./UltraWaitingReminders.ts";
 
 const sessionId = AuthSessionId.make("phone");
 const secondId = AuthSessionId.make("tablet");
@@ -529,6 +530,76 @@ describe("Ultra push", () => {
       assert.deepEqual(yield* run({ notice: failed, thread: { lastVisitedAt } }), [failed]);
       assert.deepEqual(yield* run({ notice: failed, skip: Effect.succeed(true) }), []);
     }),
+  );
+  it.effect("reminds once about a request still open after 10 minutes, even after a restart", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      let saved = Option.none<Uint8Array>();
+      let writable = true;
+      const store: Parameters<typeof remindWaiting>[1] = {
+        get: () => Effect.sync(() => saved),
+        set: (resource, bytes) =>
+          writable
+            ? Effect.sync(() => {
+                saved = Option.some(bytes);
+              })
+            : Effect.fail(
+                new ServerSecretStore.SecretStorePersistError({ resource, cause: "disk full" }),
+              ),
+      };
+      const settled = new Set<string>();
+      const sent: string[] = [];
+      // Each sweep reads everything back from storage, as a restarted server does.
+      const sweep = remindWaiting(sql, store, (request) =>
+        Effect.succeed(
+          waitsForUser(
+            { settledOverride: settled.has(request.threadId) ? "settled" : null },
+            request.kind,
+          )
+            ? Effect.sync(() => sent.push(request.id))
+            : null,
+        ),
+      );
+      const minute = 60_000;
+      const start = 1_798_141_774_900;
+      const ask = (id: string, minutes: number, type: string, status = "pending") => {
+        const createdAt = DateTime.formatIso(DateTime.makeUnsafe(start + minutes * minute));
+        return sql`INSERT INTO orchestration_v2_projection_runtime_requests(runtime_request_id,thread_id,node_id,kind,status,created_at,payload_json)
+          VALUES(${id},${id},${id},'user_input',${status},${createdAt},${JSON.stringify({ responseCapability: { type } })})`;
+      };
+      yield* TestClock.setTime(start);
+      yield* ask("overnight", -61, "live");
+      yield* ask("answered", 0, "live", "resolved");
+      yield* ask("settled", 0, "message");
+      yield* ask("live", 0, "live");
+      yield* ask("message", 1, "message");
+      settled.add("settled");
+      yield* TestClock.adjust("9 minutes");
+      yield* sweep;
+      assert.deepEqual(sent, []);
+      yield* TestClock.adjust("1 minute");
+      writable = false;
+      yield* sweep;
+      assert.deepEqual(sent, []);
+      writable = true;
+      yield* sweep;
+      assert.deepEqual(sent, ["live"]);
+      yield* TestClock.adjust("1 minute");
+      yield* sweep;
+      yield* TestClock.adjust("30 minutes");
+      yield* sweep;
+      assert.deepEqual(sent, ["live", "message"]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+  it.effect("sends a reminder as a new event that still answers the same request", () =>
+    Effect.gen(function* () {
+      const question = { ...notice, kind: "question", resumable: true, at: 1_000 } as const;
+      const phone = { ...second, rich: true, threadAlerts: true } as const;
+      const asked = yield* payload(question, phone, context);
+      const reminded = yield* payload({ ...question, at: 601_000, reminder: true }, phone, context);
+      assert.notEqual(reminded.eventId, asked.eventId);
+      assert.deepEqual(reminded, { ...asked, eventId: reminded.eventId, at: "601000" });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it.effect("clears a read thread only on phones that show one alert per thread", () =>
     Effect.gen(function* () {
