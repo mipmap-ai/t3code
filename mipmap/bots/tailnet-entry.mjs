@@ -7,7 +7,7 @@ import {
   sha256Hex,
   verifySignedEnvelope,
 } from "./tailnet/envelope.mjs";
-import innerWorker, { BotControlPlane } from "./worker.mjs";
+import innerWorker, { BotControlPlane, handleWebhookRequest } from "./worker.mjs";
 
 export { BotControlPlane };
 
@@ -188,6 +188,21 @@ function createCfAccessVerifier({ fetchJwks, now }) {
   };
 }
 
+/**
+ * Webhook addresses an outside service may call directly: comma-separated SHA-256 hashes of
+ * the full `/v1/hooks/<taskId>/<token>` path. Matching the hash first means a caller without
+ * the token gets the generic 404 before any body is read or any storage is touched.
+ */
+function isPublicHookRequest(request, url, env) {
+  const allowed = env?.ULTRA_BOTS_PUBLIC_HOOK_PATH_HASHES;
+  if (typeof allowed !== "string" || !env.BOT_CONTROL_PLANE) return false;
+  if (url.protocol !== "https:" || url.search.length > 0) return false;
+  const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  if (contentType !== "application/json") return false;
+  const pathHash = sha256Hex(url.pathname);
+  return allowed.split(",").some((hash) => hash.trim() === pathHash);
+}
+
 export class TailnetReplayGuard {
   constructor(ctx, env, options) {
     this.env = env;
@@ -320,6 +335,10 @@ export function createTailnetEntry(options) {
         url = new URL(request.url);
       } catch {
         return genericNotFound();
+      }
+      if (isPublicHookRequest(request, url, env)) {
+        const response = await handleWebhookRequest(request, env, { requireSignature: true });
+        return response.status === 404 ? genericNotFound() : response;
       }
       if (url.protocol !== "https:" || url.pathname !== transportPath || url.search.length > 0) {
         return genericNotFound();

@@ -307,6 +307,58 @@ function parseWebhookRoute(pathname) {
   return { taskId, token };
 }
 
+export async function handleWebhookRequest(request, env, options) {
+  const url = new URL(request.url);
+  const { pathname } = url;
+  if (request.method === "HEAD") {
+    return jsonResponse({ error: "method_not_allowed" }, 405, {
+      allow: "GET, POST, PUT, PATCH",
+      [WEBHOOK_OUTCOME_HEADER]: "method_not_allowed",
+    });
+  }
+  if (!["GET", "POST", "PUT", "PATCH"].includes(request.method)) {
+    return jsonResponse({ error: "method_not_allowed" }, 405, {
+      allow: "GET, POST, PUT, PATCH",
+      [WEBHOOK_OUTCOME_HEADER]: "method_not_allowed",
+    });
+  }
+  const route = parseWebhookRoute(pathname);
+  if (!route) {
+    return jsonResponse({ error: "hook_not_found" }, 404, {
+      [WEBHOOK_OUTCOME_HEADER]: "not_found",
+    });
+  }
+  const read = await readBoundedBytes(request, WEBHOOK_MAX_BODY_BYTES);
+  if (!read.ok) {
+    return jsonResponse({ error: "body_too_large" }, 413, {
+      [WEBHOOK_OUTCOME_HEADER]: "body_too_large",
+    });
+  }
+  const headers = sanitizeIncomingHeaders(request.headers);
+  const query = sanitizeIncomingQuery(url.search);
+  try {
+    const stub = env.BOT_CONTROL_PLANE.get(env.BOT_CONTROL_PLANE.idFromName("ultra-bots"));
+    return await stub.fetch("https://internal/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        taskId: route.taskId,
+        requireSignature: options?.requireSignature === true,
+        token: route.token,
+        method: request.method,
+        path: `/v1/hooks/${encodeURIComponent(route.taskId)}`,
+        query,
+        headers,
+        bodyBase64: NodeBuffer.Buffer.from(read.bytes).toString("base64"),
+      }),
+    });
+  } catch {
+    return jsonResponse({ error: "internal_error" }, 503, {
+      [WEBHOOK_OUTCOME_HEADER]: "error",
+    });
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -317,52 +369,7 @@ export default {
     }
 
     if (pathname.startsWith("/v1/hooks/")) {
-      if (request.method === "HEAD") {
-        return jsonResponse({ error: "method_not_allowed" }, 405, {
-          allow: "GET, POST, PUT, PATCH",
-          [WEBHOOK_OUTCOME_HEADER]: "method_not_allowed",
-        });
-      }
-      if (!["GET", "POST", "PUT", "PATCH"].includes(request.method)) {
-        return jsonResponse({ error: "method_not_allowed" }, 405, {
-          allow: "GET, POST, PUT, PATCH",
-          [WEBHOOK_OUTCOME_HEADER]: "method_not_allowed",
-        });
-      }
-      const route = parseWebhookRoute(pathname);
-      if (!route) {
-        return jsonResponse({ error: "hook_not_found" }, 404, {
-          [WEBHOOK_OUTCOME_HEADER]: "not_found",
-        });
-      }
-      const read = await readBoundedBytes(request, WEBHOOK_MAX_BODY_BYTES);
-      if (!read.ok) {
-        return jsonResponse({ error: "body_too_large" }, 413, {
-          [WEBHOOK_OUTCOME_HEADER]: "body_too_large",
-        });
-      }
-      const headers = sanitizeIncomingHeaders(request.headers);
-      const query = sanitizeIncomingQuery(url.search);
-      try {
-        const stub = env.BOT_CONTROL_PLANE.get(env.BOT_CONTROL_PLANE.idFromName("ultra-bots"));
-        return await stub.fetch("https://internal/webhook", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            taskId: route.taskId,
-            token: route.token,
-            method: request.method,
-            path: `/v1/hooks/${encodeURIComponent(route.taskId)}`,
-            query,
-            headers,
-            bodyBase64: NodeBuffer.Buffer.from(read.bytes).toString("base64"),
-          }),
-        });
-      } catch {
-        return jsonResponse({ error: "internal_error" }, 503, {
-          [WEBHOOK_OUTCOME_HEADER]: "error",
-        });
-      }
+      return handleWebhookRequest(request, env);
     }
 
     if (pathname.startsWith("/v1/hosts/")) {
@@ -2907,6 +2914,13 @@ export class BotControlPlane {
 
     const bodyBytes = NodeBuffer.Buffer.from(input.bodyBase64 ?? "", "base64");
     const incomingHeaders = isPlainObject(input.headers) ? input.headers : {};
+
+    // The public entry never accepts a hook that only its URL token protects.
+    if (input.requireSignature === true && !schedule.signature) {
+      return jsonResponse({ error: "hook_not_found" }, 404, {
+        [WEBHOOK_OUTCOME_HEADER]: "not_found",
+      });
+    }
 
     if (schedule.signature) {
       const verified = verifyHmacSignature({
