@@ -18,11 +18,9 @@ export default Effect.gen(function* () {
     status TEXT NOT NULL,
     reason TEXT,
     created_at_ms INTEGER NOT NULL,
-    expires_at_ms INTEGER NOT NULL
+    expires_at_ms INTEGER NOT NULL,
+    UNIQUE (client_session_id, client_request_id)
   )`;
-  yield* sql`CREATE UNIQUE INDEX idx_ultra_forwarded_sends_request
-    ON ultra_forwarded_sends (client_session_id, client_request_id)
-    WHERE client_request_id IS NOT NULL`;
   yield* sql`CREATE INDEX idx_ultra_forwarded_sends_status
     ON ultra_forwarded_sends (status, client_session_id)`;
 });
