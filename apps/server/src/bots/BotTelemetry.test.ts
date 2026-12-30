@@ -293,30 +293,51 @@ it("checks the assigned actions before trusting a report or continuing a promise
   const task = "Install and launch Juniper.\n\nContext:\nThe other app is Cypress.";
   const outcome = (reply: string, reason: string | null = null) =>
     assignedBotOutcome("completed", task, reply, reason);
-  expect(outcome("Installed Juniper. I will launch it next.").outcomeReason).toBe("still_working");
-  expect(outcome("Installed Juniper. Launch is pending.", "work_completed").outcomeKind).toBe(
-    "unknown",
-  );
-  expect(outcome("Installed and launched Cypress.", "work_completed").outcomeKind).toBe("unknown");
+  expect(outcome("Installed Juniper. I will launch it next.")).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "still_working",
+    outcomeSource: "host",
+  });
+  expect(outcome("Installed Juniper. Launch is pending.", "work_completed")).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
+  expect(outcome("Installed and launched Cypress.", "work_completed")).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
   expect(outcome("Installed and launched Juniper. Version 2 opened.", "work_completed")).toEqual({
     outcomeKind: "fixed",
     outcomeReason: "work_completed",
     outcomeSource: "bot",
   });
-  expect(outcome("Juniper needs your approval to launch.").outcomeKind).toBe("escalated");
-  expect(outcome("Juniper could not start.", "attempt_failed").outcomeKind).toBe("failed");
+  expect(outcome("Juniper needs your approval to launch.")).toEqual({
+    outcomeKind: "escalated",
+    outcomeReason: "needs_decision",
+    outcomeSource: "host",
+  });
+  expect(outcome("Juniper could not start.", "attempt_failed")).toEqual({
+    outcomeKind: "failed",
+    outcomeReason: "attempt_failed",
+    outcomeSource: "bot",
+  });
   expect(
-    assignedBotOutcome("failed", task, "Installed and launched Juniper.", "work_completed")
-      .outcomeKind,
-  ).toBe("failed");
+    assignedBotOutcome("failed", task, "Installed and launched Juniper.", "work_completed"),
+  ).toEqual({ outcomeKind: "failed", outcomeReason: "failed", outcomeSource: "host" });
   expect(
     assignedBotOutcome(
       "completed",
       "Report the Juniper status only.",
       "I will launch Juniper next.",
       null,
-    ).outcomeReason,
-  ).toBe("insufficient_evidence");
+    ),
+  ).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
 });
 
 it("uses the latest state of the assigned work even after a successful step", () => {
@@ -332,17 +353,19 @@ it("uses the latest state of the assigned work even after a successful step", ()
     "The release is building now.",
     "Checked Juniper. I'll promote it after the build.",
   ])
-    expect(assignedBotOutcome("completed", task, text, null).outcomeReason, text).toBe(
-      "still_working",
-    );
+    expect(assignedBotOutcome("completed", task, text, null), text).toEqual({
+      outcomeKind: "unknown",
+      outcomeReason: "still_working",
+      outcomeSource: "host",
+    });
   expect(
     assignedBotOutcome(
       "completed",
       "Open the Juniper PR and wait for CI.",
       "Opened the Juniper PR and verified the diff. Watching CI now.",
       null,
-    ).outcomeReason,
-  ).toBe("still_working");
+    ),
+  ).toEqual({ outcomeKind: "unknown", outcomeReason: "still_working", outcomeSource: "host" });
   for (const text of [
     "Rolled out Juniper and verified it. Another build is still running.",
     "Rolled out Juniper and verified it. I left the monitor running on purpose.",
@@ -351,7 +374,11 @@ it("uses the latest state of the assigned work even after a successful step", ()
     "Rolled out Juniper and verified it. You can check the dashboard now.",
     "While waiting for the build I checked the logs. Rolled out Juniper and verified it.",
   ])
-    expect(assignedBotOutcome("completed", task, text, null).outcomeKind, text).toBe("fixed");
+    expect(assignedBotOutcome("completed", task, text, null), text).toEqual({
+      outcomeKind: "fixed",
+      outcomeReason: "work_completed",
+      outcomeSource: "host",
+    });
   for (const verb of [
     "Roll out",
     "Enable",
@@ -363,10 +390,13 @@ it("uses the latest state of the assigned work even after a successful step", ()
     "Configure",
   ])
     expect(
-      assignedBotOutcome("completed", verb + " Juniper.", "Checked Juniper.", "work_completed")
-        .outcomeKind,
+      assignedBotOutcome("completed", verb + " Juniper.", "Checked Juniper.", "work_completed"),
       verb,
-    ).toBe("unknown");
+    ).toEqual({
+      outcomeKind: "unknown",
+      outcomeReason: "insufficient_evidence",
+      outcomeSource: "host",
+    });
 });
 
 it("distinguishes a handoff, another review and an access failure from progress", () => {
@@ -375,18 +405,25 @@ it("distinguishes a handoff, another review and an access failure from progress"
     assess(
       "Verify Juniper tests.",
       "Verified Juniper tests. Reading the diff and running the gate is up to you.",
-    ).outcomeKind,
-  ).toBe("fixed");
+    ),
+  ).toEqual({ outcomeKind: "fixed", outcomeReason: "work_completed", outcomeSource: "host" });
   expect(
-    assess("Check the Juniper patch.", "Checked Juniper. A separate review is pending.")
-      .outcomeReason,
-  ).not.toBe("still_working");
+    assess("Check the Juniper patch.", "Checked Juniper. A separate review is pending."),
+  ).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
   expect(
     assess(
       "Read-only check of Juniper access.",
       "I could not verify Juniper access. No changes made.",
-    ).outcomeKind,
-  ).toBe("unknown");
+    ),
+  ).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
 });
 
 it("keeps an unresolved next step open after an observation about another step", () => {
@@ -396,8 +433,12 @@ it("keeps an unresolved next step open after an observation about another step",
       "Read-only inspection of Juniper builds.",
       "The Juniper build is running. I will verify the result. Found the earlier log.",
       null,
-    ).outcomeKind,
-  ).toBe("unknown");
+    ),
+  ).toEqual({
+    outcomeKind: "unknown",
+    outcomeReason: "insufficient_evidence",
+    outcomeSource: "host",
+  });
 });
 
 it("distinguishes an active step from a clean workspace or idle host", () => {
@@ -407,8 +448,7 @@ it("distinguishes an active step from a clean workspace or idle host", () => {
     "The service is still running and I left it alone.",
   ])
     expect(
-      assignedBotOutcome("completed", "Update Juniper.", "Updated Juniper. " + text, null)
-        .outcomeKind,
+      assignedBotOutcome("completed", "Update Juniper.", "Updated Juniper. " + text, null),
       text,
-    ).toBe("fixed");
+    ).toEqual({ outcomeKind: "fixed", outcomeReason: "work_completed", outcomeSource: "host" });
 });
