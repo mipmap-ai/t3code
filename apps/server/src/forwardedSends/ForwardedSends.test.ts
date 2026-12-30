@@ -353,6 +353,7 @@ it.effect("keeps the review Bot and its thread out of every other caller's tools
           [{ threadId: botThread }, { ok: true }],
           [{ url: `https://x/${encodeURIComponent(botThread)}` }, { ok: true }],
           [{ botId: "bot-review" }, { ok: true }],
+          [{ botId: " bot-review\n" }, { ok: true }],
           [{}, { threadId: botThread, messages: ["held"] }],
         ]) {
           expect((yield* call(payload, value, from)).isError).toBe(true);
@@ -370,6 +371,18 @@ it.effect("keeps the review Bot and its thread out of every other caller's tools
         INSERT INTO ultra_bot_runs (message_id, bot_id, thread_id, run_id, assignment, requested_at, mode)
         VALUES ('bot-message:forwarded-send:old', 'bot-review', ${botThread}, 'run', '', '', '')
       `;
+      // One that starts while a call runs is hidden from that call's answer.
+      const during = hidingReviewBot(
+        server.store,
+        {},
+        server.sql`
+          INSERT INTO ultra_bot_runs (message_id, bot_id, thread_id, run_id, assignment, requested_at, mode)
+          VALUES ('bot-message:forwarded-send:new', 'bot-review', 'thread:new', 'run-2', '', '', '')
+        `.pipe(Effect.as(result({ threads: [listing.threads[0], { threadId: "thread:new" }] }))),
+      );
+      expect(yield* during.pipe(Effect.provideService(McpInvocationContext, scope()))).toEqual(
+        result(visible),
+      );
       yield* server.sql`DELETE FROM ultra_bots`;
       expect((yield* call({ threadId: botThread }, { ok: true }, scope())).isError).toBe(true);
     }),

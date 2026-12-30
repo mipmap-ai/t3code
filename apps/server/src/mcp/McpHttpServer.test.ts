@@ -1468,6 +1468,87 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect.each([
+  { state: "on", forwardedSends: { botId: "bot", clientLabel: "Outside" }, offered: true },
+  { state: "off", forwardedSends: undefined, offered: false },
+])(
+  "offers the held send status to outside clients only, with forwarding $state",
+  ({ forwardedSends, offered }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const registryContext = yield* Layer.build(layerSessionRegistry);
+        const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+        const issued = yield* registry.issue({
+          threadId: ThreadId.make("thread-held-send"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          capabilities: new Set(["orchestration"]),
+        });
+        const StatusToolkit = Toolkit.make(OrchestratorToolkit.tools.t3_forwarded_send_status);
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          McpHttpServer.toolkitRegistration(
+            StatusToolkit,
+            McpToolAccess.toLayer(StatusToolkit, {
+              t3_forwarded_send_status: McpToolAccess.reads(() => Effect.die("unused status")),
+            }),
+          ),
+        ).pipe(
+          Layer.provide(ServerSettings.layerTest({ forwardedSends })),
+          Layer.provide(layerLiveThreadShell),
+          Layer.provide(makeLayerMcpSupport("t3-mcp-held-send-test-")),
+          Layer.provide(Layer.succeedContext(registryContext)),
+          Layer.provide(
+            Layer.succeed(McpHttpServer.McpClientAuthenticator)({
+              authenticate: (request) =>
+                Effect.succeed(
+                  request.headers.authorization === "Bearer outside"
+                    ? {
+                        environmentId,
+                        requestNamespace: "outside",
+                        thread: undefined,
+                        client: { sessionId: "outside", label: "Outside", access: "auto" as const },
+                        capabilities: new Set(["orchestration"] as const),
+                        issuedAt: 1,
+                      }
+                    : undefined,
+                ),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const listed = (authorization: string) =>
+          httpClient
+            .post("/mcp", {
+              headers: {
+                accept: "application/json, text/event-stream",
+                authorization,
+                "mcp-method": "tools/list",
+                "mcp-protocol-version": "2026-07-28",
+              },
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"probe","version":"1.0.0"}}}}`,
+                "application/json",
+              ),
+            })
+            .pipe(
+              Effect.flatMap((response) => response.json),
+              Effect.map((body) =>
+                (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools.map(
+                  (tool) => tool.name,
+                ),
+              ),
+            );
+
+        expect(yield* listed("Bearer outside")).toEqual(
+          offered ? ["t3_forwarded_send_status"] : [],
+        );
+        expect(yield* listed(issued.config.authorizationHeader)).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "lists watch tools only to threads that are not delegated children, and forge tools only where the project has a forge",
   () =>

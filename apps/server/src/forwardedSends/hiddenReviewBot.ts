@@ -32,8 +32,9 @@ const mentions = (value: unknown, hidden: ReadonlySet<string>): boolean => {
   return [...hidden].some((id) => text.includes(id) || text.includes(encodeURIComponent(id)));
 };
 
+/** Tools trim the ids they are given, so a padded one still names the Bot. */
 const names = (value: unknown, id: string): boolean =>
-  value === id ||
+  (typeof value === "string" && value.trim() === id) ||
   (typeof value === "object" &&
     value !== null &&
     Object.values(value).some((field) => names(field, id)));
@@ -101,6 +102,16 @@ export const hidingReviewBot = Effect.fn("hiddenReviewBot.hidingReviewBot")(func
   if (mentions(payload, threadIds) || (botId !== undefined && names(payload, botId))) {
     return notFound();
   }
-  const hidden = new Set(botId === undefined ? threadIds : [botId, ...threadIds]);
-  return withoutHidden(yield* call, hidden, threadIds);
+  const result = yield* call;
+  // A review may have started its thread while the call ran.
+  const after = yield* Effect.result(store.hidden);
+  if (after._tag === "Failure") {
+    return refusal(
+      "orchestration_error",
+      "The call ran, but its result could not be checked. Look at its effect before trying again.",
+    );
+  }
+  const now = after.success;
+  const hidden = new Set(now.botId === undefined ? now.threadIds : [now.botId, ...now.threadIds]);
+  return withoutHidden(result, hidden, now.threadIds);
 });

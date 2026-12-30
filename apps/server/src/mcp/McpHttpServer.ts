@@ -482,7 +482,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
+    const { agentFeedback, workflows, forwardedSends, threadGroups } = yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -499,6 +499,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       linkedEnvironments: linksDisabled === undefined,
       agentFeedback,
       workflows,
+      forwardedSends,
       threadGroups,
       origin,
       ...(forge === undefined ? {} : { forge }),
