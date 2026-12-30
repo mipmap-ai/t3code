@@ -236,16 +236,19 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  // Clients show about eight lines before scrolling, so the message has to start near the top.
   const cardPrompt = (send: ForwardedSend, target: OrchestrationV2ThreadShell | null) =>
     [
-      `An outside assistant (${send.clientLabel}) wants to send this message to “${target?.title ?? send.threadId}”, which runs in ${modeNames[send.runtimeMode]}.`,
-      send.reason === null ? "The Bot did not send it." : `Auto did not allow it: ${send.reason}`,
-      `Thread: ${send.threadId}`,
+      `${send.clientLabel} wants to message “${target?.title ?? send.threadId}” (${modeNames[send.runtimeMode]}).`,
+      send.reason === null
+        ? "The Bot did not send it."
+        : `Auto blocked it: ${send.reason.replace(/^\[([^\]]*)\]$/, "$1")}`,
       ...(send.freshContext ? ["It would start without the thread's earlier context."] : []),
       ...(send.mode === "restart" ? ["It would interrupt and restart the running turn."] : []),
-      "The message, exactly as it will be sent:",
+      `Thread: ${send.threadId}`,
+      "Exact message:",
       send.message,
-    ].join("\n\n");
+    ].join("\n");
 
   yield* Ref.set(store.turnEndApproval, {
     toolDenied: ({ messageId, toolName, reason }) => {

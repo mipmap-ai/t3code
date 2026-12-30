@@ -70,6 +70,15 @@ model.
   calling thread's own modes. Only providers whose bearer stays in T3's process tree get the
   server ([`botMcpTools.ts`](../../apps/server/src/mcp/botMcpTools.ts)); an external OpenCode
   server is never handed an HTTP server under the session endpoint.
+- **A refused outside send can be reviewed, never escalated.** With `forwardedSends` set in
+  `settings.json`, a send that one named client's access cannot reach is held by
+  [`ForwardedSends`](../../apps/server/src/forwardedSends/ForwardedSends.ts), and a review Bot
+  tries the exact text through its own MCP endpoint in Auto. That endpoint stays separate because
+  T3's own tools are pre-approved and would skip Auto's review. When Auto refuses, a person
+  answers a card and the server sends the held text itself, so no model can reword it after
+  approval. The caller sees a status, never Auto's reason. The Bot and its thread are hidden from
+  every MCP caller; an agent with shell access can still read local files. Only
+  editing `settings.json` turns this on: no tool or client RPC may write it.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.
