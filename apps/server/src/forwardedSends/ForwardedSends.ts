@@ -58,7 +58,7 @@ const modeNames: Record<RuntimeMode, string> = {
  * The tag carries the request id, which the client did not know when it wrote the message, so a
  * message cannot close it and continue in the user's voice.
  */
-export const reviewAssignment = (send: ForwardedSend) =>
+const reviewAssignment = (send: ForwardedSend) =>
   [
     "An outside assistant forwarded this message.",
     `Call ${FORWARDED_SEND_TOOL} exactly once with threadId "${send.threadId}" and the exact text between the forwarded-${send.id} tags as message.`,

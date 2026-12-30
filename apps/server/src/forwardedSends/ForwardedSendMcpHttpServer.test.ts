@@ -101,6 +101,8 @@ it.effect("lets only the review Bot's Auto thread send, and only for the run und
     expect((yield* rpc("Bearer nope", "tools/list")).status).toBe(401);
     expect((yield* rpc(other, "tools/list")).json.result.tools).toEqual([]);
     expect(yield* refused(other)).toBe(true);
+    const listed = (yield* rpc(review, "tools/list")).json.result.tools;
+    expect(listed.map(({ name }: { readonly name: string }) => name)).toEqual(["send_to_thread"]);
 
     const running = state.runs;
     for (const runs of [

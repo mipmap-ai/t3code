@@ -45,10 +45,7 @@ const notFound = () => refusal("thread_not_found", "The requested thread or Bot 
  * Prose that merely mentions the id stays: it is some other thread's own text. Only entries and
  * results that are about the hidden Bot go.
  */
-export const withoutHidden = <A>(
-  result: A,
-  hidden: ReadonlySet<string>,
-): A | McpSchema.CallToolResult => {
+const withoutHidden = <A>(result: A, hidden: ReadonlySet<string>): A | McpSchema.CallToolResult => {
   if (!isCallToolResult(result) || !mentions([result.content, result.structuredContent], hidden)) {
     return result;
   }

@@ -85,8 +85,13 @@ const setup = Effect.gen(function* () {
       archivedAt: null,
       lineage: { relationshipToParent: null },
     } as unknown as OrchestrationV2ThreadShell,
-    runs: [] as Array<{ readonly assignment: string; readonly runKey: string }>,
-    sent: [] as Array<{ readonly text: string; readonly messageId: string }>,
+    runs: [] as Array<{
+      readonly type: string;
+      readonly id: string;
+      readonly assignment: string;
+      readonly runKey: string;
+    }>,
+    sent: [] as Array<{ readonly threadId: string; readonly text: string }>,
     sendFails: false,
   };
   const context = yield* ForwardedSends.layer.pipe(
@@ -99,21 +104,21 @@ const setup = Effect.gen(function* () {
         }),
         Layer.succeed(ThreadManagement.ThreadManagementService, {
           getThreadShell: () => Effect.sync(() => state.target),
-          sendToThread: (input: { readonly text: string; readonly messageId: string }) =>
+          sendToThread: (input: { readonly threadId: string; readonly text: string }) =>
             Effect.suspend(() => {
               if (state.sendFails) return Effect.die("provider gone");
-              state.sent.push({ text: input.text, messageId: input.messageId });
+              state.sent.push({ threadId: input.threadId, text: input.text });
               return Effect.void;
             }),
         } as unknown as ThreadManagement.ThreadManagementService["Service"]),
         Layer.succeed(ScheduledTaskService.ScheduledTaskService, {
           list: () => Effect.sync(() => ({ bots: [state.bot], tasks: [] })),
           botCommand: (
-            command: { readonly assignment: string },
+            command: { readonly type: string; readonly id: string; readonly assignment: string },
             options: { readonly runKey: string },
           ) =>
             Effect.sync(() => {
-              state.runs.push({ assignment: command.assignment, runKey: options.runKey });
+              state.runs.push({ ...command, runKey: options.runKey });
               return { runs: [], threadId: botThread };
             }),
         } as unknown as ScheduledTaskService.ScheduledTaskService["Service"]),
@@ -191,6 +196,7 @@ it.effect("holds a refused send only for the named client and a Bot set up to fo
         "invalid_request",
       );
       expect(state.runs).toHaveLength(1);
+      expect(state.runs[0]).toMatchObject({ type: "run", id: "bot-review" });
       const tag = `forwarded-${state.runs[0]!.runKey.replace("forwarded-send:", "")}`;
       expect(state.runs[0]!.assignment).toBe(
         `An outside assistant forwarded this message.
@@ -224,7 +230,7 @@ it.effect("sends the held text once when Auto allows it, and nothing else", () =
           Effect.map((outcomes) => outcomes.toSorted()),
         ),
       ).toEqual(["refused", "sent"]);
-      expect(state.sent.map((sent) => sent.text)).toEqual([text]);
+      expect(state.sent).toEqual([{ threadId: target, text }]);
       expect(yield* status(requestId)).toBe("sent");
       expect(yield* server.approval.pending(server.messageOf(requestId))).toBeUndefined();
       expect((yield* Effect.flip(status(requestId, scope({ sessionId: "session-2" })))).code).toBe(
@@ -261,7 +267,7 @@ it.effect("asks the user after Auto refuses, and only their approval sends the m
       expect(yield* decided("cancel")).toEqual({ note: undefined, status: "expired" });
       expect(state.sent).toEqual([]);
       expect(yield* decided("approve")).toEqual({ note: undefined, status: "sent" });
-      expect(state.sent.map((sent) => sent.text)).toEqual([text]);
+      expect(state.sent).toEqual([{ threadId: target, text }]);
 
       state.sendFails = true;
       const failed = yield* decided("approve");
