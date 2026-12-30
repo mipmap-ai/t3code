@@ -55,6 +55,10 @@
     "fastWorktreeCheckout": { "value": false, "locked": true },
     "favoriteThreads": { "value": {}, "locked": true },
     "favorites": { "value": null, "locked": true },
+    "forwardedSends": {
+      "value": { "botId": "bot-review", "clientLabel": "Assistant" },
+      "locked": true
+    },
     "ghqCloneLayout": { "value": false, "locked": true },
     "githubStarPromptDismissed": { "value": false, "locked": true },
     "guestSharingEnabled": { "value": false, "locked": true },
