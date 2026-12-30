@@ -37,6 +37,7 @@ it.effect("lets only the review Bot's Auto thread send, and only for the run und
   Effect.gen(function* () {
     const registry = yield* makeRegistry;
     const state = {
+      botId: "bot-review" as string | undefined,
       runtimeMode: "auto",
       runs: [{ status: "running", userMessageId: "bot-message:forwarded-send:request-1" }],
     };
@@ -51,10 +52,10 @@ it.effect("lets only the review Bot's Auto thread send, and only for the run und
               getThreadRecords: () => Effect.sync(() => ({ runs: state.runs })),
             } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
             Layer.succeed(ForwardedSendStore, {
-              hidden: Effect.succeed({
-                botId: "bot-review",
+              hidden: Effect.sync(() => ({
+                botId: state.botId,
                 threadIds: new Set([ThreadId.make("thread-review")]),
-              }),
+              })),
             } as unknown as ForwardedSendStore["Service"]),
             Layer.succeed(ForwardedSends, {
               sendReviewed: (input: unknown) =>
@@ -117,9 +118,12 @@ it.effect("lets only the review Bot's Auto thread send, and only for the run und
     state.runs = running;
     state.runtimeMode = "full-access";
     expect(yield* refused(review)).toBe(true);
+    state.runtimeMode = "auto";
+    state.botId = undefined;
+    expect(yield* refused(review)).toBe(true);
     expect(reviewed).toEqual([]);
 
-    state.runtimeMode = "auto";
+    state.botId = "bot-review";
     expect(yield* call(review)).toEqual({
       status: 200,
       json: {

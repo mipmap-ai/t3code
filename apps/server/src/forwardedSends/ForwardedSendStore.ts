@@ -90,14 +90,16 @@ const rowToSend = (row: ForwardedSendRow): ForwardedSend => ({
 const RUN_KEY_PREFIX = "forwarded-send:";
 /** The Bot run's key, which makes its message id name the request it reviews. */
 export const forwardedSendRunKey = (id: string) => `${RUN_KEY_PREFIX}${id}`;
-export const forwardedSendIdOfMessage = (messageId: MessageId | string): string | undefined => {
-  const prefix = `bot-message:${RUN_KEY_PREFIX}`;
-  return messageId.startsWith(prefix) ? messageId.slice(prefix.length) : undefined;
-};
+const REVIEW_MESSAGE_PREFIX = `bot-message:${RUN_KEY_PREFIX}`;
+export const forwardedSendIdOfMessage = (messageId: MessageId | string): string | undefined =>
+  messageId.startsWith(REVIEW_MESSAGE_PREFIX)
+    ? messageId.slice(REVIEW_MESSAGE_PREFIX.length)
+    : undefined;
 
-/** The review Bot and every thread it has run in, none of which other agents may see. */
+/** The review Bot and every thread a review ran in, none of which other agents may see. */
 export interface HiddenReviewBot {
-  readonly botId: string;
+  /** Undefined while the feature is off; earlier reviews stay hidden. */
+  readonly botId: string | undefined;
   readonly threadIds: ReadonlySet<string>;
 }
 
@@ -106,10 +108,7 @@ export class ForwardedSendStore extends Context.Service<
   {
     /** Undefined while the feature is off, which it is until settings.json names a Bot. */
     readonly settings: Effect.Effect<ForwardedSendsSettings | undefined, ServerSettingsError>;
-    readonly hidden: Effect.Effect<
-      HiddenReviewBot | undefined,
-      ServerSettingsError | SqlError.SqlError
-    >;
+    readonly hidden: Effect.Effect<HiddenReviewBot, ServerSettingsError | SqlError.SqlError>;
     readonly get: (id: string) => Effect.Effect<ForwardedSend | undefined, SqlError.SqlError>;
     readonly listOpen: Effect.Effect<ReadonlyArray<ForwardedSend>, SqlError.SqlError>;
     readonly findByClientRequest: (
@@ -146,13 +145,16 @@ const make = Effect.gen(function* () {
   return ForwardedSendStore.of({
     settings,
     hidden: Effect.gen(function* () {
-      const configured = yield* settings;
-      if (configured === undefined) return undefined;
+      const botId = (yield* settings)?.botId;
+      // A Bot's chats lose their owner when it is deleted; its runs keep naming what they reviewed.
       const rows = yield* sql<{ thread_id: string }>`
-        SELECT thread_id FROM ultra_bot_chats WHERE bot_id = ${configured.botId}
+        SELECT thread_id FROM ultra_bot_chats WHERE bot_id = ${botId ?? null}
+        UNION
+        SELECT thread_id FROM ultra_bot_runs
+        WHERE message_id >= ${REVIEW_MESSAGE_PREFIX} AND message_id < ${`${REVIEW_MESSAGE_PREFIX}~`}
       `;
       return {
-        botId: configured.botId,
+        botId,
         threadIds: new Set(rows.map((row) => row.thread_id)),
       };
     }).pipe(Effect.withSpan("ForwardedSendStore.hidden")),
@@ -202,7 +204,7 @@ const make = Effect.gen(function* () {
       return rows.length > 0;
     }),
     reviewEnded: Effect.fn("ForwardedSendStore.reviewEnded")(function* (id) {
-      const messageId = `bot-message:${forwardedSendRunKey(id)}`;
+      const messageId = `${REVIEW_MESSAGE_PREFIX}${id}`;
       const rows = yield* sql`
         SELECT 1 FROM ultra_bot_runs b
         LEFT JOIN orchestration_v2_projection_messages m

@@ -985,7 +985,7 @@ export const layerWithOptions = (
         ) {
           if (Option.isNone(forwardedSends) || session.subagent === true) return session;
           const hidden = yield* forwardedSends.value.hidden;
-          if (hidden?.threadIds.has(threadId) !== true) return session;
+          if (hidden.botId === undefined || !hidden.threadIds.has(threadId)) return session;
           const adapter = yield* registry.get(providerInstanceId);
           const turnEndApproval = yield* Ref.get(forwardedSends.value.turnEndApproval);
           if (adapter.driver !== FORWARDED_SEND_DRIVER || turnEndApproval === undefined) {

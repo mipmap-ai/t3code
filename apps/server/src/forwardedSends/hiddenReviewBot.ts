@@ -26,10 +26,17 @@ const prune = (value: unknown, hidden: ReadonlySet<string>): unknown => {
   return kept;
 };
 
+/** Thread ids are long enough to find inside other text, such as a link. A Bot's id may not be. */
 const mentions = (value: unknown, hidden: ReadonlySet<string>): boolean => {
   const text = JSON.stringify(value) ?? "";
   return [...hidden].some((id) => text.includes(id) || text.includes(encodeURIComponent(id)));
 };
+
+const names = (value: unknown, id: string): boolean =>
+  value === id ||
+  (typeof value === "object" &&
+    value !== null &&
+    Object.values(value).some((field) => names(field, id)));
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const isCallToolResult = Schema.is(McpSchema.CallToolResult);
@@ -45,7 +52,11 @@ const notFound = () => refusal("thread_not_found", "The requested thread or Bot 
  * Prose that merely mentions the id stays: it is some other thread's own text. Only entries and
  * results that are about the hidden Bot go.
  */
-const withoutHidden = <A>(result: A, hidden: ReadonlySet<string>): A | McpSchema.CallToolResult => {
+const withoutHidden = <A>(
+  result: A,
+  hidden: ReadonlySet<string>,
+  threadIds: ReadonlySet<string>,
+): A | McpSchema.CallToolResult => {
   if (!isCallToolResult(result) || !mentions([result.content, result.structuredContent], hidden)) {
     return result;
   }
@@ -58,7 +69,12 @@ const withoutHidden = <A>(result: A, hidden: ReadonlySet<string>): A | McpSchema
       continue;
     }
     const parsed = decodeJson(block.text);
-    const kept = Option.isSome(parsed) ? prune(parsed.value, hidden) : removed;
+    if (Option.isNone(parsed)) {
+      if (mentions(block.text, threadIds)) return notFound();
+      content.push(block);
+      continue;
+    }
+    const kept = prune(parsed.value, hidden);
     if (kept === removed) return notFound();
     content.push({ ...block, text: JSON.stringify(kept) });
   }
@@ -79,11 +95,12 @@ export const hidingReviewBot = Effect.fn("hiddenReviewBot.hidingReviewBot")(func
   if (read._tag === "Failure") {
     return refusal("orchestration_error", "The request could not be checked. Try again.");
   }
-  if (read.success === undefined) return yield* call;
   const { botId, threadIds } = read.success;
   const scope = Option.getOrUndefined(yield* Effect.serviceOption(McpInvocationContext));
   if (scope?.thread !== undefined && threadIds.has(scope.thread.threadId)) return yield* call;
-  const hidden = new Set([botId, ...threadIds]);
-  if (mentions(payload, hidden)) return notFound();
-  return withoutHidden(yield* call, hidden);
+  if (mentions(payload, threadIds) || (botId !== undefined && names(payload, botId))) {
+    return notFound();
+  }
+  const hidden = new Set(botId === undefined ? threadIds : [botId, ...threadIds]);
+  return withoutHidden(yield* call, hidden, threadIds);
 });

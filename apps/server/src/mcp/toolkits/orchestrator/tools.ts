@@ -319,7 +319,7 @@ const ForwardedSendStatusTool = Tool.make("t3_forwarded_send_status", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessForwardedSends);
 
 const ThreadWaitTool = Tool.make("t3_thread_wait", {
   description:

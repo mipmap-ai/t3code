@@ -36,14 +36,21 @@ const makeHandler = Effect.gen(function* () {
   const store = yield* ForwardedSendStore;
   const forwardedSends = yield* ForwardedSends;
 
+  const isReviewBot = (scope: McpThreadInvocationScope) =>
+    Effect.map(
+      store.hidden,
+      ({ botId, threadIds }) =>
+        botId !== undefined &&
+        scope.thread.subagent !== true &&
+        threadIds.has(scope.thread.threadId),
+    );
+
   /** The request the calling session's current run reviews. Undefined for every other session. */
   const reviewedRequest = Effect.fn("ForwardedSendMcpHttpServer.reviewedRequest")(function* (
     scope: McpThreadInvocationScope,
   ) {
-    const { threadId, subagent } = scope.thread;
-    if (subagent === true || (yield* store.hidden)?.threadIds.has(threadId) !== true) {
-      return undefined;
-    }
+    const { threadId } = scope.thread;
+    if (!(yield* isReviewBot(scope))) return undefined;
     // The forwarding exception is only for the Bot in Auto mode.
     if ((yield* projections.getThread(threadId)).runtimeMode !== "auto") return undefined;
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
@@ -56,14 +63,7 @@ const makeHandler = Effect.gen(function* () {
   return sessionMcpHandler({
     name: FORWARDED_SEND_MCP_SERVER_NAME,
     registry,
-    listTools: (scope) =>
-      store.hidden.pipe(
-        Effect.map((hidden) =>
-          hidden?.threadIds.has(scope.thread.threadId) === true && scope.thread.subagent !== true
-            ? [tool]
-            : [],
-        ),
-      ),
+    listTools: (scope) => Effect.map(isReviewBot(scope), (reviews) => (reviews ? [tool] : [])),
     callTool: Effect.fn("ForwardedSendMcpHttpServer.callTool")(function* (scope, name, args) {
       if (name !== FORWARDED_SEND_TOOL) return undefined;
       const requestId = yield* reviewedRequest(scope);

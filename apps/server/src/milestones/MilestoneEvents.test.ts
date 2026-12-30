@@ -35,6 +35,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { ForwardedSendStore } from "../forwardedSends/ForwardedSendStore.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
@@ -375,6 +376,31 @@ it.effect("polls from now, then pages forward and says when a cursor fell behind
       truncated: true,
     });
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("never tells outside clients about the review Bot's threads", () =>
+  Effect.gen(function* () {
+    const hub = yield* MilestoneHub.MilestoneHub;
+    const { poll, stream } = yield* serve;
+    const { cursor } = yield* poll({ cursor: null });
+    yield* hub.publish(settled("review"));
+    yield* hub.publish({ ...settled("child"), parentThreadId: ThreadId.make("thread:review") });
+    yield* hub.publish(settled("other"));
+    expect((yield* poll({ cursor })).ids).toEqual(["other"]);
+    const messages = yield* stream({ cursor });
+    const events = Stream.fromQueue(messages).pipe(
+      Stream.filter(({ method }) => method === "notifications/events/event"),
+      Stream.take(1),
+      Stream.runCollect,
+    );
+    expect((yield* events).map(({ params }) => params.data.id)).toEqual(["other"]);
+  }).pipe(
+    Effect.provideService(ForwardedSendStore, {
+      hidden: Effect.succeed({ botId: undefined, threadIds: new Set(["thread:review"]) }),
+    } as unknown as ForwardedSendStore["Service"]),
+    Effect.scoped,
+    Effect.provide(layerTest),
+  ),
 );
 
 it.effect("rejects a mismatched Mcp-Name, an unknown event and a bad webhook callback", () =>

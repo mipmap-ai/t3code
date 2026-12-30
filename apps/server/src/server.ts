@@ -1129,7 +1129,10 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
       Layer.merge(
         ThreadWaitWakes.layer.pipe(Layer.provide(ThreadWaitWakeStore.layer)),
-        ForwardedSends.layer.pipe(Layer.provideMerge(ForwardedSendStore.layer)),
+        ForwardedSends.layer.pipe(
+          Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+          Layer.provideMerge(ForwardedSendStore.layer),
+        ),
       ),
     ),
   ),

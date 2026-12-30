@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 import { McpSchema, type McpServer } from "effect/ai";
 
 import * as SessionStore from "../auth/SessionStore.ts";
+import { ForwardedSendStore } from "../forwardedSends/ForwardedSendStore.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as MilestoneHub from "./MilestoneHub.ts";
 
@@ -102,7 +103,22 @@ export const make = Effect.gen(function* () {
       timestamp: event.occurredAt,
       data: event,
     }));
-  const context = { hub, untilRevoked, occurrence };
+  const forwardedSends = yield* Effect.serviceOption(ForwardedSendStore);
+  /** Ultra: outside clients learn nothing of the review Bot's threads. Unreadable means hidden. */
+  const visible = Effect.fnUntraced(function* (event: MilestoneEventValue) {
+    if (Option.isNone(forwardedSends)) return true;
+    const { threadId, parentThreadId } = event;
+    if (threadId === null && parentThreadId === null) return true;
+    return yield* forwardedSends.value.hidden.pipe(
+      Effect.map(
+        ({ threadIds }) =>
+          !(threadId !== null && threadIds.has(threadId)) &&
+          !(parentThreadId !== null && threadIds.has(parentThreadId)),
+      ),
+      Effect.orElseSucceed(() => false),
+    );
+  });
+  const context = { hub, untilRevoked, occurrence, visible };
   const isWorkflow = (payload: (typeof MilestoneEvent.members)[number]) =>
     payload.fields.type.literal.startsWith("workflow.");
   return {
@@ -120,7 +136,9 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
     hub,
     untilRevoked,
     occurrence,
+    visible,
   }: {
+    readonly visible: (event: MilestoneEventValue) => Effect.Effect<boolean>;
     readonly hub: MilestoneHub.MilestoneHub["Service"];
     readonly occurrence: (milestone: MilestoneHub.PositionedMilestone) => Effect.Effect<{
       readonly eventId: string;
@@ -151,10 +169,10 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
         })
         .pipe(
           Effect.flatMap((page) =>
-            Effect.map(Effect.forEach(page.events, occurrence), (events) => ({
-              ...page,
-              events,
-            })),
+            Effect.filter(page.events, ({ event }) => visible(event)).pipe(
+              Effect.flatMap(Effect.forEach(occurrence)),
+              Effect.map((events) => ({ ...page, events })),
+            ),
           ),
         ),
     stream: Effect.fn("MilestoneEvents.stream")(function* (
@@ -171,6 +189,9 @@ const eventOf = <P extends typeof Parameters | typeof WorkflowParameters>(
         truncated,
         items: yield* untilRevoked(
           items.pipe(
+            Stream.filterEffect((item) =>
+              item._tag === "Milestone" ? visible(item.event) : Effect.succeed(true),
+            ),
             Stream.mapEffect(
               (item): Effect.Effect<McpServer.EventStreamItem<MilestoneEventValue>> =>
                 item._tag === "Milestone"

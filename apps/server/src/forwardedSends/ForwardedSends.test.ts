@@ -25,6 +25,8 @@ import {
   type McpInvocationScope,
   type McpThreadInvocationScope,
 } from "../mcp/McpInvocationContext.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { threadSendIds } from "../mcp/OrchestratorMcpService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -70,6 +72,8 @@ const goodBot = {
   runtimeMode: "auto",
   interactionMode: "default",
   threadMode: "fresh_session",
+  modelSelection: { instanceId: "claude-work", model: "claude" },
+  fallbackModelSelection: null,
 };
 
 const setup = Effect.gen(function* () {
@@ -92,6 +96,7 @@ const setup = Effect.gen(function* () {
       readonly runKey: string;
     }>,
     sent: [] as Array<{ readonly threadId: string; readonly text: string }>,
+    sentIds: [] as Array<{ readonly commandId: string; readonly messageId: string }>,
     sendFails: false,
   };
   const context = yield* ForwardedSends.layer.pipe(
@@ -104,13 +109,22 @@ const setup = Effect.gen(function* () {
         }),
         Layer.succeed(ThreadManagement.ThreadManagementService, {
           getThreadShell: () => Effect.sync(() => state.target),
-          sendToThread: (input: { readonly threadId: string; readonly text: string }) =>
+          sendToThread: (
+            input: Parameters<
+              ThreadManagement.ThreadManagementService["Service"]["sendToThread"]
+            >[0],
+          ) =>
             Effect.suspend(() => {
               if (state.sendFails) return Effect.die("provider gone");
               state.sent.push({ threadId: input.threadId, text: input.text });
+              state.sentIds.push({ commandId: input.commandId, messageId: input.messageId });
               return Effect.void;
             }),
         } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+        Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
+          get: (instanceId: string) =>
+            Effect.succeed({ driver: instanceId === "claude-work" ? "claudeAgent" : "codex" }),
+        } as unknown as ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]),
         Layer.succeed(ScheduledTaskService.ScheduledTaskService, {
           list: () => Effect.sync(() => ({ bots: [state.bot], tasks: [] })),
           botCommand: (
@@ -136,9 +150,14 @@ const setup = Effect.gen(function* () {
   ) => sends.submit(from, { threadId: target, message: text, ...input }, refusal).pipe(Effect.flip);
   /** Holds a message and returns its request id. */
   const hold = submit().pipe(
-    Effect.map((failure) => {
+    Effect.flatMap((failure) => {
       expect(failure.code).toBe("send_under_review");
-      return state.runs.at(-1)!.runKey.replace("forwarded-send:", "");
+      return store.listOpen;
+    }),
+    Effect.map((open) => {
+      const { id } = open.at(-1)!;
+      expect(state.runs.at(-1)!.runKey).toBe(`forwarded-send:${id}`);
+      return id;
     }),
   );
   const messageOf = (id: string) => MessageId.make(`bot-message:forwarded-send:${id}`);
@@ -178,6 +197,8 @@ it.effect("holds a refused send only for the named client and a Bot set up to fo
         { interactionMode: "plan" },
         { threadMode: "new_thread" },
         { mcpTool: { enabled: true } },
+        { modelSelection: { instanceId: "codex", model: "gpt" } },
+        { fallbackModelSelection: { instanceId: "codex", model: "gpt" } },
       ]) {
         state.bot = { ...goodBot, ...change };
         yield* refused(scope());
@@ -197,7 +218,7 @@ it.effect("holds a refused send only for the named client and a Bot set up to fo
       );
       expect(state.runs).toHaveLength(1);
       expect(state.runs[0]).toMatchObject({ type: "run", id: "bot-review" });
-      const tag = `forwarded-${state.runs[0]!.runKey.replace("forwarded-send:", "")}`;
+      const tag = `forwarded-${(yield* server.store.listOpen)[0]!.id}`;
       expect(state.runs[0]!.assignment).toBe(
         `An outside assistant forwarded this message.
 Call send_to_thread exactly once with threadId "thread:target" and the exact text between the ${tag} tags as message.
@@ -279,6 +300,17 @@ it.effect("asks the user after Auto refuses, and only their approval sends the m
   ),
 );
 
+it.effect("delivers under the ids a direct retry of the same request would use", () =>
+  run((server) =>
+    Effect.gen(function* () {
+      yield* server.submit({ clientRequestId: "once" });
+      const { id: requestId } = (yield* server.store.listOpen)[0]!;
+      yield* server.sends.sendReviewed({ requestId, threadId: target, message: text });
+      expect(server.state.sentIds).toEqual([threadSendIds(scope().requestNamespace, "once")]);
+    }),
+  ),
+);
+
 it.effect("asks the user when the Bot never tried, and drops a request nobody answers", () =>
   run((server) =>
     Effect.gen(function* () {
@@ -287,8 +319,8 @@ it.effect("asks the user when the Bot never tried, and drops a request nobody an
       expect(card.prompt).toBe(cardPrompt("The Bot did not send it."));
       expect(yield* server.status(requestId)).toBe("waiting_on_user");
       yield* TestClock.adjust(Duration.millis(card.expiresInMs));
+      expect(yield* card.decide("approve")).toContain("nothing was sent");
       expect(yield* server.status(requestId)).toBe("expired");
-      yield* card.decide("approve");
       expect(server.state.sent).toEqual([]);
     }),
   ),
@@ -326,9 +358,20 @@ it.effect("keeps the review Bot and its thread out of every other caller's tools
           expect((yield* call(payload, value, from)).isError).toBe(true);
         }
       }
+      // Text that only contains the Bot's id is about something else.
+      const prose = { message: "Fix bot-review-page" };
+      expect(yield* call(prose, prose, scope())).toEqual(result(prose));
       expect(yield* call({ threadId: botThread }, listing, threadScope(botThread))).toEqual(
         result(listing),
       );
+
+      // A deleted Bot's chats have no owner, but its runs still name what they reviewed.
+      yield* server.sql`
+        INSERT INTO ultra_bot_runs (message_id, bot_id, thread_id, run_id, assignment, requested_at, mode)
+        VALUES ('bot-message:forwarded-send:old', 'bot-review', ${botThread}, 'run', '', '', '')
+      `;
+      yield* server.sql`DELETE FROM ultra_bots`;
+      expect((yield* call({ threadId: botThread }, { ok: true }, scope())).isError).toBe(true);
     }),
   ),
 );

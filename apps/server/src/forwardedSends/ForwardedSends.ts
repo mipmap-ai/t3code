@@ -1,13 +1,12 @@
 // Ultra: a send refused for its target's modes goes to a review Bot that runs in Auto. Auto decides
 // whether the exact message may go; what Auto refuses waits for the user. Docs: 04_environment-auth.
 import {
-  CommandId,
   isRuntimeModeAbove,
-  MessageId,
   type OrchestratorMcpForwardedSendStatusResult,
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadSendInput,
   type OrchestrationV2ThreadShell,
+  type ProviderInstanceId,
   type RuntimeMode,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -21,15 +20,17 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { botChatMcpSendRejection } from "../bots/BotConversation.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { clientModeCeiling } from "../mcp/McpInvocationContext.ts";
+import { clientModeCeiling, clientRequestNamespace } from "../mcp/McpInvocationContext.ts";
+import { threadSendIds } from "../mcp/OrchestratorMcpService.ts";
 import { assertSendableThread } from "../mcp/threadAccess.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
-import { FORWARDED_SEND_TOOL } from "./forwardedSendMcpTools.ts";
+import { FORWARDED_SEND_DRIVER, FORWARDED_SEND_TOOL } from "./forwardedSendMcpTools.ts";
 import {
   type ForwardedSend,
   forwardedSendIdOfMessage,
@@ -45,7 +46,8 @@ const MAX_MESSAGE_CHARS = 16_000;
 /** Line endings and trailing space are all a model may change; what is delivered is the held text. */
 const comparable = (text: string) => text.replace(/\r\n?/g, "\n").trimEnd();
 
-const messageIdFor = (id: string) => MessageId.make(`message:forwarded-send:${id}`);
+const deliveryIds = (send: ForwardedSend) =>
+  threadSendIds(clientRequestNamespace(send.clientSessionId), send.clientRequestId ?? send.id);
 
 const modeNames: Record<RuntimeMode, string> = {
   "approval-required": "supervised",
@@ -114,6 +116,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const providers = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const random = yield* SecureRandom.SecureRandom;
   const submissions = yield* Semaphore.make(1);
 
@@ -130,7 +133,13 @@ const make = Effect.gen(function* () {
     return (yield* botChatMcpSendRejection(sql, threadId)) === undefined ? target : undefined;
   });
 
-  /** The Bot, only while it is set up to forward: Auto mode, a new session per message, not exposed. */
+  const forwardsOn = (instanceId: ProviderInstanceId) =>
+    providers.get(instanceId).pipe(
+      Effect.map((adapter) => adapter.driver === FORWARDED_SEND_DRIVER),
+      Effect.orElseSucceed(() => false),
+    );
+
+  /** The Bot, only while it can forward: Claude in Auto, a new session per message, not exposed. */
   const reviewBot = Effect.fn("ForwardedSends.reviewBot")(function* (botId: string) {
     const { bots = [] } = yield* scheduledTasks.list();
     const bot = bots.find((candidate) => candidate.id === botId);
@@ -139,7 +148,9 @@ const make = Effect.gen(function* () {
       bot.runtimeMode === "auto" &&
       bot.interactionMode === "default" &&
       bot.threadMode === "fresh_session" &&
-      bot.mcpTool?.enabled !== true
+      bot.mcpTool?.enabled !== true &&
+      (yield* forwardsOn(bot.modelSelection.instanceId)) &&
+      (!bot.fallbackModelSelection || (yield* forwardsOn(bot.fallbackModelSelection.instanceId)))
       ? bot
       : undefined;
   });
@@ -158,6 +169,7 @@ const make = Effect.gen(function* () {
 
   /** Sends the held text. Only a caller that moved the request to `sending` may call it. */
   const deliver = Effect.fn("ForwardedSends.deliver")(function* (send: ForwardedSend) {
+    const ids = deliveryIds(send);
     const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
     const attempt = Effect.gen(function* () {
       const target = yield* sendableTarget(send.threadId);
@@ -171,8 +183,7 @@ const make = Effect.gen(function* () {
         .sendToThread({
           projectId: send.projectId,
           threadId: send.threadId,
-          commandId: CommandId.make(`command:forwarded-send:${send.id}`),
-          messageId: messageIdFor(send.id),
+          ...ids,
           text: send.message,
           attachments: [],
           mode: send.mode,
@@ -199,7 +210,7 @@ const make = Effect.gen(function* () {
     );
     const accepted =
       problem === undefined ||
-      (yield* store.wasDelivered(messageIdFor(send.id)).pipe(Effect.orElseSucceed(() => false)));
+      (yield* store.wasDelivered(ids.messageId).pipe(Effect.orElseSucceed(() => false)));
     yield* store
       .move(send.id, ["sending"], accepted ? "sent" : "expired")
       .pipe(Effect.ignore({ log: true }));
@@ -283,6 +294,7 @@ const make = Effect.gen(function* () {
                 yield* store.move(held.id, ["waiting"], decision === "deny" ? "denied" : "expired");
                 return undefined;
               }
+              yield* expireIfOver(held);
               if (!(yield* store.move(held.id, ["waiting"], "sending"))) {
                 return "The request had already ended, so nothing was sent. Tell the user.";
               }
@@ -457,7 +469,7 @@ const make = Effect.gen(function* () {
         (send) =>
           Effect.gen(function* () {
             const delivered =
-              send.status === "sending" && (yield* store.wasDelivered(messageIdFor(send.id)));
+              send.status === "sending" && (yield* store.wasDelivered(deliveryIds(send).messageId));
             yield* store.move(send.id, [send.status], delivered ? "sent" : "expired");
           }),
         { discard: true },
