@@ -197,7 +197,6 @@ function isPublicHookRequest(request, url, env) {
   const allowed = env?.ULTRA_BOTS_PUBLIC_HOOK_PATH_HASHES;
   if (typeof allowed !== "string" || !env.BOT_CONTROL_PLANE) return false;
   if (url.protocol !== "https:" || url.search.length > 0) return false;
-  if (!url.pathname.startsWith("/v1/hooks/")) return false;
   const contentType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
   if (contentType !== "application/json") return false;
   const pathHash = sha256Hex(url.pathname);
