@@ -1728,3 +1728,73 @@ NodeTest.test(
     NodeAssert.equal(JSON.stringify(gwLogs).includes(cfSecret), false);
   },
 );
+
+NodeTest.test(
+  "only an allow-listed, signed webhook is accepted directly and queued for any Mac",
+  async (t) => {
+    const taskId = "scheduled-task:public:1";
+    const { entryWorker, env, plane } = createWorkerFixture(t, {
+      extraEnv: { ULTRA_BOTS_PUBLIC_HOOK_TASK_IDS: `${taskId}, unsigned-task` },
+    });
+    const signature = { header: "x-hub-signature-256", prefix: "sha256=", encoding: "hex" };
+    const trigger = (id, schedule, secret) => ({
+      taskId: id,
+      botId: "bot-public",
+      title: id,
+      enabled: true,
+      schedule: { type: "webhook", ...schedule },
+      webhookToken: WEBHOOK_TOKEN,
+      ...(secret ? { webhookSecret: WEBHOOK_HMAC_SECRET, webhookSecretChanged: true } : {}),
+    });
+    const sync = await plane.handleSync("host-a", {
+      timeZone: "UTC",
+      bots: [{ botId: "bot-public", name: "Public", enabled: true, cloudMode: "any" }],
+      triggers: [
+        trigger(taskId, { signature }, true),
+        trigger("private-task", { signature }, true),
+        trigger("unsigned-task", {}, false),
+      ],
+    });
+    NodeAssert.equal(sync.status, 200, await sync.clone().text());
+
+    const body = JSON.stringify({ run: 1 });
+    const sign = (value) =>
+      `sha256=${NodeCrypto.createHmac("sha256", WEBHOOK_HMAC_SECRET).update(value).digest("hex")}`;
+    const send = (id, overrides = {}) =>
+      entryWorker.fetch(
+        new Request(
+          `${overrides.origin ?? "https://bots.example"}/v1/hooks/${encodeURIComponent(id)}/${overrides.token ?? WEBHOOK_TOKEN}${overrides.query ?? ""}`,
+          {
+            method: overrides.method ?? "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-hub-signature-256": overrides.signature ?? sign(body),
+            },
+            ...(overrides.method === "GET" ? {} : { body }),
+          },
+        ),
+        overrides.env ?? env,
+      );
+
+    for (const response of [
+      await send("private-task"),
+      await send("unsigned-task"),
+      await send("unknown-task"),
+      await send(taskId, { token: "x".repeat(32) }),
+      await send(taskId, { query: "?a=1" }),
+      await send(taskId, { method: "GET" }),
+      await send(taskId, { origin: "http://bots.example" }),
+      await send(taskId, { env: { ...env, ULTRA_BOTS_PUBLIC_HOOK_TASK_IDS: undefined } }),
+    ]) {
+      NodeAssert.equal(response.status, 404);
+      NodeAssert.equal(await response.text(), "");
+    }
+    NodeAssert.equal((await send(taskId, { signature: sign("other") })).status, 401);
+    NodeAssert.equal((await send(taskId)).status, 202);
+
+    const [queued] = plane.storage.sql
+      .exec(`SELECT d.task_id, d.status, b.cloud_mode FROM dispatches d JOIN bots b USING(bot_id)`)
+      .toArray();
+    NodeAssert.deepEqual({ ...queued }, { task_id: taskId, status: "pending", cloud_mode: "any" });
+  },
+);
