@@ -48,6 +48,7 @@ import {
   settledItself,
   type Dismissal,
 } from "./UltraThreadAlerts.ts";
+import { remindWaiting, waitsForUser } from "./UltraWaitingReminders.ts";
 import {
   makeWatches,
   resolveOutcome,
@@ -207,6 +208,8 @@ interface Notification {
   readonly summary?: string;
   /** The run a Bot sent this message from. */
   readonly botRun?: string;
+  /** A second alert for a request that is still open. */
+  readonly reminder?: boolean;
 }
 
 export function candidate(
@@ -421,6 +424,8 @@ export const payload = Effect.fnUntraced(function* (
     ...(kind === "progress"
       ? [notice.stage ?? "", notice.progressCurrent ?? "", notice.progressTotal ?? ""]
       : []),
+    // The relay and phones drop an event they have already seen.
+    ...(notice.reminder ? ["reminder"] : []),
   ]);
   const base = {
     eventId,
@@ -1252,80 +1257,105 @@ export const layer = Layer.effect(
           ),
         );
       }
+      const currentThread = Effect.fn("UltraPush.currentThread")(function* (notice: Notification) {
+        const thread = (yield* threads.getAgentAwarenessSnapshot(notice.threadId)).threads[0];
+        if (
+          !thread ||
+          thread.archivedAt !== null ||
+          isSnoozed(thread, yield* Clock.currentTimeMillis)
+        )
+          return null;
+        const finished = notice.kind === "completed" || notice.kind === "failed";
+        const closedItself =
+          finished &&
+          thread.settledOverride === "settled" &&
+          (yield* settledItself(sql, notice.threadId));
+        const phase = projectThreadAwarenessV2({
+          environmentId,
+          thread: closedItself ? { ...thread, settledOverride: null } : thread,
+          project: { title: "" },
+        })?.phase;
+        if (notice.kind === "approval" || notice.kind === "question") {
+          return thread.pendingRuntimeRequest?.id === notice.sourceId &&
+            phase === (notice.kind === "approval" ? "waiting_for_approval" : "waiting_for_input")
+            ? thread
+            : null;
+        }
+        if (notice.kind === "progress") {
+          const expected = notice.stage === "starting" ? "starting" : "running";
+          return thread.activeRunId === notice.sourceId && phase === expected ? thread : null;
+        }
+        return thread.latestRunId === notice.sourceId && phase === notice.kind ? thread : null;
+      });
+      const sendNotice = (item: Notification, current: ReturnType<typeof currentThread>) =>
+        deliverNotice(item, {
+          current,
+          devices: registry.read,
+          skip:
+            item.release || item.outcome || item.botId
+              ? Effect.succeed(false)
+              : isAgentFollowUp(sql, RunId.make(item.sourceId)),
+          reply: threads
+            .getThreadRecords(item.threadId, ["messages"], {
+              messageRunIds: [RunId.make(item.sourceId)],
+              messageRoles: ["assistant"],
+              recentMessageLimit: 3,
+            })
+            .pipe(
+              Effect.map(
+                ({ messages }) =>
+                  messages.findLast(
+                    (message) =>
+                      message.role === "assistant" &&
+                      !message.streaming &&
+                      message.runId === item.sourceId &&
+                      message.text.trim() !== "",
+                  )?.text ?? "",
+              ),
+            ),
+          track: trackAlert,
+          deliver: (alert, unread) =>
+            registry.deliver(alert, unread, (context, previews) =>
+              describe(alert, context, previews).pipe(Effect.orElseSucceed(() => ({}))),
+            ),
+        });
+      yield* forkParked(
+        Stream.tick("1 minute").pipe(
+          Stream.runForEach(() =>
+            remindWaiting(
+              sql,
+              store,
+              Effect.fnUntraced(function* (request) {
+                const notice: Notification = {
+                  kind: request.kind === "user_input" ? "question" : "approval",
+                  environmentId,
+                  threadId: request.threadId,
+                  sourceId: request.id,
+                  resumable: request.resumable,
+                  at: yield* Clock.currentTimeMillis,
+                  reminder: true,
+                };
+                const waiting = currentThread(notice).pipe(
+                  Effect.map((thread) =>
+                    thread && waitsForUser(thread, request.kind) ? thread : null,
+                  ),
+                );
+                if (!(yield* waiting)) return null;
+                const alert = yield* resolveAutomaticNotice(sql, notice);
+                return alert && sendNotice(alert, waiting);
+              }),
+            ).pipe(Effect.catch(() => Effect.logWarning("Ultra waiting reminders not checked"))),
+          ),
+        ),
+      );
       yield* forkParked(
         threads.streamDomainEvents.pipe(
           Stream.map((event) => candidate(event, environmentId)),
           Stream.filter((notice) => notice !== null),
           Stream.mapEffect(
             (notice) => {
-              const current = Effect.gen(function* () {
-                const thread = (yield* threads.getAgentAwarenessSnapshot(notice.threadId))
-                  .threads[0];
-                if (
-                  !thread ||
-                  thread.archivedAt !== null ||
-                  isSnoozed(thread, yield* Clock.currentTimeMillis)
-                )
-                  return null;
-                const finished = notice.kind === "completed" || notice.kind === "failed";
-                const closedItself =
-                  finished &&
-                  thread.settledOverride === "settled" &&
-                  (yield* settledItself(sql, notice.threadId));
-                const phase = projectThreadAwarenessV2({
-                  environmentId,
-                  thread: closedItself ? { ...thread, settledOverride: null } : thread,
-                  project: { title: "" },
-                })?.phase;
-                if (notice.kind === "approval" || notice.kind === "question") {
-                  return thread.pendingRuntimeRequest?.id === notice.sourceId &&
-                    phase ===
-                      (notice.kind === "approval" ? "waiting_for_approval" : "waiting_for_input")
-                    ? thread
-                    : null;
-                }
-                if (notice.kind === "progress") {
-                  const expected = notice.stage === "starting" ? "starting" : "running";
-                  return thread.activeRunId === notice.sourceId && phase === expected
-                    ? thread
-                    : null;
-                }
-                return thread.latestRunId === notice.sourceId && phase === notice.kind
-                  ? thread
-                  : null;
-              });
-              const send = (item: Notification) =>
-                deliverNotice(item, {
-                  current,
-                  devices: registry.read,
-                  skip:
-                    item.release || item.outcome || item.botId
-                      ? Effect.succeed(false)
-                      : isAgentFollowUp(sql, RunId.make(item.sourceId)),
-                  reply: threads
-                    .getThreadRecords(item.threadId, ["messages"], {
-                      messageRunIds: [RunId.make(item.sourceId)],
-                      messageRoles: ["assistant"],
-                      recentMessageLimit: 3,
-                    })
-                    .pipe(
-                      Effect.map(
-                        ({ messages }) =>
-                          messages.findLast(
-                            (message) =>
-                              message.role === "assistant" &&
-                              !message.streaming &&
-                              message.runId === item.sourceId &&
-                              message.text.trim() !== "",
-                          )?.text ?? "",
-                      ),
-                    ),
-                  track: trackAlert,
-                  deliver: (alert, unread) =>
-                    registry.deliver(alert, unread, (context, previews) =>
-                      describe(alert, context, previews).pipe(Effect.orElseSucceed(() => ({}))),
-                    ),
-                });
+              const current = currentThread(notice);
+              const send = (item: Notification) => sendNotice(item, current);
               return Effect.gen(function* () {
                 if (polls && (notice.kind === "completed" || notice.kind === "progress")) {
                   const { turnItems } = yield* threads.getThreadRecords(
