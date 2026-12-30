@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
@@ -392,6 +393,31 @@ export const afterForwarding = <P, A, E, R, E2, R2, S = unknown>(
     remoteCheckOf(declaration) as RemoteCheck<P, S> | undefined,
     forwarded,
   );
+
+/**
+ * `declaration`, whose refusal because the target's modes are above the caller's goes to
+ * `recover`. The check itself is unchanged: `recover` runs only after it has refused.
+ */
+export const whenEscalationDenied = <P, A, E, R, E2, R2, S = unknown>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E | OrchestratorMcpFailure, R>, S>,
+  recover: (params: P, refusal: OrchestratorMcpFailure) => Effect.Effect<A, E2, R2>,
+) =>
+  declare(
+    (params: P) =>
+      checkedHandler(declaration)(params).pipe(
+        Effect.catchIf(isEscalationDenied, (refusal) => recover(params, refusal)),
+      ),
+    remoteCheckOf(declaration) as RemoteCheck<P, S> | undefined,
+    forwardedOf(declaration) as
+      | Forwarded<P, A, E | E2 | OrchestratorMcpFailure, R | R2, S>
+      | undefined,
+  );
+
+const isMcpFailure = Schema.is(OrchestratorMcpFailure);
+const isEscalationDenied = (error: unknown): error is OrchestratorMcpFailure =>
+  isMcpFailure(error) &&
+  (error.code === "runtime_mode_escalation_denied" ||
+    error.code === "interaction_mode_escalation_denied");
 
 const fullAccessRequired =
   "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";

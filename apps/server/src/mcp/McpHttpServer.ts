@@ -59,6 +59,8 @@ import {
 } from "../telemetry/ProviderDimensions.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
+import { ForwardedSendStore } from "../forwardedSends/ForwardedSendStore.ts";
+import { hidingReviewBot } from "../forwardedSends/hiddenReviewBot.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
@@ -1530,6 +1532,25 @@ const withClientInput = Effect.fn("McpHttpServer.withClientInput")(function* <A,
   return yield* registration.pipe(Effect.provideService(McpServer.McpServer, askingServer));
 });
 
+/** Ultra: no caller but the review Bot itself can find or reach that Bot or its thread. */
+const withHiddenReviewBot = Effect.fn("McpHttpServer.withHiddenReviewBot")(function* <A, E, R>(
+  registration: Effect.Effect<A, E, R>,
+) {
+  const store = Option.getOrUndefined(yield* Effect.serviceOption(ForwardedSendStore));
+  if (store === undefined) return yield* registration;
+  const server = yield* McpServer.McpServer;
+  const hidingServer = McpServer.McpServer.of({
+    ...server,
+    addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
+      return server.addTool({
+        ...options,
+        handle: (payload) => hidingReviewBot(store, payload, options.handle(payload)),
+      });
+    }),
+  });
+  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, hidingServer));
+});
+
 /** `McpServer.registerToolkit` advertises the full codec schema; agents get the compact one. */
 const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(function* <
   Tools extends Record<string, Tool.Any>,
@@ -1584,8 +1605,13 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
     withToolAnalytics(
       withToolResultCapture(
         withToolSpans(
-          withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+          withHiddenReviewBot(
+            withClientInput(
+              withAdvertisedSchemas(
+                toolkit,
+                McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+              ),
+            ),
           ),
         ),
       ),

@@ -268,6 +268,10 @@ import {
   normalizeMcpText,
 } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import {
+  type ClaudeTurnEndApprovalHooks,
+  claudeTurnEndApprovalHooks,
+} from "./claudeTurnEndApproval.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
@@ -2784,6 +2788,7 @@ export function makeClaudeQueryOptions(input: {
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
   readonly onStop?: HookCallback;
+  readonly turnEndApprovalHooks?: ClaudeTurnEndApprovalHooks;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
@@ -2984,7 +2989,12 @@ export function makeClaudeQueryOptions(input: {
                   ],
                 }
               : {}),
-            ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
+            ...(input.onStop === undefined
+              ? {}
+              : { Stop: [{ hooks: [input.onStop] }, ...(input.turnEndApprovalHooks?.Stop ?? [])] }),
+            ...(input.turnEndApprovalHooks === undefined
+              ? {}
+              : { PermissionDenied: input.turnEndApprovalHooks.PermissionDenied }),
           },
         }
       : {}),
@@ -3052,6 +3062,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__list_scheduled_tasks",
   "mcp__t3-code__t3_background_wait",
   "mcp__t3-code__t3_thread_list",
+  "mcp__t3-code__t3_forwarded_send_status",
   "mcp__t3-code__t3_thread_wait",
   "mcp__t3-code__t3_worktree_status",
   "mcp__t3-code__t3_worktree_list",
@@ -15318,6 +15329,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
+          const turnEndApproval = mcpSession?.turnEndApproval;
+          const turnEndApprovalHooks =
+            turnEndApproval === undefined
+              ? undefined
+              : claudeTurnEndApprovalHooks({
+                  approval: turnEndApproval,
+                  threadId: turnInput.threadId,
+                  serverName: CLAUDE_T3_MCP_SERVER,
+                  mcpSessions,
+                  activeMessageId: Ref.get(activeTurn).pipe(
+                    Effect.map((context) => context?.input.message.messageId),
+                  ),
+                  ask: onElicitationEffect,
+                  run: runPromise,
+                });
           const mcpOverrides = claudeMcpQueryOverrides({
             mcpSession,
             readOnlySandbox:
@@ -15617,6 +15643,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onUserDialog,
             onElicitation,
             onStop,
+            ...(turnEndApprovalHooks === undefined ? {} : { turnEndApprovalHooks }),
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),

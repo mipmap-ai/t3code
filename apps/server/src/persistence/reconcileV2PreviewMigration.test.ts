@@ -158,6 +158,7 @@ describe("V2 preview upgrade", () => {
         [177, "UltraBotRunModelChoice"],
         [178, "KeepWorking"],
         [179, "UltraKeepWorkingRevisions"],
+        [180, "UltraForwardedSends"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

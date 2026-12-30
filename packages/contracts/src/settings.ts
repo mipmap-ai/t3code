@@ -1518,6 +1518,13 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+export const ForwardedSendsSettings = Schema.Struct({
+  botId: TrimmedNonEmptyString,
+  /** The label the outside client signed in to `/mcp` with. */
+  clientLabel: TrimmedNonEmptyString,
+});
+export type ForwardedSendsSettings = typeof ForwardedSendsSettings.Type;
+
 export const ServerSettings = Schema.Struct({
   autopilotMode: AutopilotMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("balanced" as const)),
@@ -1822,6 +1829,8 @@ export const ServerSettings = Schema.Struct({
 
   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
+  /** Ultra: the Bot that reviews sends one outside client may not make itself; edit in settings.json. */
+  forwardedSends: ForwardCompatibleOptional(ForwardedSendsSettings),
   /** MCP servers T3 adds to every provider session, keyed by server name. */
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   codexMcpToolApprovals: Schema.Array(CodexMcpToolApproval).pipe(

@@ -10,6 +10,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as McpAppRequests from "../mcpApps/McpAppRequests.ts";
+import * as ForwardedSendStore from "../forwardedSends/ForwardedSendStore.ts";
 import * as ThreadWaitWakeStore from "../mcp/threadWaitWakes/ThreadWaitWakeStore.ts";
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
@@ -166,6 +167,7 @@ const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
       ThreadCommandExecutor.layer,
       ThreadViewers.layer,
       ThreadWaitWakeStore.layer,
+      ForwardedSendStore.layer,
     ),
   ),
 );
