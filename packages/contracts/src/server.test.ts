@@ -388,6 +388,21 @@ describe("resolveEnvironmentMachineKind", () => {
       capabilities: {},
     });
 
+  it.each(["whiskers", "empire-state"])(
+    "keeps the %s icon until detection is restored",
+    (environmentIcon) => {
+      const environment = descriptor({ machine: "desktop" });
+      const resolve = (icon: string | null) =>
+        resolveEnvironmentMachineKind({
+          environment,
+          settings: decodeSettings({ environmentIcon: icon }),
+        });
+      expect(resolve(environmentIcon)).toBe(environmentIcon);
+      expect(resolve(null)).toBe("desktop");
+      expect(resolve("future-icon")).toBe("desktop");
+    },
+  );
+
   it("drops a machine kind this build does not know instead of failing the descriptor", () => {
     const parsed = descriptor({ machine: "toaster" });
 

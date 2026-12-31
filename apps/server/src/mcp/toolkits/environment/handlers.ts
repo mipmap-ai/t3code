@@ -57,6 +57,7 @@ export function preferences(settings: ServerSettings) {
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
+    environmentIcon: settings.environmentIcon,
     ...(neverAuto === null ? {} : { neverAuto }),
     backgroundActivity: { profile: backgroundActivity.profile },
     sourceControlWritingStyle: {

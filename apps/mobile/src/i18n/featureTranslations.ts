@@ -10,6 +10,21 @@ interface MobileFeatureCatalogEntry {
 // loaders here so upstream translations/*.json stay unmodified.
 const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
   {
+    feature: "environment-icons",
+    load: {
+      de: () => require("./features/environment-icons/de.json"),
+      es: () => require("./features/environment-icons/es.json"),
+      fr: () => require("./features/environment-icons/fr.json"),
+      ja: () => require("./features/environment-icons/ja.json"),
+      ko: () => require("./features/environment-icons/ko.json"),
+      pl: () => require("./features/environment-icons/pl.json"),
+      "pt-BR": () => require("./features/environment-icons/pt-BR.json"),
+      ru: () => require("./features/environment-icons/ru.json"),
+      sv: () => require("./features/environment-icons/sv.json"),
+      zh: () => require("./features/environment-icons/zh.json"),
+    },
+  },
+  {
     feature: "keep-working",
     load: {
       de: () => require("./features/keep-working/de.json"),
