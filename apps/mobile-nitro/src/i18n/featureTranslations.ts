@@ -9,6 +9,51 @@ interface MobileNitroFeatureCatalogEntry {
 
 const MOBILE_NITRO_FEATURE_CATALOGS: ReadonlyArray<MobileNitroFeatureCatalogEntry> = [
   {
+    feature: "environment-icons",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/environment-icons/de.json", {
+          with: { type: "json" },
+        }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/environment-icons/es.json", {
+          with: { type: "json" },
+        }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/environment-icons/fr.json", {
+          with: { type: "json" },
+        }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/environment-icons/ja.json", {
+          with: { type: "json" },
+        }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/environment-icons/ko.json", {
+          with: { type: "json" },
+        }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/environment-icons/pl.json", {
+          with: { type: "json" },
+        }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/environment-icons/pt-BR.json", {
+          with: { type: "json" },
+        }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/environment-icons/ru.json", {
+          with: { type: "json" },
+        }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/environment-icons/sv.json", {
+          with: { type: "json" },
+        }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/environment-icons/zh.json", {
+          with: { type: "json" },
+        }),
+    },
+  },
+  {
     feature: "keep-working",
     load: {
       de: () =>
