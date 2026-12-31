@@ -18,10 +18,15 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { shellEnvironment } from "../../state/shell";
 import { isMacPlatform } from "../../lib/utils";
+import { readMusicHost } from "../chat/musicVisualizer/musicHost";
 
 type Selection = { environmentId: EnvironmentId; id: string };
 export const followingAtom = Atom.make<Selection | null>(null).pipe(Atom.keepAlive);
 let active: AbortController | undefined;
+
+// The sandboxed Mac app cannot read its host's id, so it finds this Mac by its loopback pairing.
+const readLocalId = () =>
+  registry.get(localEnvironmentIdAtom) ?? readMusicHost()?.environmentId ?? null;
 
 function stopFollowing() {
   active?.abort();
@@ -39,7 +44,8 @@ export async function selectSpotify(
   if (selected?.environmentId === environmentId && selected.id === item.id) return true;
   const bridge = window.desktopBridge;
   if (!bridge) return false;
-  const localId = registry.get(localEnvironmentIdAtom);
+  const localId = readLocalId();
+  if (environmentId === localId) return false;
   const controller = new AbortController();
   active = controller;
   const { signal } = controller;
@@ -117,7 +123,7 @@ export async function selectSpotify(
     if (
       registry.get(environmentPresentations.presentationAtom(environmentId))?.connection.phase !==
         "connected" ||
-      registry.get(localEnvironmentIdAtom) !== localId
+      readLocalId() !== localId
     )
       return stopFollowing();
     const songs = registry.get(remote);
