@@ -89,6 +89,7 @@ export function createPlayer({
         recallTrack(input) && known?.local.length && started - known.at < 10_000
           ? known
           : undefined;
+      const reused = recent || tracks.has(trackKey(input));
       const wanted = findTrack(input);
       const [local, track] = await Promise.all([
         recent?.local ?? readyLocal(wanted, !input.previousId, signal),
@@ -131,7 +132,7 @@ export function createPlayer({
         // Spotify quit or restarted since the lookup, or no longer has the song.
         known = undefined;
         tracks.clear();
-        if (!recent) throw error;
+        if (!reused) throw error;
         return this.play({ ...input, positionMs: position() }, signal);
       }
       // Spotify may acknowledge play before the new item is active. Never seek the previous song.
