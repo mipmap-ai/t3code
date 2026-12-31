@@ -12,6 +12,10 @@ export function createShellEnvironmentAtoms<R, E>(
       label: "environment-data:shell:play-spotify",
       tag: WS_METHODS.shellPlaySpotify,
     }),
+    prepareSpotify: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:shell:prepare-spotify",
+      tag: WS_METHODS.shellPrepareSpotify,
+    }),
     openInEditor: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:shell:open-in-editor",
       tag: WS_METHODS.shellOpenInEditor,

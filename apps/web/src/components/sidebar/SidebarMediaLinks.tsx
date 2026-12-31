@@ -1,5 +1,5 @@
-import { followingAtom, selectSpotify } from "./spotifyFollow";
-import { useState } from "react";
+import { followingAtom, prepareSpotify, selectSpotify } from "./spotifyFollow";
+import { useEffect, useEffectEvent, useState } from "react";
 import { useMessages } from "gt-react";
 import { AudioLinesIcon, ChevronDownIcon, ChevronRightIcon, PauseIcon } from "lucide-react";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -58,56 +58,63 @@ function Timeline({ environmentId, item }: { environmentId: EnvironmentId; item:
   );
 }
 
-export function SidebarMediaLinks({ environmentId }: { environmentId: EnvironmentId }) {
-  const items = useAtomValue(playing(environmentId));
+function MediaLink({ environmentId, item }: { environmentId: EnvironmentId; item: SidebarMedia }) {
   const following = useAtomValue(followingAtom);
   const m = useMessages();
+  const label = playbackLabel(item);
+  const paused = item.rate === 0;
+  const description = `Spotify · ${label}${paused ? ` · ${m(playbackPausedLabel)}` : ""}`;
+  const selected = following?.environmentId === environmentId && following.id === item.id;
+  const prepare = useEffectEvent(() => {
+    if (item.search) prepareSpotify(environmentId, item);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- finding a song by name takes longer than a pointer takes to reach it
+  useEffect(() => prepare(), []);
+  const launch = async () => {
+    if (await selectSpotify(environmentId, item, playing(environmentId))) return;
+    const now = () => toServerClock(environmentId, Date.now());
+    const bridge = window.desktopBridge;
+    const appUrl = playbackAppUrl(item);
+    if (appUrl && (await bridge?.openExternal(appUrl).catch(() => false))) return;
+    await ensureLocalApi().shell.openExternal(playbackUrl(item, now()));
+  };
   return (
-    items?.map((item) => {
-      const label = playbackLabel(item);
-      const paused = item.rate === 0;
-      const description = `Spotify · ${label}${paused ? ` · ${m(playbackPausedLabel)}` : ""}`;
-      const selected = following?.environmentId === environmentId && following.id === item.id;
-      const launch = async () => {
-        if (await selectSpotify(environmentId, item, playing(environmentId))) return;
-        const now = () => toServerClock(environmentId, Date.now());
-        const bridge = window.desktopBridge;
-        const appUrl = playbackAppUrl(item);
-        if (appUrl && (await bridge?.openExternal(appUrl).catch(() => false))) return;
-        await ensureLocalApi().shell.openExternal(playbackUrl(item, now()));
-      };
-      return (
-        <SharedTooltipTrigger
-          key={item.id}
-          label={description}
-          render={
-            <button
-              type="button"
-              aria-label={description}
-              aria-pressed={selected}
-              className="mt-0.5 block w-full min-w-0 cursor-pointer rounded-sm text-left text-sm hover:bg-accent focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={(e) => {
-                e.stopPropagation();
-                void launch();
-              }}
-            />
-          }
-        >
-          <span className="flex min-h-6 items-center gap-2">
-            <svg aria-hidden className="size-4 shrink-0" viewBox="0 0 24 24">
-              <path fill={spotifyIcon.color} fillRule="evenodd" d={spotifyIcon.path} />
-            </svg>
-            <span
-              className={selected ? "truncate font-semibold text-success-foreground" : "truncate"}
-            >
-              {label}
-            </span>
-            {paused && <PauseIcon aria-hidden className="ml-auto size-3 shrink-0 fill-current" />}
-          </span>
-          <Timeline environmentId={environmentId} item={item} />
-        </SharedTooltipTrigger>
-      );
-    }) ?? null
+    <SharedTooltipTrigger
+      label={description}
+      render={
+        <button
+          type="button"
+          aria-label={description}
+          aria-pressed={selected}
+          className="mt-0.5 block w-full min-w-0 cursor-pointer rounded-sm text-left text-sm hover:bg-accent focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring"
+          onPointerEnter={() => prepareSpotify(environmentId, item)}
+          onClick={(e) => {
+            e.stopPropagation();
+            // The second click of a double-click would stop the song the first one started.
+            if (e.detail < 2) void launch();
+          }}
+        />
+      }
+    >
+      <span className="flex min-h-6 items-center gap-2">
+        <svg aria-hidden className="size-4 shrink-0" viewBox="0 0 24 24">
+          <path fill={spotifyIcon.color} fillRule="evenodd" d={spotifyIcon.path} />
+        </svg>
+        <span className={selected ? "truncate font-semibold text-success-foreground" : "truncate"}>
+          {label}
+        </span>
+        {paused && <PauseIcon aria-hidden className="ml-auto size-3 shrink-0 fill-current" />}
+      </span>
+      <Timeline environmentId={environmentId} item={item} />
+    </SharedTooltipTrigger>
+  );
+}
+
+export function SidebarMediaLinks({ environmentId }: { environmentId: EnvironmentId }) {
+  const items = useAtomValue(playing(environmentId));
+  return (
+    items?.map((item) => <MediaLink key={item.id} environmentId={environmentId} item={item} />) ??
+    null
   );
 }
 

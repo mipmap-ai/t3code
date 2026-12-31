@@ -55,7 +55,10 @@ it("plays another machine's song at its position on the paired Mac when the sand
     expect(await selectSpotify(THIS_MAC, song, songs)).toBe(false);
     expect(play).not.toHaveBeenCalled();
 
-    expect(await selectSpotify(WINDOWS, song, songs)).toBe(true);
+    const tap = selectSpotify(WINDOWS, song, songs);
+    // The row answers before Spotify does.
+    expect(appAtomRegistry.get(followingAtom)).toEqual({ environmentId: WINDOWS, id: song.id });
+    expect(await tap).toBe(true);
     expect(play).toHaveBeenCalledExactlyOnceWith(appAtomRegistry, {
       environmentId: THIS_MAC,
       input: {

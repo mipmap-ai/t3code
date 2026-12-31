@@ -599,6 +599,7 @@ export const WS_METHODS = {
   threadsMoveWorkspace: "threads.moveWorkspace",
 
   shellPlaySpotify: "shell.playSpotify",
+  shellPrepareSpotify: "shell.prepareSpotify",
   shellOpenInEditor: "shell.openInEditor",
 
   filesystemBrowse: "filesystem.browse",
@@ -2061,13 +2062,18 @@ const WsThreadsMoveWorkspaceRpc = Rpc.make(WS_METHODS.threadsMoveWorkspace, {
 });
 
 const SpotifyTrackId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9]{22}$/));
-export const SpotifyPlaybackInput = Schema.Struct({
+export const SpotifyTrackInput = Schema.Struct({
   id: Schema.optionalKey(SpotifyTrackId),
-  previousId: Schema.optionalKey(SpotifyTrackId),
   title: Schema.String.check(Schema.isMaxLength(512)),
   artist: Schema.String.check(Schema.isMaxLength(512)),
-  positionMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   durationMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+});
+export type SpotifyTrackInput = typeof SpotifyTrackInput.Type;
+
+export const SpotifyPlaybackInput = Schema.Struct({
+  ...SpotifyTrackInput.fields,
+  previousId: Schema.optionalKey(SpotifyTrackId),
+  positionMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   playing: Schema.Boolean,
 });
 export type SpotifyPlaybackInput = typeof SpotifyPlaybackInput.Type;
@@ -2075,6 +2081,12 @@ export type SpotifyPlaybackInput = typeof SpotifyPlaybackInput.Type;
 const WsShellPlaySpotifyRpc = Rpc.make(WS_METHODS.shellPlaySpotify, {
   payload: SpotifyPlaybackInput,
   success: Schema.NullOr(SpotifyTrackId),
+  error: EnvironmentAuthorizationError,
+});
+
+// Separate from playing: an older host would ignore an unknown flag there and start the song.
+const WsShellPrepareSpotifyRpc = Rpc.make(WS_METHODS.shellPrepareSpotify, {
+  payload: SpotifyTrackInput,
   error: EnvironmentAuthorizationError,
 });
 
@@ -3215,6 +3227,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
   WsShellPlaySpotifyRpc,
+  WsShellPrepareSpotifyRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,
