@@ -19,6 +19,6 @@ mkdir -p "$HOME/.t3/tools/spotify"
 )
 ```
 
-Keep `play` a symlink to `play.mjs`; the host cannot load a copy without the extension. After you update the helper, restart the host to load the new version.
+Keep `play` a symlink to `play.mjs`; the host cannot load a copy without the extension. After you update the helper or rebuild the Spotify MCP checkout, restart the host to load the new version.
 
 Remove the `play` symlink to disable the integration. The host checks for it on each request. Only sessions with environment maintenance permission can request playback through this helper.

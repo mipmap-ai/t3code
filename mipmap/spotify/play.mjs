@@ -10,6 +10,7 @@ const same = (a, b) => a.normalize("NFC").toLowerCase() === b.normalize("NFC").t
 
 export function createPlayer({
   spotifyFetch,
+  send,
   computerName,
   launch,
   renew,
@@ -44,10 +45,12 @@ export function createPlayer({
     return local;
   };
 
+  const trackKey = (input) => JSON.stringify([input.title, input.artist, input.durationMs]);
+  const recallTrack = (input) =>
+    input.id ? { id: input.id, durationMs: input.durationMs } : tracks.get(trackKey(input));
+
   const findTrack = async (input) => {
-    if (input.id) return { id: input.id, durationMs: input.durationMs };
-    const key = JSON.stringify([input.title, input.artist, input.durationMs]);
-    const earlier = tracks.get(key);
+    const earlier = recallTrack(input);
     if (earlier) return earlier;
     const result = await spotifyFetch("search", {
       query: { type: "track", q: `${input.title} ${input.artist}`, limit: 10 },
@@ -61,7 +64,7 @@ export function createPlayer({
     );
     if (!found) throw new Error("Spotify has no matching track.");
     const track = { id: found.id, durationMs: found.duration_ms };
-    tracks.set(key, track);
+    tracks.set(trackKey(input), track);
     if (tracks.size > 50) tracks.delete(tracks.keys().next().value);
     return track;
   };
@@ -72,7 +75,8 @@ export function createPlayer({
       const at = now();
       const lookHere = async () => {
         const [local, state] = await Promise.all([findLocal(), spotifyFetch("me/player")]);
-        known = { local, state, at };
+        // An earlier lookup can finish last.
+        if (!(known?.at > at)) known = { local, state, at };
       };
       await Promise.all([lookHere(), findTrack(input)]);
     },
@@ -81,7 +85,10 @@ export function createPlayer({
       const started = now();
       const position = () => input.positionMs + (input.playing ? now() - started : 0);
       // Only finished lookups are reused, so one that hangs cannot hold up a tap.
-      const recent = known?.local.length && started - known.at < 10_000 ? known : undefined;
+      const recent =
+        recallTrack(input) && known?.local.length && started - known.at < 10_000
+          ? known
+          : undefined;
       const wanted = findTrack(input);
       const [local, track] = await Promise.all([
         recent?.local ?? readyLocal(wanted, !input.previousId, signal),
@@ -93,10 +100,8 @@ export function createPlayer({
       const playingHere = (state) =>
         state?.device?.id === query.device_id && state.item?.id === track.id && state.is_playing;
       const command = async (endpoint, options) => {
-        // Renewing the sign-in inside the command would send it even if the tap was cancelled.
         await renew();
-        signal?.throwIfAborted();
-        await spotifyFetch(endpoint, { method: "PUT", ...options() });
+        await send(endpoint, options(), signal);
       };
       const seek = () =>
         command("me/player/seek", () => ({ query: { ...query, position_ms: position() } }));
@@ -122,9 +127,11 @@ export function createPlayer({
           body: { uris: [`spotify:track:${track.id}`], position_ms: position() },
         }));
       } catch (error) {
-        // Spotify quit or restarted since the lookup, so this Mac's device is gone.
-        if (!recent || !error.message.includes("failed (404)")) throw error;
+        if (error.status !== 404) throw error;
+        // Spotify quit or restarted since the lookup, or no longer has the song.
         known = undefined;
+        tracks.clear();
+        if (!recent) throw error;
         return this.play({ ...input, positionMs: position() }, signal);
       }
       // Spotify may acknowledge play before the new item is active. Never seek the previous song.
@@ -146,6 +153,24 @@ const loadPlayer = () => {
     .then(({ createSpotifyApi, loadSpotifyConfig, spotifyFetch }) =>
       createPlayer({
         spotifyFetch,
+        // The library cannot cancel a request, so one still waiting to connect would play later.
+        send: async (endpoint, { query, body }, signal) => {
+          const url = `https://api.spotify.com/v1/${endpoint}?${new URLSearchParams(query)}`;
+          const response = await fetch(url, {
+            method: "PUT",
+            headers: {
+              Authorization: `Bearer ${loadSpotifyConfig().accessToken}`,
+              ...(body && { "Content-Type": "application/json" }),
+            },
+            body: JSON.stringify(body),
+            signal,
+          });
+          const reply = await response.text();
+          if (response.ok) return;
+          throw Object.assign(new Error(`Spotify refused ${endpoint}: ${reply}`), {
+            status: response.status,
+          });
+        },
         // Creating the client renews a sign-in that has under five minutes left.
         renew: async () => {
           if (!(loadSpotifyConfig().expiresAt > Date.now() + 60_000)) await createSpotifyApi();
