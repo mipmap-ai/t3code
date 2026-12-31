@@ -12,25 +12,33 @@ export function createPlayer({
   spotifyFetch,
   computerName,
   launch,
+  renew,
   now = Date.now,
   settle = NodeTimersPromises.setTimeout,
 }) {
   const tracks = new Map();
-  let lookup;
+  let known;
+  let looking;
 
   const findDevices = () => {
-    const found = Promise.all([spotifyFetch("me/player/devices"), computerName()]).then(
-      ([{ devices }, name]) =>
-        devices.filter((d) => d.id && d.type === "Computer" && d.name === name && !d.is_restricted),
-    );
-    lookup = { found, at: now() };
-    return found;
+    looking ??= Promise.all([spotifyFetch("me/player/devices"), computerName()])
+      .then(([{ devices }, name]) => {
+        const found = devices.filter(
+          (d) => d.id && d.type === "Computer" && d.name === name && !d.is_restricted,
+        );
+        known = { found, at: now() };
+        return found;
+      })
+      .finally(() => {
+        looking = undefined;
+      });
+    return looking;
   };
 
   const readyDevices = async (mayLaunch, signal) => {
     // Pointing at a song looked this up a moment ago. Older answers may name a Spotify that quit.
-    const recent = lookup && now() - lookup.at < 10_000 ? await lookup.found.catch(() => []) : [];
-    const running = recent.length ? recent : await findDevices();
+    const recent = known && now() - known.at < 10_000 && known.found.length;
+    const running = recent ? known.found : await findDevices();
     // Only a tap may start Spotify. During a follow, a missing player means the user quit it.
     if (running.length || !mayLaunch) return running;
     signal?.throwIfAborted();
@@ -46,8 +54,8 @@ export function createPlayer({
   const findTrack = (input) => {
     if (input.id) return { id: input.id, durationMs: input.durationMs };
     const key = JSON.stringify([input.title, input.artist, input.durationMs]);
-    const known = tracks.get(key);
-    if (known) return known;
+    const earlier = tracks.get(key);
+    if (earlier) return earlier;
     const found = spotifyFetch("search", {
       query: { type: "track", q: `${input.title} ${input.artist}`, limit: 10 },
     }).then((result) => {
@@ -85,13 +93,14 @@ export function createPlayer({
       const query = { device_id: local[0].id };
       const playingHere = (state) =>
         state?.device?.id === query.device_id && state.item?.id === track.id && state.is_playing;
-      const seek = () => {
+      const command = async (endpoint, options) => {
+        // Renewing the sign-in inside the command would send it even if the tap was cancelled.
+        await renew();
         signal?.throwIfAborted();
-        return spotifyFetch("me/player/seek", {
-          method: "PUT",
-          query: { ...query, position_ms: position() },
-        });
+        await spotifyFetch(endpoint, { method: "PUT", ...options() });
       };
+      const seek = () =>
+        command("me/player/seek", () => ({ query: { ...query, position_ms: position() } }));
       if (input.previousId) {
         // Check after the lookup so a local pause or manual selection wins during a slow search.
         const current = await spotifyFetch("me/player");
@@ -106,12 +115,10 @@ export function createPlayer({
         )
           return null;
       }
-      signal?.throwIfAborted();
-      await spotifyFetch("me/player/play", {
-        method: "PUT",
+      await command("me/player/play", () => ({
         query,
         body: { uris: [`spotify:track:${track.id}`], position_ms: position() },
-      });
+      }));
       // Spotify may acknowledge play before the new item is active. Never seek the previous song.
       await settle(900, undefined, { signal });
       const state = await spotifyFetch("me/player").catch(() => undefined);
@@ -122,13 +129,30 @@ export function createPlayer({
 }
 
 const run = NodeUtil.promisify(NodeChildProcess.execFile);
+
+// Later taps share these lookups, so one that hangs must not hold them all up.
+const answered = async (request) => {
+  const done = new AbortController();
+  const late = NodeTimersPromises.setTimeout(5_000, undefined, { signal: done.signal }).then(() => {
+    throw new Error("Spotify did not answer.");
+  });
+  return Promise.race([request, late]).finally(() => done.abort());
+};
+
 let player;
 const loadPlayer = () => {
   player ??= import(
     NodeURL.pathToFileURL(NodePath.join(NodeOS.homedir(), "Code/spotify-mcp-server/build/utils.js"))
-  ).then(({ spotifyFetch }) =>
+  ).then(({ loadSpotifyConfig, spotifyFetch }) =>
     createPlayer({
-      spotifyFetch,
+      spotifyFetch: (endpoint, options) =>
+        options?.method
+          ? spotifyFetch(endpoint, options)
+          : answered(spotifyFetch(endpoint, options)),
+      // Any request renews an expired sign-in.
+      renew: async () => {
+        if (!(loadSpotifyConfig().expiresAt > Date.now())) await spotifyFetch("me/player/devices");
+      },
       computerName: async () =>
         (await run("/usr/sbin/scutil", ["--get", "ComputerName"])).stdout.trim(),
       // -g and -j keep Spotify hidden behind the window in use.
