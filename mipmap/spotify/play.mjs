@@ -19,33 +19,29 @@ export function createPlayer({
   const tracks = new Map();
   let known;
 
-  const lookHere = async () => {
-    const at = now();
-    const [{ devices }, state, name] = await Promise.all([
+  const findLocal = async () => {
+    const [{ devices }, name] = await Promise.all([
       spotifyFetch("me/player/devices"),
-      spotifyFetch("me/player"),
       computerName(),
     ]);
-    const local = devices.filter(
+    return devices.filter(
       (d) => d.id && d.type === "Computer" && d.name === name && !d.is_restricted,
     );
-    known = { local, state, at };
-    return known;
   };
 
-  const readySpotify = async (track, mayLaunch, signal) => {
-    let here = await lookHere();
+  const readyLocal = async (track, mayLaunch, signal) => {
+    let local = await findLocal();
     // Only a tap may start Spotify. During a follow, a missing player means the user quit it.
-    if (here.local.length || !mayLaunch) return here;
+    if (local.length || !mayLaunch) return local;
     // Without a song to play, the tap fails and must leave Spotify closed.
     await track;
     signal?.throwIfAborted();
     await launch();
-    for (let tries = 0; tries < 12 && !here.local.length; tries++) {
+    for (let tries = 0; tries < 12 && !local.length; tries++) {
       await settle(500, undefined, { signal });
-      here = await lookHere();
+      local = await findLocal();
     }
-    return here;
+    return local;
   };
 
   const findTrack = async (input) => {
@@ -73,6 +69,11 @@ export function createPlayer({
   return {
     /** Does the lookups a tap needs and opens the connection to Spotify. Never plays or launches. */
     async prepare(input) {
+      const at = now();
+      const lookHere = async () => {
+        const [local, state] = await Promise.all([findLocal(), spotifyFetch("me/player")]);
+        known = { local, state, at };
+      };
       await Promise.all([lookHere(), findTrack(input)]);
     },
 
@@ -82,8 +83,8 @@ export function createPlayer({
       // Only finished lookups are reused, so one that hangs cannot hold up a tap.
       const recent = known?.local.length && started - known.at < 10_000 ? known : undefined;
       const wanted = findTrack(input);
-      const [{ local, state: before }, track] = await Promise.all([
-        recent ?? readySpotify(wanted, !input.previousId, signal),
+      const [local, track] = await Promise.all([
+        recent?.local ?? readyLocal(wanted, !input.previousId, signal),
         wanted,
       ]);
       if (local.length !== 1) return null;
@@ -100,7 +101,7 @@ export function createPlayer({
       const seek = () =>
         command("me/player/seek", () => ({ query: { ...query, position_ms: position() } }));
       // Playing a song that is already on here would replace the playlist it came from.
-      if (input.previousId || playingHere(before)) {
+      if (!recent || input.previousId || playingHere(recent.state)) {
         // Check after the lookup so a local pause or manual selection wins during a slow search.
         const current = await spotifyFetch("me/player");
         if (playingHere(current)) {
@@ -141,19 +142,25 @@ let player;
 const loadPlayer = () => {
   player ??= import(
     NodeURL.pathToFileURL(NodePath.join(NodeOS.homedir(), "Code/spotify-mcp-server/build/utils.js"))
-  ).then(({ createSpotifyApi, loadSpotifyConfig, spotifyFetch }) =>
-    createPlayer({
-      spotifyFetch,
-      // Creating the client renews a sign-in that has under five minutes left.
-      renew: async () => {
-        if (!(loadSpotifyConfig().expiresAt > Date.now() + 60_000)) await createSpotifyApi();
-      },
-      computerName: async () =>
-        (await run("/usr/sbin/scutil", ["--get", "ComputerName"])).stdout.trim(),
-      // -g and -j keep Spotify hidden behind the window in use.
-      launch: () => run("/usr/bin/open", ["-g", "-j", "-b", "com.spotify.client"]),
-    }),
-  );
+  )
+    .then(({ createSpotifyApi, loadSpotifyConfig, spotifyFetch }) =>
+      createPlayer({
+        spotifyFetch,
+        // Creating the client renews a sign-in that has under five minutes left.
+        renew: async () => {
+          if (!(loadSpotifyConfig().expiresAt > Date.now() + 60_000)) await createSpotifyApi();
+        },
+        computerName: async () =>
+          (await run("/usr/sbin/scutil", ["--get", "ComputerName"])).stdout.trim(),
+        // -g and -j keep Spotify hidden behind the window in use.
+        launch: () => run("/usr/bin/open", ["-g", "-j", "-b", "com.spotify.client"]),
+      }),
+    )
+    .catch((error) => {
+      // The checkout may be in the middle of a rebuild, so the next request tries again.
+      player = undefined;
+      throw error;
+    });
   return player;
 };
 
