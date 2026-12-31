@@ -18,27 +18,22 @@ export function createPlayer({
 }) {
   const tracks = new Map();
   let known;
-  let looking;
 
-  const findDevices = () => {
-    looking ??= Promise.all([spotifyFetch("me/player/devices"), computerName()])
-      .then(([{ devices }, name]) => {
-        const found = devices.filter(
-          (d) => d.id && d.type === "Computer" && d.name === name && !d.is_restricted,
-        );
-        known = { found, at: now() };
-        return found;
-      })
-      .finally(() => {
-        looking = undefined;
-      });
-    return looking;
+  const findDevices = async () => {
+    const at = now();
+    const [{ devices }, name] = await Promise.all([
+      spotifyFetch("me/player/devices"),
+      computerName(),
+    ]);
+    const found = devices.filter(
+      (d) => d.id && d.type === "Computer" && d.name === name && !d.is_restricted,
+    );
+    known = { found, at };
+    return found;
   };
 
   const readyDevices = async (mayLaunch, signal) => {
-    // Pointing at a song looked this up a moment ago. Older answers may name a Spotify that quit.
-    const recent = known && now() - known.at < 10_000 && known.found.length;
-    const running = recent ? known.found : await findDevices();
+    const running = await findDevices();
     // Only a tap may start Spotify. During a follow, a missing player means the user quit it.
     if (running.length || !mayLaunch) return running;
     signal?.throwIfAborted();
@@ -51,28 +46,26 @@ export function createPlayer({
     return [];
   };
 
-  const findTrack = (input) => {
+  const findTrack = async (input) => {
     if (input.id) return { id: input.id, durationMs: input.durationMs };
     const key = JSON.stringify([input.title, input.artist, input.durationMs]);
     const earlier = tracks.get(key);
     if (earlier) return earlier;
-    const found = spotifyFetch("search", {
+    const result = await spotifyFetch("search", {
       query: { type: "track", q: `${input.title} ${input.artist}`, limit: 10 },
-    }).then((result) => {
-      const track = result.tracks.items.find(
-        (t) =>
-          t &&
-          same(t.name, input.title) &&
-          t.artists.some((a) => same(a.name, input.artist)) &&
-          (!input.durationMs || Math.abs(input.durationMs - t.duration_ms) < 3000),
-      );
-      if (!track) throw new Error("Spotify has no matching track.");
-      return { id: track.id, durationMs: track.duration_ms };
     });
-    tracks.set(key, found);
-    found.catch(() => tracks.delete(key));
+    const found = result.tracks.items.find(
+      (t) =>
+        t &&
+        same(t.name, input.title) &&
+        t.artists.some((a) => same(a.name, input.artist)) &&
+        (!input.durationMs || Math.abs(input.durationMs - t.duration_ms) < 3000),
+    );
+    if (!found) throw new Error("Spotify has no matching track.");
+    const track = { id: found.id, durationMs: found.duration_ms };
+    tracks.set(key, track);
     if (tracks.size > 50) tracks.delete(tracks.keys().next().value);
-    return found;
+    return track;
   };
 
   return {
@@ -84,8 +77,10 @@ export function createPlayer({
     async play(input, signal) {
       const started = now();
       const position = () => input.positionMs + (input.playing ? now() - started : 0);
+      // Only finished lookups are reused, so one that hangs cannot hold up a tap.
+      const recent = known?.found.length && started - known.at < 10_000 ? known.found : undefined;
       const [local, track] = await Promise.all([
-        readyDevices(!input.previousId, signal),
+        recent ?? readyDevices(!input.previousId, signal),
         findTrack(input),
       ]);
       if (local.length !== 1) return null;
@@ -115,10 +110,17 @@ export function createPlayer({
         )
           return null;
       }
-      await command("me/player/play", () => ({
-        query,
-        body: { uris: [`spotify:track:${track.id}`], position_ms: position() },
-      }));
+      try {
+        await command("me/player/play", () => ({
+          query,
+          body: { uris: [`spotify:track:${track.id}`], position_ms: position() },
+        }));
+      } catch (error) {
+        // Spotify quit or restarted since the lookup, so this Mac's device is gone.
+        if (!recent || !error.message.includes("failed (404)")) throw error;
+        known = undefined;
+        return this.play({ ...input, positionMs: position() }, signal);
+      }
       // Spotify may acknowledge play before the new item is active. Never seek the previous song.
       await settle(900, undefined, { signal });
       const state = await spotifyFetch("me/player").catch(() => undefined);
@@ -130,28 +132,16 @@ export function createPlayer({
 
 const run = NodeUtil.promisify(NodeChildProcess.execFile);
 
-// Later taps share these lookups, so one that hangs must not hold them all up.
-const answered = async (request) => {
-  const done = new AbortController();
-  const late = NodeTimersPromises.setTimeout(5_000, undefined, { signal: done.signal }).then(() => {
-    throw new Error("Spotify did not answer.");
-  });
-  return Promise.race([request, late]).finally(() => done.abort());
-};
-
 let player;
 const loadPlayer = () => {
   player ??= import(
     NodeURL.pathToFileURL(NodePath.join(NodeOS.homedir(), "Code/spotify-mcp-server/build/utils.js"))
-  ).then(({ loadSpotifyConfig, spotifyFetch }) =>
+  ).then(({ createSpotifyApi, loadSpotifyConfig, spotifyFetch }) =>
     createPlayer({
-      spotifyFetch: (endpoint, options) =>
-        options?.method
-          ? spotifyFetch(endpoint, options)
-          : answered(spotifyFetch(endpoint, options)),
-      // Any request renews an expired sign-in.
+      spotifyFetch,
+      // Creating the client renews a sign-in that has under five minutes left.
       renew: async () => {
-        if (!(loadSpotifyConfig().expiresAt > Date.now())) await spotifyFetch("me/player/devices");
+        if (!(loadSpotifyConfig().expiresAt > Date.now() + 60_000)) await createSpotifyApi();
       },
       computerName: async () =>
         (await run("/usr/sbin/scutil", ["--get", "ComputerName"])).stdout.trim(),
