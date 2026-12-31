@@ -19,31 +19,33 @@ export function createPlayer({
   const tracks = new Map();
   let known;
 
-  const findDevices = async () => {
+  const lookHere = async () => {
     const at = now();
-    const [{ devices }, name] = await Promise.all([
+    const [{ devices }, state, name] = await Promise.all([
       spotifyFetch("me/player/devices"),
+      spotifyFetch("me/player").catch(() => undefined),
       computerName(),
     ]);
-    const found = devices.filter(
+    const local = devices.filter(
       (d) => d.id && d.type === "Computer" && d.name === name && !d.is_restricted,
     );
-    known = { found, at };
-    return found;
+    known = { local, state, at };
+    return known;
   };
 
-  const readyDevices = async (mayLaunch, signal) => {
-    const running = await findDevices();
+  const readySpotify = async (track, mayLaunch, signal) => {
+    let here = await lookHere();
     // Only a tap may start Spotify. During a follow, a missing player means the user quit it.
-    if (running.length || !mayLaunch) return running;
+    if (here.local.length || !mayLaunch) return here;
+    // Without a song to play, the tap fails and must leave Spotify closed.
+    await track;
     signal?.throwIfAborted();
     await launch();
-    for (let tries = 0; tries < 12; tries++) {
+    for (let tries = 0; tries < 12 && !here.local.length; tries++) {
       await settle(500, undefined, { signal });
-      const found = await findDevices();
-      if (found.length) return found;
+      here = await lookHere();
     }
-    return [];
+    return here;
   };
 
   const findTrack = async (input) => {
@@ -71,17 +73,18 @@ export function createPlayer({
   return {
     /** Does the lookups a tap needs and opens the connection to Spotify. Never plays or launches. */
     async prepare(input) {
-      await Promise.all([findDevices(), findTrack(input)]);
+      await Promise.all([lookHere(), findTrack(input)]);
     },
 
     async play(input, signal) {
       const started = now();
       const position = () => input.positionMs + (input.playing ? now() - started : 0);
       // Only finished lookups are reused, so one that hangs cannot hold up a tap.
-      const recent = known?.found.length && started - known.at < 10_000 ? known.found : undefined;
-      const [local, track] = await Promise.all([
-        recent ?? readyDevices(!input.previousId, signal),
-        findTrack(input),
+      const recent = known?.local.length && started - known.at < 10_000 ? known : undefined;
+      const wanted = findTrack(input);
+      const [{ local, state: before }, track] = await Promise.all([
+        recent ?? readySpotify(wanted, !input.previousId, signal),
+        wanted,
       ]);
       if (local.length !== 1) return null;
       if (track.durationMs && position() >= track.durationMs) return null;
@@ -96,7 +99,8 @@ export function createPlayer({
       };
       const seek = () =>
         command("me/player/seek", () => ({ query: { ...query, position_ms: position() } }));
-      if (input.previousId) {
+      // Playing a song that is already on here would replace the playlist it came from.
+      if (input.previousId || playingHere(before)) {
         // Check after the lookup so a local pause or manual selection wins during a slow search.
         const current = await spotifyFetch("me/player");
         if (playingHere(current)) {
@@ -104,9 +108,10 @@ export function createPlayer({
           return track.id;
         }
         if (
-          current?.device?.id !== query.device_id ||
-          current.item?.id !== input.previousId ||
-          !current.is_playing
+          input.previousId &&
+          (current?.device?.id !== query.device_id ||
+            current.item?.id !== input.previousId ||
+            !current.is_playing)
         )
           return null;
       }
