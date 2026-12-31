@@ -20,7 +20,8 @@ export const playSpotify = Effect.fn("SpotifyPlayer.play")(function* (input: Spo
       }),
     )
     .pipe(
-      Effect.timeout("5 seconds"),
+      // Leaves time for the adapter to start Spotify.
+      Effect.timeout("10 seconds"),
       Effect.map((output) => (/^[a-zA-Z0-9]{22}$/.test(output.trim()) ? output.trim() : null)),
       Effect.orElseSucceed(() => null),
     );

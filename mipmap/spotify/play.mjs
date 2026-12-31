@@ -11,19 +11,33 @@ export async function playLocal(
   input,
   now = Date.now,
   settle = NodeTimersPromises.setTimeout,
+  launch = () => {},
 ) {
   const started = now();
-  const [devices, tracks] = await Promise.all([
-    fetchSpotify("me/player/devices"),
+  const localDevices = async () =>
+    (await fetchSpotify("me/player/devices")).devices.filter(
+      (d) => d.id && d.type === "Computer" && d.name === computer && !d.is_restricted,
+    );
+  const findLocal = async () => {
+    const running = await localDevices();
+    // Only a tap may start Spotify. During a follow, a missing player means the user quit it.
+    if (running.length || input.previousId) return running;
+    launch();
+    for (let tries = 0; tries < 12; tries++) {
+      await settle(500);
+      const found = await localDevices();
+      if (found.length) return found;
+    }
+    return [];
+  };
+  const [local, tracks] = await Promise.all([
+    findLocal(),
     input.id
       ? undefined
       : fetchSpotify("search", {
           query: { type: "track", q: [input.title, input.artist].join(" "), limit: 10 },
         }),
   ]);
-  const local = devices.devices.filter(
-    (d) => d.id && d.type === "Computer" && d.name === computer && !d.is_restricted,
-  );
   if (local.length !== 1) return false;
   const same = (a, b) => a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
   const track = tracks?.tracks.items.find(
@@ -77,7 +91,15 @@ if (import.meta.main) {
   const computer = NodeChildProcess.execFileSync("/usr/sbin/scutil", ["--get", "ComputerName"], {
     encoding: "utf8",
   }).trim();
-  const id = await playLocal(spotifyFetch, computer, JSON.parse(process.argv[2]));
+  const id = await playLocal(
+    spotifyFetch,
+    computer,
+    JSON.parse(process.argv[2]),
+    Date.now,
+    NodeTimersPromises.setTimeout,
+    // -g and -j keep Spotify hidden behind the window in use.
+    () => NodeChildProcess.execFileSync("/usr/bin/open", ["-g", "-j", "-b", "com.spotify.client"]),
+  );
   if (id) process.stdout.write(id);
   else process.exitCode = 1;
 }

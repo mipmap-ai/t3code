@@ -77,7 +77,7 @@ export async function selectSpotify(
             playing: song.rate > 0,
           },
         },
-        { reportFailure: false, signal: AbortSignal.any([signal, AbortSignal.timeout(6500)]) },
+        { reportFailure: false, signal: AbortSignal.any([signal, AbortSignal.timeout(11_500)]) },
       );
       if (AsyncResult.isSuccess(result) && result.value) return result.value;
     }

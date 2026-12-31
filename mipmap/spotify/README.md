@@ -2,7 +2,7 @@
 
 The sandboxed client asks its own Ultra host to play a track. The optional helper uses the local Spotify MCP server’s existing authorization. No credentials travel through Ultra. Hosts without a helper return to the desktop app’s built-in controls.
 
-This adapter needs Node 24 or newer, Spotify Premium, and a built and authorized Spotify MCP checkout at `~/Code/spotify-mcp-server` with playback read and control scopes. Keep the checkout’s Spotify config private to the account. Start Spotify on the Mac and check that its Connect device name matches the computer name.
+This adapter needs Node 24 or newer, Spotify Premium, and a built and authorized Spotify MCP checkout at `~/Code/spotify-mcp-server` with playback read and control scopes. Keep the checkout’s Spotify config private to the account. Sign in to Spotify on the Mac and check that its Connect device name matches the computer name. If Spotify is closed when you select a song, the helper starts it hidden.
 
 From the repository root, install under the account running the host. Use a Node installation that will remain available after upgrades.
 
