@@ -28,6 +28,37 @@ let active: AbortController | undefined;
 const readLocalId = () =>
   registry.get(localEnvironmentIdAtom) ?? readMusicHost()?.environmentId ?? null;
 
+/** This Mac's server, when it can look up and play the song. */
+function readPlaybackHost(environmentId: EnvironmentId, song: SidebarMedia) {
+  const localId = readLocalId();
+  return window.desktopBridge &&
+    localId &&
+    localId !== environmentId &&
+    (!song.search || playbackArtist(song)) &&
+    readEnvironmentScope(localId, AuthEnvironmentMaintainScope)
+    ? localId
+    : null;
+}
+
+const trackInput = (song: SidebarMedia) => ({
+  ...(song.search ? {} : { id: song.id }),
+  title: song.title,
+  artist: playbackArtist(song) ?? "",
+  ...(song.durationMs ? { durationMs: song.durationMs } : {}),
+});
+
+/** Does a tap's slow lookups ahead of it. A host too old to know the request only ignores it. */
+export function prepareSpotify(environmentId: EnvironmentId, song: SidebarMedia) {
+  const host = readPlaybackHost(environmentId, song);
+  if (!host) return;
+  void runAtomCommand(
+    registry,
+    shellEnvironment.prepareSpotify,
+    { environmentId: host, input: trackInput(song) },
+    { reportFailure: false, reportDefect: false },
+  );
+}
+
 function stopFollowing() {
   active?.abort();
   active = undefined;
@@ -53,27 +84,18 @@ export async function selectSpotify(
   let previousId: string | undefined;
   let native = false;
   const play = async (song: SidebarMedia) => {
-    const artist = playbackArtist(song);
-    if (
-      !native &&
-      localId &&
-      (!song.search || artist) &&
-      readEnvironmentScope(localId, AuthEnvironmentMaintainScope)
-    ) {
+    if (!native && localId && readPlaybackHost(environmentId, song) === localId) {
       const result = await runAtomCommand(
         registry,
         shellEnvironment.playSpotify,
         {
           environmentId: localId,
           input: {
-            ...(song.search ? {} : { id: song.id }),
+            ...trackInput(song),
             ...(previousId ? { previousId } : {}),
-            title: song.title,
-            artist: artist ?? "",
             positionMs: Math.floor(
               song.positionMs + Math.max(0, now() - song.sampledAt) * song.rate,
             ),
-            ...(song.durationMs ? { durationMs: song.durationMs } : {}),
             playing: song.rate > 0,
           },
         },
@@ -101,6 +123,9 @@ export async function selectSpotify(
     return;
   };
 
+  // Answer the tap now. Spotify takes most of a second to confirm, and a refusal undoes this.
+  if (readPlaybackHost(environmentId, item))
+    registry.set(followingAtom, { environmentId, id: item.id });
   previousId = await play(item);
   if (signal.aborted) return true;
   if (!previousId) {
