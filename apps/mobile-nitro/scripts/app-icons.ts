@@ -4,6 +4,7 @@
 // AppSymbol swaps in, its BrowserAppIcon, and the Pierre file icons of its file tree and file
 // links (apps/mobile/scripts/sync-pierre-file-icons.mjs, here as vectors). Run after one changes:
 //   vp run app-icons
+import { environmentIconPaths } from "../../../packages/shared/src/environmentIconPaths.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
@@ -144,6 +145,10 @@ for (const [name, component] of Object.entries(TABLER_GLYPHS).toSorted(([a], [b]
   writeGlyph(name, `tabler-${file}`, tablerSvg(component, 2));
 }
 writeGlyph("browser.app", "browser-app", strokeSvg(BROWSER_APP, 1.9));
+
+for (const [name, d] of Object.entries(environmentIconPaths)) {
+  writeGlyph(name, name, strokeSvg([["path", { d }]], 1.8));
+}
 
 // Android draws SF Symbols with Pierre icons instead: scripts/pierre-symbols.ts.
 

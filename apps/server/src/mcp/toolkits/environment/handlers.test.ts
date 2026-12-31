@@ -331,6 +331,20 @@ it("preferences cuts writing-style instructions at a whole grapheme", () => {
   });
 });
 
+it.effect("sets and clears the environment icon through preferences", () =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    for (const environmentIcon of ["empire-state", "whiskers", null] as const) {
+      const output = yield* toolkit
+        .handle("t3_environment_preferences_update", { environmentIcon })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      expect(output.at(-1)?.result).toMatchObject({ environmentIcon });
+      const settings = yield* Settings.ServerSettingsService;
+      expect((yield* settings.getSettings).environmentIcon).toBe(environmentIcon);
+    }
+  }).pipe(Effect.provide(layerEnvironment())),
+);
+
 it.live("returns environment patches from t3_environment_read when present", () => {
   const patches = [{ id: "picks", title: "Picks", summary: "Blind A/B comparison.", version: 1 }];
   return Effect.gen(function* () {

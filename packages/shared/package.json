@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./environmentIconPaths": "./src/environmentIconPaths.ts",
     "./appBranding": "./src/appBranding.ts",
     "./botReadiness": "./src/botReadiness.ts",
     "./directoryEntries": "./src/directoryEntries.ts",

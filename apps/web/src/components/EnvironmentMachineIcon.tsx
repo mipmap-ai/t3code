@@ -1,3 +1,4 @@
+import { environmentIconPaths } from "@t3tools/shared/environmentIconPaths";
 import type { EnvironmentMachineKind } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
 import { CloudIcon, LaptopIcon, MonitorIcon, ServerIcon, type LucideProps } from "lucide-react";
@@ -47,6 +48,16 @@ const ICON_BY_KIND: Record<EnvironmentMachineKind, FunctionComponent<LucideProps
   laptop: LaptopIcon,
   "mac-mini": MacMiniIcon,
   "mac-studio": MacStudioIcon,
+  "empire-state": (props) => (
+    <LucideLike strokeWidth={1.8} {...props}>
+      <path d={environmentIconPaths["empire-state"]} />
+    </LucideLike>
+  ),
+  whiskers: (props) => (
+    <LucideLike strokeWidth={1.8} {...props}>
+      <path d={environmentIconPaths.whiskers} />
+    </LucideLike>
+  ),
 };
 
 export const ENVIRONMENT_MACHINE_KIND_LABELS: Record<EnvironmentMachineKind, string | Msg> = {
@@ -57,6 +68,8 @@ export const ENVIRONMENT_MACHINE_KIND_LABELS: Record<EnvironmentMachineKind, str
   laptop: msg("Laptop"),
   "mac-mini": msg("Mini PC"),
   "mac-studio": msg("Workstation"),
+  "empire-state": msg("Empire State Building"),
+  whiskers: msg("Whiskers"),
 };
 
 export function environmentMachineIcon(
