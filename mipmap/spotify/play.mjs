@@ -23,7 +23,7 @@ export function createPlayer({
     const at = now();
     const [{ devices }, state, name] = await Promise.all([
       spotifyFetch("me/player/devices"),
-      spotifyFetch("me/player").catch(() => undefined),
+      spotifyFetch("me/player"),
       computerName(),
     ]);
     const local = devices.filter(
