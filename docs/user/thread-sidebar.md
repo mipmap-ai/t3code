@@ -10,7 +10,7 @@ The app remembers your choices on this device. New environments appear by defaul
 
 ## Continue playback from another environment
 
-Select a Spotify song under a remote machine’s name in the sidebar to open it on this device. On a Mac with a connected Spotify Premium account and the local playback helper, Ultra targets Spotify on this Mac at the other machine’s position. If the helper is unavailable, Ultra tries the Mac Spotify app directly, then opens a link or search. Other Spotify clients may start at the beginning. Your own machine is hidden. When two or more remote machines are playing, select **Now playing** to collapse or expand the list.
+Select a Spotify song under a remote machine’s name in the sidebar to open it on this device. On a Mac with a connected Spotify Premium account and the local playback helper, Ultra targets Spotify on this Mac at the other machine’s position. If Spotify is closed, it starts hidden first. If the helper is unavailable, Ultra tries the Mac Spotify app directly, then opens a link or search. Other Spotify clients may start at the beginning. Your own machine is hidden. When two or more remote machines are playing, select **Now playing** to collapse or expand the list.
 
 When the desktop app starts a song directly, the highlighted row follows that machine’s next song. Select the highlighted song again to stop following without interrupting playback. Pausing or stopping Spotify on this Mac, picking another song yourself, or disconnecting also ends the session. Opening a search or link does not start a follow session.
 
