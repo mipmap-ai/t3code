@@ -28,6 +28,7 @@ import {
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { DEFAULT_BOT_LIMIT_MINUTES, evaluateBotReadiness } from "@t3tools/shared/botReadiness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -812,10 +813,10 @@ const make = Effect.gen(function* () {
     );
     const selection = resolveProjectSettings(settings, project.id, project).settings
       .defaultModelSelection;
-    if (selection === null) {
+    if (selection === null || isAutoSelection(selection)) {
       return yield* fail(
         "invalid_request",
-        `Project ${project.id} has no default model. Pass modelSelection explicitly (check orchestrator_capabilities).`,
+        `Project ${project.id} has no default model a Bot can use. Pass modelSelection explicitly (check orchestrator_capabilities).`,
       );
     }
     return selection;

@@ -83,7 +83,7 @@ import {
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
-import { autoModelSelection } from "@t3tools/shared/autoProvider";
+import { AUTO_PROVIDER_LEVELS, autoModelSelection, offersAuto } from "@t3tools/shared/autoProvider";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -552,6 +552,22 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
     ...(defaultValue === undefined ? {} : { default: defaultValue }),
   };
 }
+
+/** Agents trust the provider list over any description, so Auto has to be on it to be used by name. */
+const AUTO_CAPABILITY: OrchestratorMcpCapabilitiesResult["providers"][number] = {
+  providerInstanceId: AUTO_PROVIDER_INSTANCE_ID,
+  driverKind: ProviderDriverKind.make("auto"),
+  displayName: "Auto: the provider with the most weekly budget left",
+  models: [
+    {
+      id: AUTO_PROVIDER_MODEL,
+      options: [{ id: "effort", values: [...AUTO_PROVIDER_LEVELS], default: "medium" }],
+    },
+  ],
+  canRunChildTask: true,
+  canRunCrossProviderChildTask: true,
+  constraints: [],
+};
 
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
@@ -3561,6 +3577,9 @@ const make = Effect.gen(function* () {
         ? yield* usageLimitSources.value.current
         : [];
       const now = yield* Clock.currentTimeMillis;
+      const listsAuto =
+        searchTerms.every((term) => "auto".includes(term)) &&
+        offersAuto(providers.filter(enabledForCaller), sources);
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3575,61 +3594,63 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        providers: providers.map((provider) => {
-          // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
-          const isFavorite = (model: ServerProviderModel) =>
-            (settings.favorites ?? []).some(
-              (favorite) =>
-                favorite.provider === provider.instanceId &&
-                resolveModelFavoriteSlug([provider], favorite) === model.slug,
+        providers: (listsAuto ? [AUTO_CAPABILITY] : []).concat(
+          providers.map((provider) => {
+            // Snapshots list instances any project enables; delegate_task checks the caller's project.
+            const constraints = providerConstraints(
+              enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+              orchestrationCapableInstanceIds.has(provider.instanceId),
             );
-          const { listed, omitted } = listCapabilityModels({
-            provider,
-            preferences: settings.providerModelPreferences?.[provider.instanceId],
-            searchTerms,
-            isPinned: (model) =>
-              model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-              isFavorite(model),
-          });
-          const [billing, ...otherBilling] = new Set(
-            listed.map((model) => billingOf(provider, sources, model.slug)),
-          );
-          const usedUp = areUsedUp(
-            listed.map((model) => ({ provider, sources, model: model.slug })),
-            now,
-          );
-          return {
-            providerInstanceId: provider.instanceId,
-            driverKind: provider.driver,
-            displayName: provider.displayName ?? null,
-            ...(billing && otherBilling.length === 0 ? { billing } : {}),
-            models: listed.map((model, index) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
-              return {
-                id: model.slug,
-                ...(model.name.toLowerCase() === model.slug.toLowerCase()
-                  ? {}
-                  : { label: model.name }),
-                ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
-                ...(isFavorite(model) ? { favorite: true as const } : {}),
-                ...(usedUp[index] ? { usedUp: true as const } : {}),
-              };
-            }),
-            ...(omitted === 0 ? {} : { omittedModels: omitted }),
-            ...(provider.supportedRuntimeModes === undefined ||
-            provider.supportedRuntimeModes.length === 0
-              ? {}
-              : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
-          };
-        }),
+            const isFavorite = (model: ServerProviderModel) =>
+              (settings.favorites ?? []).some(
+                (favorite) =>
+                  favorite.provider === provider.instanceId &&
+                  resolveModelFavoriteSlug([provider], favorite) === model.slug,
+              );
+            const { listed, omitted } = listCapabilityModels({
+              provider,
+              preferences: settings.providerModelPreferences?.[provider.instanceId],
+              searchTerms,
+              isPinned: (model) =>
+                model.isCustom ||
+                (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+                isFavorite(model),
+            });
+            const [billing, ...otherBilling] = new Set(
+              listed.map((model) => billingOf(provider, sources, model.slug)),
+            );
+            const usedUp = areUsedUp(
+              listed.map((model) => ({ provider, sources, model: model.slug })),
+              now,
+            );
+            return {
+              providerInstanceId: provider.instanceId,
+              driverKind: provider.driver,
+              displayName: provider.displayName ?? null,
+              ...(billing && otherBilling.length === 0 ? { billing } : {}),
+              models: listed.map((model, index) => {
+                const options = model.capabilities?.optionDescriptors ?? [];
+                return {
+                  id: model.slug,
+                  ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                    ? {}
+                    : { label: model.name }),
+                  ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
+                  ...(isFavorite(model) ? { favorite: true as const } : {}),
+                  ...(usedUp[index] ? { usedUp: true as const } : {}),
+                };
+              }),
+              ...(omitted === 0 ? {} : { omittedModels: omitted }),
+              ...(provider.supportedRuntimeModes === undefined ||
+              provider.supportedRuntimeModes.length === 0
+                ? {}
+                : { runtimeModes: [...provider.supportedRuntimeModes] }),
+              canRunChildTask: constraints.length === 0,
+              canRunCrossProviderChildTask: constraints.length === 0,
+              constraints: [...constraints],
+            };
+          }),
+        ),
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
