@@ -174,6 +174,56 @@ it("stops when the other machine plays nothing after the song", async () => {
   expect(session.following()).toBeUndefined();
 });
 
+/** The song has run out here while the other machine sits paused on it. */
+async function followIntoPause() {
+  const session = await follow();
+  await session.reportRemote(END - 2000, { ...song, positionMs: 301_000, rate: 0 });
+  await session.reportLocal(END + 1000, { ...song, id: "here-1", positionMs: 0, rate: 0 });
+  return session;
+}
+
+it.each([
+  ["was paused before it", []],
+  ["finished the paused song first", [{ ...song, positionMs: 295_000, sampledAt: END + 101_000 }]],
+])("plays the next song when the other machine %s", async (_name, resumed) => {
+  await using session = await followIntoPause();
+  for (const song of resumed) await session.reportRemote(song.sampledAt, song);
+  await session.reportRemote(END + 109_000, report("next", END + 108_000, END + 109_000));
+  expect(session.play).toHaveBeenCalledOnce();
+  expect(session.play.mock.lastCall?.[1].input).toMatchObject({ title: "next", positionMs: 1000 });
+  expect(session.following()).toBe("next");
+});
+
+it.each([
+  ["something else plays here", 60_000, 1],
+  ["the user starts and pauses a song here", 60_000, 0],
+  ["Spotify picks a similar song at the end", 0, 1],
+])("stops waiting for a paused machine when %s", async (_name, startedAfter, rate) => {
+  await using session = await followIntoPause();
+  const startedAt = END + startedAfter;
+  await session.reportLocal(startedAt + 5000, {
+    ...report("mine", startedAt, startedAt + 5000),
+    rate,
+  });
+  await session.reportRemote(END + 90_000, report("next", END + 89_000, END + 90_000));
+  expect(session.play).not.toHaveBeenCalled();
+  expect(session.following()).toBeUndefined();
+});
+
+it("leaves a song that starts after this Mac slept through the wait", async () => {
+  await using session = await followIntoPause();
+  vi.setSystemTime(END + 3_600_000);
+  await session.reportRemote(END + 3_600_000, report("next", END + 3_599_000, END + 3_600_000));
+  expect(session.play).not.toHaveBeenCalled();
+  expect(session.following()).toBeUndefined();
+});
+
+it("stops following a machine that stays paused", async () => {
+  await using session = await followIntoPause();
+  await session.at(END + 11 * 60_000);
+  expect(session.following()).toBeUndefined();
+});
+
 it("plays another machine's song at its position on the paired Mac when the sandbox hides its id", async () => {
   vi.stubGlobal("window", { desktopBridge: {} });
   using _now = vi.spyOn(Date, "now").mockReturnValue(song.sampledAt + 5_000);

@@ -19,6 +19,12 @@ import { shellEnvironment } from "../../state/shell";
 import { isMacPlatform } from "../../lib/utils";
 import { readMusicHost } from "../chat/musicVisualizer/musicHost";
 
+const NEXT_SONG_MS = 12_000;
+/** A song this close to its end is left to run out. */
+const ENDING_MS = 10_000;
+/** How long a pause on the other machine can last before its next song no longer plays here. */
+const MAX_PAUSE_MS = 10 * 60_000;
+
 type Selection = { environmentId: EnvironmentId; id: string };
 export const followingAtom = Atom.make<Selection | null>(null).pipe(Atom.keepAlive);
 let active: AbortController | undefined;
@@ -152,10 +158,36 @@ export async function selectSpotify(
   const local = Atom.make((get) =>
     localId ? get(serverEnvironment.configValueAtom(localId))?.hostPressure?.nowPlaying : undefined,
   );
+  const readRemote = () => {
+    const songs = registry.get(remote);
+    return (
+      songs?.find((song) => song.id === synced.id) ?? (songs?.length === 1 ? songs[0] : undefined)
+    );
+  };
+  // Spotify rests at either end of a song that ran out. Anything else playing or paused partway is
+  // the user's, or a similar song Spotify picked.
+  const isSilentHere = () =>
+    !registry
+      .get(local)
+      ?.some(
+        ({ source, rate, positionMs, durationMs = Infinity }) =>
+          source === "spotify" && (rate || (positionMs > 2000 && durationMs - positionMs > 2000)),
+      );
+  // The song ran out here while the other machine is paused, or has just resumed its last seconds.
+  const isPausedThere = () => {
+    const sinceEnd = now() - endsAt(synced);
+    if (!(sinceEnd >= 0 && sinceEnd < MAX_PAUSE_MS && isSilentHere())) return false;
+    const there = readRemote();
+    return !there?.rate || (there.id === synced.id && Math.abs(endsAt(there) - now()) < ENDING_MS);
+  };
   let giveUp: ReturnType<typeof setTimeout> | undefined;
   // Gives the other machine time to report its next song, and this Mac time to correct a reading.
   const waitForNext = () => {
-    giveUp ??= setTimeout(stopFollowing, 12_000);
+    giveUp ??= setTimeout(() => {
+      giveUp = undefined;
+      if (isPausedThere()) waitForNext();
+      else stopFollowing();
+    }, NEXT_SONG_MS);
   };
   const stopWaiting = () => {
     clearTimeout(giveUp);
@@ -166,13 +198,13 @@ export async function selectSpotify(
   let changing = false;
   const advance = async () => {
     if (changing || signal.aborted) return;
-    const songs = registry.get(remote);
-    const next =
-      songs?.find((song) => song.id === synced.id) ?? (songs?.length === 1 ? songs[0] : undefined);
+    const next = readRemote();
     if (!next?.rate || isSameReport(next, attempted)) return;
+    // The timer does not run while this Mac sleeps.
+    if (now() - endsAt(synced) > MAX_PAUSE_MS) return stopFollowing();
     // A song can end here before this Mac reports the new position, and its end would then look
     // like the user's change.
-    if (next.id === synced.id && (isContinuing(synced, next) || endsAt(next) - now() < 10_000))
+    if (next.id === synced.id && (isContinuing(synced, next) || endsAt(next) - now() < ENDING_MS))
       return;
     changing = true;
     stopWaiting();
