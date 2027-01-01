@@ -59,6 +59,10 @@ const isContinuing = (earlier: SidebarMedia, later: SidebarMedia) =>
 const endsAt = ({ sampledAt, positionMs, durationMs = Infinity }: SidebarMedia) =>
   sampledAt + durationMs - positionMs;
 
+/** A song that ran out stops at its start or end, so only the user pauses one partway through. */
+const isPausedPartway = ({ rate, positionMs, durationMs = Infinity }: SidebarMedia) =>
+  !rate && positionMs > 1500 && durationMs - positionMs > 1500;
+
 /** Does a tap's slow lookups ahead of it. A host too old to know the request only ignores it. */
 export function prepareSpotify(environmentId: EnvironmentId, song: SidebarMedia) {
   const host = readPlaybackHost(environmentId, song);
@@ -139,9 +143,7 @@ export async function selectSpotify(
   if (readPlaybackHost(environmentId, item))
     registry.set(followingAtom, { environmentId, id: item.id });
   // This Mac plays a paused song from where it was paused.
-  const asPlayedHere = (song: SidebarMedia) =>
-    song.rate ? song : { ...song, rate: 1, sampledAt: now() };
-  let synced = asPlayedHere(item);
+  let synced = item.rate ? item : { ...item, rate: 1, sampledAt: now() };
   let attempted = item;
   previousId = await play(item);
   if (signal.aborted) return true;
@@ -181,8 +183,9 @@ export async function selectSpotify(
     const next =
       songs?.find((song) => song.id === synced.id) ?? (songs?.length === 1 ? songs[0] : undefined);
     if (!next?.rate || isSameReport(next, attempted)) return;
-    // Going back for the last seconds would interrupt a song Spotify already moved on to.
-    if (next.id === synced.id && (isContinuing(synced, next) || endsAt(next) - now() < 5000))
+    // A song can end here before this Mac reports the new position, and its end would then look
+    // like the user's change.
+    if (next.id === synced.id && (isContinuing(synced, next) || endsAt(next) - now() < 10_000))
       return;
     changing = true;
     stopWaiting();
@@ -214,8 +217,9 @@ export async function selectSpotify(
         return;
       }
       // At the end of a song Spotify stops or picks a similar one. Before that, it was the user.
-      const other = songs?.find((song) => song.rate);
-      const changedAt = other
+      const other = songs?.[0];
+      if (other && isPausedPartway(other)) return stopFollowing();
+      const changedAt = other?.rate
         ? other.sampledAt - other.positionMs
         : toServerClock(localId, Date.now());
       if (!lastLocal || changedAt >= endsAt(lastLocal) - 1500) waitForNext();

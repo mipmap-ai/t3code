@@ -81,12 +81,15 @@ export function createPlayer({
     return track;
   };
 
-  // When a song ends, Spotify stops or picks a similar one itself. Only a change before that is
-  // the user taking over.
+  // When a song ends, Spotify stops or picks a similar one itself. A change before that, or a pause
+  // partway through a song, is the user taking over.
   const changedByUser = (state, input, deviceId) => {
     if (state?.device?.id !== deviceId) return true;
     if (state.is_playing && state.item?.id === input.previousId) return false;
     if (started?.id !== input.previousId) return true;
+    const left = state.item?.duration_ms - state.progress_ms;
+    if (!state.is_playing && state.progress_ms > END_TOLERANCE_MS && left > END_TOLERANCE_MS)
+      return true;
     const changedAt = state.is_playing ? now() - state.progress_ms : now();
     return !(changedAt >= started.endsAt - END_TOLERANCE_MS);
   };
@@ -105,7 +108,10 @@ export function createPlayer({
 
     async play(input, signal) {
       const askedAt = now();
-      const position = () => input.positionMs + (input.playing ? now() - askedAt : 0);
+      // A song paused on the other machine plays here, so it moves on once it is in position.
+      let movingSince = input.playing ? askedAt : undefined;
+      const position = () =>
+        input.positionMs + (movingSince === undefined ? 0 : now() - movingSince);
       // Only finished lookups are reused, so one that hangs cannot hold up a tap.
       const recent =
         recallTrack(input) && known?.local.length && askedAt - known.at < 10_000
@@ -130,10 +136,12 @@ export function createPlayer({
         await renew();
         await send(endpoint, options(), signal);
       };
-      const seek = () =>
-        command("me/player/seek", () => ({
+      const seek = async () => {
+        await command("me/player/seek", () => ({
           query: { ...query, position_ms: position() + SEEK_DELAY_MS },
         }));
+        movingSince ??= now();
+      };
       // Playing a song that is already on here would replace the playlist it came from.
       if (!recent || input.previousId || playingHere(recent.state)) {
         // Check after the lookup so a local pause or manual selection wins during a slow search.
@@ -160,7 +168,8 @@ export function createPlayer({
       // Spotify starts the song from the beginning whatever position it is given. It can also
       // confirm before the song is active, and seeking then would move the previous one.
       let seeks = 0;
-      for (let tries = 0; tries < 10 && seeks < 2; tries++) {
+      // The host gives up after 10 seconds, and launching Spotify can use most of that.
+      for (let tries = 0; tries < 10 && seeks < 2 && now() - askedAt < 8000; tries++) {
         // A seek can be held up while the song loads, so its result is checked too.
         await settle(seeks ? 1000 : 250, undefined, { signal });
         const state = await spotifyFetch("me/player").catch(() => undefined);

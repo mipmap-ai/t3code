@@ -124,19 +124,25 @@ it("returns to the other machine's position when its song is sought", async () =
   expect(session.play.mock.lastCall?.[1].input).toMatchObject({ positionMs: 200_000 });
 });
 
-it("stops when the user picks or pauses a song here, or nothing follows", async () => {
-  for (const [time, here] of [
-    [START + 20_000, [report("mine", START + 19_000, START + 20_000)]],
-    [START + 20_000, [{ ...song, id: "here-1", positionMs: 80_000, rate: 0 }]],
-    [END + 1000, [report("similar", END, END + 1000)]],
-  ] as const) {
-    await using session = await follow();
-    await session.reportLocal(time, ...here);
-    await session.at(time + 8000);
-    expect(session.following()).toBeUndefined();
-    await session.reportRemote(time + 9000, report("next", time, time + 9000));
-    expect(session.play).not.toHaveBeenCalled();
-  }
+it.each([
+  ["picks a song", START + 20_000, report("mine", START + 19_000, START + 20_000)],
+  ["pauses", START + 20_000, { ...song, id: "here-1", positionMs: 80_000, rate: 0 }],
+  // This Mac can take a few seconds to report a pause.
+  ["pauses near the end", END - 1000, { ...song, id: "here-1", positionMs: 299_000, rate: 0 }],
+])("stops at once when the user %s here", async (_name, time, here) => {
+  await using session = await follow();
+  await session.reportLocal(time, here);
+  expect(session.following()).toBeUndefined();
+  await session.reportRemote(time + 2000, report("next", time, time + 2000));
+  expect(session.play).not.toHaveBeenCalled();
+});
+
+it("stops when the other machine plays nothing after the song", async () => {
+  await using session = await follow();
+  await session.reportLocal(END + 1000, report("similar", END, END + 1000));
+  expect(session.following()).toBe(song.id);
+  await session.at(END + 9000);
+  expect(session.following()).toBeUndefined();
 });
 
 it("plays another machine's song at its position on the paired Mac when the sandbox hides its id", async () => {
