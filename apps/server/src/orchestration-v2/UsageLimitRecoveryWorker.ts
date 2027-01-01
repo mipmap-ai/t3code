@@ -85,7 +85,7 @@ const makeSweep = Effect.gen(function* () {
       if (!selection.auto || runId === null || !recovery?.autoResume) return null;
       if (Date.parse(recovery.resetAt) <= nowMs || recovery.runId !== runId) return null;
       if (snoozeHoldsLimitResume(thread.snoozedUntil, recovery, true, nowMs)) return null;
-      if (nowMs - (moveTriedAt.get(runId) ?? 0) < REFILL_POLL_MS) return null;
+      if (nowMs - (moveTriedAt.get(runId) ?? -Infinity) < REFILL_POLL_MS) return null;
       moveTriedAt.set(runId, nowMs);
       const { id: threadId, projectId, runtimeMode } = thread;
       return yield* autoProvider.move({
