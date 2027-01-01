@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "mipmap/bots/**"
+      - "mipmap/spotify/**"
       - "apps/server/src/scheduledTasks/**"
       - "apps/server/src/bots/**"
       - "apps/server/src/persistence/Migrations/*UltraBot*"
@@ -25,3 +26,4 @@ jobs:
         with:
           node-version-file: package.json
       - run: node --test mipmap/bots/worker.test.mjs mipmap/bots/tailnet/tailnet.test.mjs
+      - run: node --test mipmap/spotify/play.test.mjs

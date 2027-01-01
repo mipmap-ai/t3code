@@ -47,6 +47,18 @@ const trackInput = (song: SidebarMedia) => ({
   ...(song.durationMs ? { durationMs: song.durationMs } : {}),
 });
 
+const isSameReport = (a: SidebarMedia, b: SidebarMedia) =>
+  a.id === b.id && a.sampledAt === b.sampledAt;
+
+/** Whether a song is still where the earlier report puts it, rather than sought or resumed. */
+const isContinuing = (earlier: SidebarMedia, later: SidebarMedia) =>
+  Math.abs(
+    later.positionMs - earlier.positionMs - (later.sampledAt - earlier.sampledAt) * earlier.rate,
+  ) < 1500;
+
+const endsAt = ({ sampledAt, positionMs, durationMs = Infinity }: SidebarMedia) =>
+  sampledAt + durationMs - positionMs;
+
 /** Does a tap's slow lookups ahead of it. A host too old to know the request only ignores it. */
 export function prepareSpotify(environmentId: EnvironmentId, song: SidebarMedia) {
   const host = readPlaybackHost(environmentId, song);
@@ -126,23 +138,37 @@ export async function selectSpotify(
   // Answer the tap now. Spotify takes most of a second to confirm, and a refusal undoes this.
   if (readPlaybackHost(environmentId, item))
     registry.set(followingAtom, { environmentId, id: item.id });
+  // This Mac plays a paused song from where it was paused.
+  const asPlayedHere = (song: SidebarMedia) =>
+    song.rate ? song : { ...song, rate: 1, sampledAt: now() };
+  let synced = asPlayedHere(item);
+  let attempted = item;
   previousId = await play(item);
   if (signal.aborted) return true;
   if (!previousId) {
     stopFollowing();
     return false;
   }
-  let current = item.id;
-  let lastLocal: SidebarMedia | undefined;
-  let boundary: ReturnType<typeof setTimeout> | undefined;
-  const clearBoundary = () => {
-    clearTimeout(boundary);
-    boundary = undefined;
-  };
-  signal.addEventListener("abort", clearBoundary, { once: true });
-  let changing = false;
-  const show = () => registry.set(followingAtom, { environmentId, id: current });
+  const show = () => registry.set(followingAtom, { environmentId, id: synced.id });
   show();
+
+  const local = Atom.make((get) =>
+    localId ? get(serverEnvironment.configValueAtom(localId))?.hostPressure?.nowPlaying : undefined,
+  );
+  const readLocal = () => registry.get(local)?.find((song) => song.id === previousId && song.rate);
+  let lastLocal: SidebarMedia | undefined;
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
+  // Gives the other machine time to report its next song, or a corrected position.
+  const waitForNext = () => {
+    giveUp ??= setTimeout(stopFollowing, 8000);
+  };
+  const stopWaiting = () => {
+    clearTimeout(giveUp);
+    giveUp = undefined;
+  };
+  signal.addEventListener("abort", stopWaiting, { once: true });
+
+  let changing = false;
   const advance = async () => {
     if (changing || signal.aborted) return;
     if (
@@ -152,50 +178,48 @@ export async function selectSpotify(
     )
       return stopFollowing();
     const songs = registry.get(remote);
-    if (!songs?.length || songs.some((song) => song.id === current)) return;
-    const next = songs.length === 1 ? songs[0] : undefined;
-    if (!next || next.rate === 0) return;
+    const next =
+      songs?.find((song) => song.id === synced.id) ?? (songs?.length === 1 ? songs[0] : undefined);
+    if (!next?.rate || isSameReport(next, attempted)) return;
+    // Going back for the last seconds would interrupt a song Spotify already moved on to.
+    if (next.id === synced.id && (isContinuing(synced, next) || endsAt(next) - now() < 5000))
+      return;
     changing = true;
-    previousId = await play(next);
-    if (signal.aborted) return;
-    if (!previousId) return stopFollowing();
-    clearBoundary();
-    lastLocal = undefined;
-    current = next.id;
+    stopWaiting();
+    attempted = next;
+    const playedId = await play(next);
     changing = false;
-    show();
+    if (signal.aborted) return;
+    if (playedId) {
+      previousId = playedId;
+      synced = next;
+      lastLocal = readLocal();
+      show();
+    } else {
+      // Windows can name the next song before it has that song's length and position.
+      waitForNext();
+    }
     void advance();
   };
   const unsubscribe = registry.subscribe(remote, () => void advance());
   signal.addEventListener("abort", unsubscribe, { once: true });
   if (localId) {
-    const local = Atom.make(
-      (get) => get(serverEnvironment.configValueAtom(localId))?.hostPressure?.nowPlaying,
-    );
-    lastLocal = registry.get(local)?.find((song) => song.id === previousId);
+    lastLocal = readLocal();
     const unwatch = registry.subscribe(local, (songs) => {
       if (changing || signal.aborted) return;
-      const track = songs?.find((song) => song.id === previousId);
-      if (track?.rate) {
-        lastLocal = track;
+      const ours = readLocal();
+      if (ours) {
+        lastLocal = ours;
+        stopWaiting();
         return;
       }
-      // Local autoplay can beat the remote report. The player still requires the same next ID.
-      const other = songs?.[0];
-      if (
-        other?.rate &&
-        lastLocal?.durationMs &&
-        !track &&
-        Math.abs(
-          other.sampledAt -
-            other.positionMs -
-            (lastLocal.sampledAt + lastLocal.durationMs - lastLocal.positionMs),
-        ) < 1500
-      ) {
-        boundary ??= setTimeout(stopFollowing, 8000);
-        return;
-      }
-      stopFollowing();
+      // At the end of a song Spotify stops or picks a similar one. Before that, it was the user.
+      const other = songs?.find((song) => song.rate);
+      const changedAt = other
+        ? other.sampledAt - other.positionMs
+        : toServerClock(localId, Date.now());
+      if (!lastLocal || changedAt >= endsAt(lastLocal) - 1500) waitForNext();
+      else stopFollowing();
     });
     signal.addEventListener("abort", unwatch, { once: true });
   }

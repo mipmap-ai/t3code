@@ -6,7 +6,16 @@ import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-const same = (a, b) => a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
+const fold = (text) => text.normalize("NFC").toLowerCase();
+const same = (a, b) => fold(a) === fold(b);
+
+// A Mac reports one artist. Windows reports all of them as one name: "Tigerlily, Madism".
+const isBy = (reported, artists) =>
+  artists.some((artist) => same(artist.name, reported)) ||
+  (artists.length > 1 && artists.every((artist) => fold(reported).includes(fold(artist.name))));
+
+// How far Spotify's position can be from the one asked for.
+const END_TOLERANCE_MS = 2000;
 
 export function createPlayer({
   spotifyFetch,
@@ -19,6 +28,7 @@ export function createPlayer({
 }) {
   const tracks = new Map();
   let known;
+  let started;
 
   const findLocal = async () => {
     const [{ devices }, name] = await Promise.all([
@@ -59,7 +69,7 @@ export function createPlayer({
       (t) =>
         t &&
         same(t.name, input.title) &&
-        t.artists.some((a) => same(a.name, input.artist)) &&
+        isBy(input.artist, t.artists) &&
         (!input.durationMs || Math.abs(input.durationMs - t.duration_ms) < 3000),
     );
     if (!found) throw new Error("Spotify has no matching track.");
@@ -67,6 +77,16 @@ export function createPlayer({
     tracks.set(trackKey(input), track);
     if (tracks.size > 50) tracks.delete(tracks.keys().next().value);
     return track;
+  };
+
+  // When a song ends, Spotify stops or picks a similar one itself. Only a change before that is
+  // the user taking over.
+  const changedByUser = (state, input, deviceId) => {
+    if (state?.device?.id !== deviceId) return true;
+    if (state.is_playing && state.item?.id === input.previousId) return false;
+    if (started?.id !== input.previousId) return true;
+    const changedAt = state.is_playing ? now() - state.progress_ms : now();
+    return !(changedAt >= started.endsAt - END_TOLERANCE_MS);
   };
 
   return {
@@ -82,11 +102,11 @@ export function createPlayer({
     },
 
     async play(input, signal) {
-      const started = now();
-      const position = () => input.positionMs + (input.playing ? now() - started : 0);
+      const askedAt = now();
+      const position = () => input.positionMs + (input.playing ? now() - askedAt : 0);
       // Only finished lookups are reused, so one that hangs cannot hold up a tap.
       const recent =
-        recallTrack(input) && known?.local.length && started - known.at < 10_000
+        recallTrack(input) && known?.local.length && askedAt - known.at < 10_000
           ? known
           : undefined;
       const reused = recent || tracks.has(trackKey(input));
@@ -100,6 +120,10 @@ export function createPlayer({
       const query = { device_id: local[0].id };
       const playingHere = (state) =>
         state?.device?.id === query.device_id && state.item?.id === track.id && state.is_playing;
+      const startedHere = () => {
+        started = { id: track.id, endsAt: now() + track.durationMs - position() };
+        return track.id;
+      };
       const command = async (endpoint, options) => {
         await renew();
         await send(endpoint, options(), signal);
@@ -112,15 +136,9 @@ export function createPlayer({
         const current = await spotifyFetch("me/player");
         if (playingHere(current)) {
           await seek();
-          return track.id;
+          return startedHere();
         }
-        if (
-          input.previousId &&
-          (current?.device?.id !== query.device_id ||
-            current.item?.id !== input.previousId ||
-            !current.is_playing)
-        )
-          return null;
+        if (input.previousId && changedByUser(current, input, query.device_id)) return null;
       }
       try {
         await command("me/player/play", () => ({
@@ -139,7 +157,7 @@ export function createPlayer({
       await settle(900, undefined, { signal });
       const state = await spotifyFetch("me/player").catch(() => undefined);
       if (playingHere(state) && Math.abs(state.progress_ms - position()) >= 1000) await seek();
-      return track.id;
+      return startedHere();
     },
   };
 }

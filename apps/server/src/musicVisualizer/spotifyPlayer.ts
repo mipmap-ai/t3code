@@ -51,6 +51,7 @@ export const playSpotify = Effect.fn("SpotifyPlayer.play")(function* (input: Spo
     // Leaves time for the adapter to start Spotify.
     Effect.timeout("10 seconds"),
     Effect.map((id) => (id && /^[a-zA-Z0-9]{22}$/.test(id) ? id : null)),
+    Effect.tapError((error) => Effect.logWarning("Spotify helper could not play the song", error)),
     Effect.orElseSucceed(() => null),
   );
 });
