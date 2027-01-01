@@ -43,6 +43,15 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
   - Pure API-key accounts generally do not report subscription limits.
 - **Mobile widget**: Add the **Subscription usage** widget on iOS or Android to monitor Codex and Claude quotas from your home screen.
 
+## Let Auto pick the provider
+
+Pick **Auto** at the top of the model picker's favorites and T3 Code chooses between your subscriptions for you. It starts the thread on the one with the most weekly usage to spare for the time left before its reset, so less goes unused, and avoids one whose 5-hour limit is close to running out.
+
+- **Where it appears**: The composer, new threads, scheduled tasks, and the default model, once at least two subscriptions that Auto can use are signed in. Auto balances Claude, Codex, and Antigravity signed in with Google. It never moves work onto a pay-per-use API key.
+- **Models and thinking**: Auto uses your first favorite model on each subscription, or its default. The thinking level you pick is matched to the closest one that model has.
+- **When it chooses**: Once, when the thread starts; the picker then shows the model it chose. The thread stays there unless that subscription runs out, and picking a model yourself turns Auto off for that thread.
+- **Agents**: Agents that start subagents, threads, or workflow steps without naming a model use Auto too. Turn off **Auto for agents** in settings to keep the model of the thread that started them. Bots always keep their own model.
+
 ## Connect a CLIProxyAPI hub
 
 Open **Settings → Providers → Usage providers → Add hub**, choose the environment, and enter the hub URL and management key. Pools Codex, Claude, and Grok accounts under **Usage → Limits** (including Codex **Use reset**). Configure the provider's endpoint to the same URL if you want threads to display that hub's limits.

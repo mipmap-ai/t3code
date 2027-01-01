@@ -1,0 +1,5 @@
+{
+  "4df51cc126245cd1": "Agenten, die andere Agenten starten, ohne ein Modell zu nennen, verwenden Auto. Auto wählt das Abonnement mit der meisten übrigen Wochennutzung. Schalte das aus, um das Modell des Threads beizubehalten, der sie gestartet hat.",
+  "4e291371cf117965": "Auto für Agenten",
+  "e65d1064d1a16be4": "ausgleichen wöchentliche Nutzung Anbieter Subagent delegieren Standardmodell"
+}

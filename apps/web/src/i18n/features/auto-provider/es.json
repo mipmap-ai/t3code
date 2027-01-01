@@ -1,0 +1,5 @@
+{
+  "4df51cc126245cd1": "Los agentes que inician otros agentes sin indicar un modelo usan Auto, que elige la suscripción con más uso semanal disponible. Desactívalo para conservar el modelo del hilo que los inició.",
+  "4e291371cf117965": "Auto para agentes",
+  "e65d1064d1a16be4": "equilibrar uso semanal proveedor subagente delegar modelo predeterminado"
+}
