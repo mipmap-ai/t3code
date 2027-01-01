@@ -155,7 +155,7 @@ export async function selectSpotify(
   let giveUp: ReturnType<typeof setTimeout> | undefined;
   // Gives the other machine time to report its next song, and this Mac time to correct a reading.
   const waitForNext = () => {
-    giveUp ??= setTimeout(stopFollowing, 8000);
+    giveUp ??= setTimeout(stopFollowing, 12_000);
   };
   const stopWaiting = () => {
     clearTimeout(giveUp);
@@ -192,8 +192,8 @@ export async function selectSpotify(
   };
   const unsubscribe = registry.subscribe(remote, () => void advance());
   signal.addEventListener("abort", unsubscribe, { once: true });
-  // One reading can miss a song that is loading or show the one before it, so only a lasting change
-  // ends the follow. The host checks Spotify itself before it plays the next song over the user's.
+  // A reading can miss a song that is loading or show the one before it, and the next one is over
+  // four seconds away, so only a lasting change ends the follow. The host checks Spotify itself before it plays the next song over the user's.
   const unwatch = registry.subscribe(local, (songs) => {
     if (changing) return;
     if (songs?.some((song) => song.id === previousId && song.rate)) stopWaiting();
