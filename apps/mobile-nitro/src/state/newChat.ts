@@ -15,6 +15,7 @@ import {
   type ServerConfig,
   ThreadId,
 } from "@t3tools/contracts";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { Atom } from "effect/reactivity";
@@ -284,10 +285,10 @@ export function defaultNewThreadModel(
   const settings = projectSettingsOf(config, project);
   const options = buildModelOptions(config, null, project?.id ?? null);
   const projectDefault = settings.defaultModelSelection ?? null;
-  const usableDefault =
-    projectDefault !== null && findModelOption(config, options, projectDefault) !== null
-      ? projectDefault
-      : null;
+  const isUsable = isAutoSelection(projectDefault)
+    ? config?.environment.capabilities.autoProvider === true
+    : findModelOption(config, options, projectDefault) !== null;
+  const usableDefault = isUsable ? projectDefault : null;
   const defaultSelection =
     usableDefault ??
     options.find((option) => option.isDefault)?.selection ??

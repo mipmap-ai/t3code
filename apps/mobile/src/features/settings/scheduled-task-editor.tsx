@@ -7,6 +7,7 @@ import { useMemo, useCallback, type Dispatch, type SetStateAction } from "react"
 import { useProjects, useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadFamilies } from "../../state/threads";
+import { serverConfigWithAuto } from "@t3tools/client-runtime/auto-provider";
 import { createDraft, scheduledTaskDefaultModel } from "./scheduledTaskDraft";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { settingsTargetsForProject } from "./settings-environment-filter.logic";
@@ -73,9 +74,13 @@ export function useScheduledTaskEditor() {
           (project) => project.pinnedAt != null && project.archivedAt == null,
         ) ??
         environmentProjects.find((project) => project.archivedAt == null);
+      const config = configs.get(environmentId) ?? null;
       return createDraft(
         project?.id ?? null,
-        scheduledTaskDefaultModel(configs.get(environmentId) ?? null, project ?? null),
+        scheduledTaskDefaultModel(
+          serverConfigWithAuto(config, config?.settings.defaultModelSelection),
+          project ?? null,
+        ),
       );
     },
     [configs, projects, selectedGroup],

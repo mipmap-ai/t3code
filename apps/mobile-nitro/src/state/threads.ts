@@ -33,6 +33,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { draftModelPickMatchesThread, modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -295,7 +296,11 @@ export function selectThreadModel(ref: ThreadRef, modelSelection: ModelSelection
   const pick = { ...modelSelection };
   updateComposerSettings(ref, (current) => ({ ...current, modelSelection: pick }));
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
-  if (thread?.modelSelection.instanceId !== pick.instanceId) return;
+  // A new level on an Auto thread keeps its instance.
+  const keepsInstance = isAutoSelection(pick)
+    ? thread?.modelSelection.auto !== undefined
+    : thread?.modelSelection.instanceId === pick.instanceId;
+  if (!keepsInstance) return;
   void runAtomCommand(appAtomRegistry, threadEnvironment.setModelSelection, {
     environmentId: ref.environmentId,
     input: { threadId: ref.threadId, modelSelection: pick },
@@ -384,7 +389,9 @@ export function sendMessage(
   const settings = appAtomRegistry.get(composerSettingsAtom(input));
   const pick = input.modelSelection ?? settings.modelSelection;
   const modelSelection =
-    pick && !modelSelectionsEqual(pick, thread.projection.thread.modelSelection) ? pick : undefined;
+    pick && !draftModelPickMatchesThread(pick, thread.projection.thread.modelSelection)
+      ? pick
+      : undefined;
   const running = thread.projection.runs.some((run) => BUSY_THREAD_STATUSES.has(run.status));
   // Queued, since steering a running turn with a compaction is rejected.
   const dispatchMode = input.compactFirst

@@ -108,6 +108,10 @@
       "types": "./src/diffFileOrder.ts",
       "default": "./src/diffFileOrder.ts"
     },
+    "./auto-provider": {
+      "types": "./src/autoProvider.ts",
+      "default": "./src/autoProvider.ts"
+    },
     "./handoff": {
       "types": "./src/handoff.ts",
       "default": "./src/handoff.ts"

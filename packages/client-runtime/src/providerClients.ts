@@ -16,6 +16,15 @@ import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
 
 // OpenRouter's Ink and Cloud glyphs from https://openrouter.ai/brand.
+/** Auto's scales, stroked on a 24 by 24 canvas. */
+export const AUTO_ICON_PATHS = [
+  "M12 3v18",
+  "m19 8 3 8a5 5 0 0 1-6 0zV7",
+  "M3 7h1a17 17 0 0 0 8-2 17 17 0 0 0 8 2h1",
+  "m5 8 3 8a5 5 0 0 1-6 0zV7",
+  "M7 21h10",
+] as const;
+
 export const openRouterIcon: ProviderIcon = {
   viewBox: "0 0 1024 730",
   fill: { light: "#03080A", dark: "#FCFCFE" },

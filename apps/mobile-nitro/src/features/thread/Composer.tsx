@@ -4,6 +4,7 @@ import {
   listPicks,
   setListPicks,
 } from "@t3tools/shared/assistantList";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { collectAssistantCitations as selectedCitations } from "@t3tools/shared/assistantCitations";
 import {
   activeBotPicker,
@@ -872,7 +873,9 @@ export const Composer = memo(function Composer(props: {
           buildModelOptions(picks.config, queuedEdit.modelSelection, picks.projectId),
           queuedEdit.modelSelection,
         )
-      : picks.current;
+      : isAutoSelection(picks.requested)
+        ? null
+        : picks.current;
   const acceptsAudio =
     dictationEnabled && maxAudioBytes !== undefined && audioModel?.supportsAudioInput === true;
   const canEdit = !uploading && !savingEdit && !handingOff;
@@ -1478,7 +1481,7 @@ export const Composer = memo(function Composer(props: {
         prompt: restoreAttachmentOnlyBootstrapPrompt(reviewComments.text, references.length > 0),
         attachments: references,
         context: sideRecords.length > 0 ? { version: 1, records: sideRecords } : undefined,
-        modelSelection: picks.selection,
+        modelSelection: picks.requested,
         runtimeMode: picks.runtimeMode,
       });
       if (started._tag === "Failed") {
@@ -1545,7 +1548,7 @@ export const Composer = memo(function Composer(props: {
       ...(controls ? { canSteer: controls.canSteer } : {}),
       ...(freshContext ? { freshContext: true } : {}),
       ...(compactFirst ? { compactFirst: true } : {}),
-      modelSelection: picks.selection,
+      modelSelection: picks.requested,
     });
     const failure =
       result === null

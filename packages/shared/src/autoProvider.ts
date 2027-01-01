@@ -489,7 +489,6 @@ export const autoPickerProvider = (input: {
       shortName: input.running ? `Auto - ${input.running}` : "Auto",
       ...(input.balances.length > 0 ? { subProvider: input.balances.join(", ") } : {}),
       isCustom: false,
-      isDefault: true,
       capabilities: {
         optionDescriptors: [
           {

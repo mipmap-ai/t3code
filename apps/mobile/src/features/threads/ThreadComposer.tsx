@@ -122,6 +122,10 @@ import { useProject, useProjects, useVisibleThreadShells } from "../../state/ent
 import { useMentionableEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { useEnvironmentScopeDenied } from "../../state/session";
+import {
+  requestedModelSelection,
+  serverConfigWithAuto,
+} from "@t3tools/client-runtime/auto-provider";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -393,6 +397,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     text: draftMessage,
     attachments: draftAttachments,
     context: draftContext,
+    modelSelection: draftModelSelection,
   } = useComposerDraft(composerDraftKey);
   const queuedEdit = props.queuedEdit ?? null;
   const ownsActiveDraft = () =>
@@ -1076,17 +1081,20 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const lockedProviderInstanceId = props.canSwitchProvider
     ? undefined
     : currentModelSelection.instanceId;
+  const pickedSelection = draftModelSelection ?? currentModelSelection;
+  const pickerConfig = serverConfigWithAuto(workspaceConfig, pickedSelection);
+  const shownModelSelection = requestedModelSelection(pickerConfig, pickedSelection);
   const modelOptions = buildModelOptions(
-    workspaceConfig,
-    currentModelSelection,
+    pickerConfig,
+    shownModelSelection,
     lockedProviderInstanceId,
     props.selectedThread.projectId,
   );
   const currentModelOption =
     modelOptions.find(
       (option) =>
-        option.selection.instanceId === currentModelSelection.instanceId &&
-        option.selection.model === currentModelSelection.model,
+        option.selection.instanceId === shownModelSelection.instanceId &&
+        option.selection.model === shownModelSelection.model,
     ) ?? null;
   const openSettings = () => {
     settingsSheetPresentation.open();
@@ -1165,7 +1173,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       <ComposerModelControl
         size={usesLargeControls ? "large" : "regular"}
         modelOption={currentModelOption}
-        selection={currentModelSelection}
+        selection={shownModelSelection}
         provider={selectedProviderStatus?.driver}
         reportedSelection={props.reportedModelSelection}
         prompt={draftMessage}

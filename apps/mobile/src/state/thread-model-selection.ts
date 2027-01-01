@@ -11,6 +11,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
+
 import { scopedThreadKey } from "../lib/scopedEntities";
 import * as Dialog from "../components/ui/Dialog";
 import { type M, msg } from "gt-react-native";
@@ -47,10 +49,11 @@ export function selectThreadModel(
   const thread = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
   // Another instance replaces the live session, which may hold an open question; that pick
   // still waits for a sent message.
-  if (
-    thread?.modelSelection.instanceId !== modelSelection.instanceId ||
-    !readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope)
-  ) {
+  // A new level on an Auto thread keeps its instance.
+  const keepsInstance = isAutoSelection(modelSelection)
+    ? thread?.modelSelection.auto !== undefined
+    : thread?.modelSelection.instanceId === modelSelection.instanceId;
+  if (!keepsInstance || !readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope)) {
     return;
   }
   void runAtomCommand(

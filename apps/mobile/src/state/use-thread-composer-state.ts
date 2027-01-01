@@ -1,4 +1,5 @@
 import { withListPicks } from "@t3tools/shared/assistantList";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { useComposerAttachmentActions } from "./use-composer-attachment-actions";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
@@ -341,7 +342,10 @@ export function useThreadComposerState(input: {
   const threadModelSelection = selectedThread
     ? resolveThreadModelSelection(serverConfig, selectedThread)
     : null;
-  const modelSelection = selectedDraft.modelSelection ?? threadModelSelection;
+  // Auto chooses when the message is sent; until then the thread shows the model it has.
+  const modelSelection =
+    (isAutoSelection(selectedDraft.modelSelection) ? null : selectedDraft.modelSelection) ??
+    threadModelSelection;
   const pendingHandoff = resolvePendingHandoff(
     selectedThreadProjection?.projection,
     isModelSelectionUnavailable(serverConfig, modelSelection, selectedThread?.projectId ?? null)

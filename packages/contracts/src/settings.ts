@@ -44,7 +44,7 @@ import {
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
   ProviderOptionSelections,
 } from "./model.ts";
-import { ModelSelection } from "./modelSelection.ts";
+import { AUTO_PROVIDER_INSTANCE_ID, ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
@@ -2182,6 +2182,8 @@ export const resolveReportedProviderEnabled = (
   projectId: ProjectId | null,
   provider: ReportedProvider,
 ): boolean => {
+  // Only pickers list Auto, which has no settings of its own.
+  if (provider.instanceId === AUTO_PROVIDER_INSTANCE_ID) return true;
   if (!reportedLegacyGrokStillRuns(provider)) {
     return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
   }

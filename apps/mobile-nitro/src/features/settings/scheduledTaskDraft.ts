@@ -14,7 +14,9 @@ import {
   type ServerProviderModel,
   type ThreadId,
 } from "@t3tools/contracts";
+import { offeredModelSelection } from "@t3tools/client-runtime/auto-provider";
 import { webhookFilterDraftsChanged } from "@t3tools/client-runtime/scheduled-task-webhook";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { withImplicitFastModeDefault } from "@t3tools/shared/model";
 import {
   resolveProjectSettings,
@@ -171,6 +173,7 @@ function defaultableSelection(
   return isModelSelectionUnavailable(config, selection, projectId) ? null : selection;
 }
 
+/** Bots start on the config without Auto, as they always name their model. */
 export function scheduledTaskDefaultModel(
   config: ServerConfig | null,
   project: (LegacyProjectSettingsFields & { readonly id: ProjectId }) | null,
@@ -180,10 +183,16 @@ export function scheduledTaskDefaultModel(
   const configured = resolveProjectSettings(settings, projectId, project).settings
     .defaultModelSelection;
   const preferred =
-    defaultableSelection(config, configured, projectId) ??
-    defaultableSelection(config, settings.defaultModelSelection, projectId);
+    defaultableSelection(config, offeredModelSelection(config, configured), projectId) ??
+    defaultableSelection(
+      config,
+      offeredModelSelection(config, settings.defaultModelSelection),
+      projectId,
+    );
   if (preferred) return preferred;
-  const options = buildModelOptions(config, null, projectId);
+  const options = buildModelOptions(config, null, projectId).filter(
+    (option) => !isAutoSelection(option.selection),
+  );
   return options.find((option) => option.isDefault)?.selection ?? options[0]?.selection ?? null;
 }
 

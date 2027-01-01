@@ -7,7 +7,17 @@ import { T, useGT, useLocale, useMessages, plural, part } from "gt-react-native"
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  AUTO_PROVIDER_INSTANCE_ID,
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import {
+  pickedModelSelection,
+  requestedModelSelection,
+  serverConfigWithAuto,
+} from "@t3tools/client-runtime/auto-provider";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import {
   modelFavoriteChanges,
   modelPreferencesMigrationPatch,
@@ -300,6 +310,8 @@ type ThreadSettingsSessionProps = {
   readonly lockedProviderInstanceId?: ProviderInstanceId;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
   readonly selectedModel: ModelSelection | null;
+  /** The model a thread on Auto runs on now. */
+  readonly runningModel?: ModelSelection | undefined;
   readonly prompt: string;
   readonly onPromptChange: (prompt: string) => void;
   readonly reportedModelSelection?: ModelSelection | null;
@@ -371,17 +383,23 @@ function ThreadSettingsSessionProvider(
     option.selection.model === props.selectedModel.model;
   const needsHiddenSelection =
     props.selectedModel && !props.providerGroups.some((group) => group.models.some(isApplied));
+  const autoGroups = props.providerGroups.filter((group) =>
+    group.models.some(({ selection }) => isAutoSelection(selection)),
+  );
   const providerGroups =
     needsHiddenSelection && config
-      ? groupByProvider(
-          buildModelOptions(
-            serverConfigForCwd(config, props.cwd),
-            props.selectedModel,
-            props.lockedProviderInstanceId,
-            props.projectId,
-            true,
-          ).filter((model) => !model.isHidden || isApplied(model)),
-        )
+      ? [
+          ...autoGroups,
+          ...groupByProvider(
+            buildModelOptions(
+              serverConfigForCwd(config, props.cwd),
+              props.selectedModel,
+              props.lockedProviderInstanceId,
+              props.projectId,
+              true,
+            ).filter((model) => !model.isHidden || isApplied(model)),
+          ),
+        ]
       : props.providerGroups;
   const legacyFavorites = AsyncResult.isSuccess(preferences)
     ? (preferences.value.modelFavorites ?? EMPTY_MODEL_FAVORITES)
@@ -426,7 +444,10 @@ function ThreadSettingsSessionProvider(
     railChoice === FAVORITES_SECTION_KEY ||
     (railChoice !== undefined && providerGroups.some((group) => group.providerKey === railChoice))
       ? railChoice
-      : favoriteCatalogModels(providerGroups, favoriteKeys).length > 0
+      : isAutoSelection(props.selectedModel) ||
+          favoriteCatalogModels(providerGroups, favoriteKeys).some(
+            ({ selection }) => !isAutoSelection(selection),
+          )
         ? FAVORITES_SECTION_KEY
         : (providerGroups.find((group) => group.providerKey === props.selectedModel?.instanceId)
             ?.providerKey ??
@@ -492,6 +513,16 @@ function ThreadSettingsSessionProvider(
   );
   const appliedModel =
     providerGroups.flatMap((group) => group.models).find((option) => isApplied(option)) ?? null;
+  // Access follows the model a thread on Auto runs on now.
+  const runningModel = isAutoSelection(props.selectedModel)
+    ? (providerGroups
+        .flatMap((group) => group.models)
+        .find(
+          ({ selection }) =>
+            selection.instanceId === props.runningModel?.instanceId &&
+            selection.model === props.runningModel.model,
+        ) ?? null)
+    : appliedModel;
   const displayedDescriptors = resolveProviderOptionDescriptors({
     capabilities: appliedModel?.capabilities,
     selections: props.selectedModel?.options,
@@ -505,11 +536,11 @@ function ThreadSettingsSessionProvider(
           input: { instanceId: model.selection.instanceId, cwd: props.cwd },
         })
       : null;
-  const appliedRuntimeModeLimits = useEnvironmentQuery(runtimeModeLimitsFor(appliedModel)).data
+  const appliedRuntimeModeLimits = useEnvironmentQuery(runtimeModeLimitsFor(runningModel)).data
     ?.limits;
   const runtimeModeChoices = withProviderRuntimeModeLimits(
     withManagedRuntimeModeLimits(
-      runtimeModeChoicesForSupportedModes(appliedModel?.supportedRuntimeModes),
+      runtimeModeChoicesForSupportedModes(runningModel?.supportedRuntimeModes),
       [config?.managedPolicy],
       messages,
     ),
@@ -579,11 +610,13 @@ function ThreadSettingsSessionProvider(
 
   const environmentId = props.environmentId;
   // Like the web picker's open tab: scanning every provider would spawn a probe per provider.
-  const providerInstanceId = props.selectedModel?.instanceId;
+  const providerInstanceId = (props.runningModel ?? props.selectedModel)?.instanceId;
   const scannedInstanceId =
     rail === FAVORITES_SECTION_KEY ? providerInstanceId : ProviderInstanceId.make(rail);
   const workspaceScan =
-    props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
+    props.cwd && scannedInstanceId && scannedInstanceId !== AUTO_PROVIDER_INSTANCE_ID
+      ? { instanceId: scannedInstanceId, cwd: props.cwd }
+      : null;
 
   const value = {
     environmentId,
@@ -690,7 +723,11 @@ function ThreadSettingsModelListRow(props: {
       onPress={onPress}
       isFavorite={session.favoriteKeys.has(props.option.key)}
       favoritesLoaded={session.favoritesLoaded}
-      onToggleFavorite={() => session.toggleFavorite(props.option)}
+      onToggleFavorite={
+        isAutoSelection(props.option.selection)
+          ? undefined
+          : () => session.toggleFavorite(props.option)
+      }
       option={props.option}
       showProvider={props.showProvider === true}
       selected={session.isApplied(props.option)}
@@ -958,11 +995,13 @@ function ModelRail() {
       label: gt({ context: "section heading for favorite models" })`Favorites`,
       model: undefined,
     },
-    ...session.providerGroups.map((group) => ({
-      key: group.providerKey,
-      label: group.providerLabel,
-      model: group.models[0],
-    })),
+    ...session.providerGroups
+      .filter((group) => group.providerKey !== AUTO_PROVIDER_INSTANCE_ID)
+      .map((group) => ({
+        key: group.providerKey,
+        label: group.providerLabel,
+        model: group.models[0],
+      })),
   ];
   return (
     <View className="w-[58px] items-center">
@@ -1320,17 +1359,19 @@ export function ExistingThreadSettingsRouteScreen({
     return <View className="flex-1 bg-sheet" />;
   }
 
-  const serverConfig = serverConfigForCwd(
-    selectedEnvironmentRuntime?.serverConfig ?? null,
-    selectedThreadCwd,
+  const pickedSelection = draftSettings.modelSelection ?? selectedThread.modelSelection;
+  const serverConfig = serverConfigWithAuto(
+    serverConfigForCwd(selectedEnvironmentRuntime?.serverConfig ?? null, selectedThreadCwd),
+    pickedSelection,
   );
-  const modelSelection = draftSettings.modelSelection ?? selectedThread.modelSelection;
+  const modelSelection = requestedModelSelection(serverConfig, pickedSelection);
+  const runningModel = isAutoSelection(modelSelection) ? selectedThread.modelSelection : undefined;
   const lockedProviderInstanceId = threadAllowsProviderSwitch({
     thread: selectedThread,
     projection: structure?.projection,
   })
     ? undefined
-    : modelSelection.instanceId;
+    : (runningModel ?? modelSelection).instanceId;
   const modelOptions = buildModelOptions(
     serverConfig,
     modelSelection,
@@ -1352,11 +1393,15 @@ export function ExistingThreadSettingsRouteScreen({
       {...(lockedProviderInstanceId ? { lockedProviderInstanceId } : {})}
       providerGroups={groupByProvider(modelOptions)}
       selectedModel={modelSelection}
+      runningModel={runningModel}
       prompt={prompt}
       onPromptChange={(text) => setComposerDraftText(draftKey, text)}
       reportedModelSelection={reportedModelSelection}
       onSelectModel={(option) => {
-        const selection = withStoredThreadModelOptions(option, selectedThread.modelSelection);
+        const selection = pickedModelSelection(
+          withStoredThreadModelOptions(option, selectedThread.modelSelection),
+          modelSelection,
+        );
         rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
         updateModelSelection(selection);
       }}

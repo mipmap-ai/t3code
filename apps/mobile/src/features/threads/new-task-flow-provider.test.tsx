@@ -364,6 +364,7 @@ it("keeps the draft on a project the screen picks as it mounts", async () => {
 it("does not send a saved draft to another project after its project is removed", async () => {
   using screen = setup();
   mocks.serverConfig.mockReturnValue({
+    environment: { capabilities: {} },
     settings: DEFAULT_SERVER_SETTINGS,
     providers: [
       {
@@ -413,6 +414,7 @@ it("does not send a saved draft to another project after its project is removed"
 it("keeps the first line's indentation in a multiline first message", async () => {
   using screen = setup();
   mocks.serverConfig.mockReturnValue({
+    environment: { capabilities: {} },
     settings: DEFAULT_SERVER_SETTINGS,
     providers: [
       {
@@ -511,6 +513,7 @@ it("owns a status stream only while the draft is active, retaining draft choices
 it("saves the effort chosen in the picker over the previously remembered effort", async () => {
   using screen = setup();
   mocks.serverConfig.mockReturnValue({
+    environment: { capabilities: {} },
     settings: DEFAULT_SERVER_SETTINGS,
     providers: [
       {
@@ -539,6 +542,7 @@ it("saves the effort chosen in the picker over the previously remembered effort"
 });
 
 const codexConfig = {
+  environment: { capabilities: {} },
   settings: DEFAULT_SERVER_SETTINGS,
   providers: [
     {
