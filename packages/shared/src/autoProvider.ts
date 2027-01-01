@@ -70,10 +70,13 @@ export const autoModelSelection = (
   ...(without ? { auto: { level, without } } : {}),
 });
 
-/** Takes its level from the default model of the project it starts in. */
-export const AUTO_WITHOUT_LEVEL: ModelSelection = {
+/**
+ * Auto for a linked workflow step that names no model. The machine it starts on takes the level
+ * from its own project, and the model id tells it apart from a step that names Auto.
+ */
+export const AUTO_BY_DEFAULT: ModelSelection = {
   instanceId: AUTO_PROVIDER_INSTANCE_ID,
-  model: AUTO_PROVIDER_MODEL,
+  model: "default",
 };
 
 /** What an agent's work sends to another machine when it names no model, so that one picks. */

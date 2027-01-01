@@ -317,6 +317,8 @@ const make = Effect.gen(function* () {
   let recentPicks: ReadonlyArray<{ readonly key: string; readonly at: number }> = [];
   /** Threads whose wait for a provider is recorded; the recovery worker asks again every 5 minutes. */
   const stuckThreads = new Map<ThreadId, true>();
+  /** Threads whose last pick was already reported as overridden. */
+  const overriddenThreads = new Map<ThreadId, true>();
   /** By thread, or by request until its thread is named. */
   const pickFacts = new Map<
     string,
@@ -660,6 +662,7 @@ const make = Effect.gen(function* () {
       if (factsKey !== undefined) remember(pickFacts, factsKey, { selection, facts });
     }
 
+    if (selection && work.threadId) overriddenThreads.delete(work.threadId);
     if (trigger === "moved" && work.threadId) {
       const isKnown = stuckThreads.delete(work.threadId);
       if (!selection) {
@@ -747,6 +750,8 @@ const make = Effect.gen(function* () {
   });
 
   const reportOverride = Effect.fn("AutoProvider.reportOverride")(function* (input: AutoOverride) {
+    if (overriddenThreads.has(input.threadId)) return;
+    remember(overriddenThreads, input.threadId, true);
     const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"]);
     const providers = yield* providerRegistry.getProviders;
     const from = providerDimensions(providers, input.from);

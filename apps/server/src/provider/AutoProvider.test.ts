@@ -241,6 +241,26 @@ describe("AutoProvider", () => {
     ),
   );
 
+  it.effect("counts one change away from Auto for each pick", () => {
+    const recorded: Array<unknown> = [];
+    const providers = [provider("claudeAgent", 10), provider("codex", 50)];
+    return run({ providers, recorded, refusedBy: ["antigravity"] }, (autoProvider) =>
+      Effect.gen(function* () {
+        const pick = autoProvider.pick({ ...work, requested: auto });
+        const from = yield* pick;
+        const change = autoProvider.overridden({ threadId, from, to: from, by: "person" });
+        yield* change;
+        yield* change;
+        yield* TestClock.adjust("1 second");
+        assert.lengthOf(recorded, 2);
+        yield* pick;
+        yield* change;
+        yield* TestClock.adjust("1 second");
+        assert.lengthOf(recorded, 4);
+      }),
+    );
+  });
+
   it.effect("waits for a missing reading and uses what it says", () => {
     const providers = [provider("claudeAgent", 10, now - 2 * HOUR), provider("codex", 50)];
     return run(

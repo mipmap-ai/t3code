@@ -7,12 +7,7 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts";
-import {
-  AUTO_WITHOUT_LEVEL,
-  autoLevelOf,
-  autoModelSelection,
-  isAutoSelection,
-} from "@t3tools/shared/autoProvider";
+import { AUTO_BY_DEFAULT } from "@t3tools/shared/autoProvider";
 import {
   fileBasename,
   isWindowsDrivePath,
@@ -259,15 +254,10 @@ export const make = Effect.gen(function* () {
         // The thread there says which run it is a step of, and where that run lives.
         workflowRun: { environmentId: here, ...input.origin },
       });
-    // Without a level it would be taken there for a step that names no model.
-    const named =
-      isAutoSelection(input.model) && autoLevelOf({ options: input.model?.options ?? [] }) === null
-        ? autoModelSelection("medium")
-        : input.model;
-    const asNamed = launch(named).pipe(Effect.retry(retried));
+    const asNamed = launch(input.model).pipe(Effect.retry(retried));
     const launched = yield* (
       input.model === undefined && (yield* usesAuto(environment))
-        ? launch(AUTO_WITHOUT_LEVEL).pipe(
+        ? launch(AUTO_BY_DEFAULT).pipe(
             Effect.retry({
               ...retried,
               while: (error) => !isFinal(error) && !isProviderUnavailable(error),

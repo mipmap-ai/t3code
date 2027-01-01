@@ -306,11 +306,8 @@ it.effect("lets a linked environment pick the provider, and inherits there when 
       code: "provider_unavailable",
       message: "Every subscription is used up.",
     });
-    assert.deepStrictEqual(yield* launchedOn(true, [launched]), [auto]);
-    // A step that names Auto itself is told apart by its level.
-    assert.deepStrictEqual(yield* launchedOn(true, [launched], auto), [
-      { ...auto, options: [{ id: "effort", value: "medium" }] },
-    ]);
+    assert.deepStrictEqual(yield* launchedOn(true, [launched]), [{ ...auto, model: "default" }]);
+    assert.deepStrictEqual(yield* launchedOn(true, [launched], auto), [auto]);
     assert.deepStrictEqual((yield* launchedOn(true, [spent, launched])).at(-1), undefined);
     assert.deepStrictEqual(yield* launchedOn(false, [launched]), [undefined]);
   }),

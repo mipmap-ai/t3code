@@ -7,7 +7,6 @@ import {
 } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { autoLevelOf, isAutoSelection, keepAuto } from "@t3tools/shared/autoProvider";
-import { draftModelPickMatchesThread } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
 import type * as AutoProvider from "../provider/AutoProvider.ts";
@@ -17,7 +16,7 @@ type Thread = Pick<OrchestrationV2ThreadProjection, "thread" | "runs">;
 
 interface AutoSelectionDeps {
   readonly autoProvider: (typeof AutoProvider.AutoProvider)["Service"];
-  /** The thread with its unfinished runs, waiting ones included. */
+  /** The thread with its unfinished runs. */
   readonly getThread: (threadId: ThreadId) => Effect.Effect<Thread, OrchestratorV2Error>;
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
 }
@@ -96,7 +95,6 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
     if (yield* deps.hasReceipt(command.commandId)) return settled(command);
     const { thread, runs } = yield* deps.getThread(command.threadId);
     const current = thread.modelSelection;
-    const isRunning = runs.some(({ status }) => status !== "queued");
     const work = {
       surface: "thread",
       projectId: thread.projectId,
@@ -109,23 +107,13 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
         ...work,
         requested: sent,
         inherited: current,
-        isRunning,
+        isRunning: runs.length > 0,
       });
       return settled({ ...command, modelSelection });
     }
     const isChoice =
       command.type === "thread.model-selection.set" || command.type === "provider.switch";
     if (sent && !namesAuto && !sent.auto && (isChoice || keepAuto(sent, current) === sent)) {
-      // A waiting message that left Auto was counted, and editing it is not another change.
-      const isCounted = runs.some(
-        (run) =>
-          run.status === "queued" &&
-          !run.modelSelection.auto &&
-          (command.type === "queued-run.edit"
-            ? run.id === command.runId
-            : draftModelPickMatchesThread(sent, run.modelSelection)),
-      );
-      if (isCounted) return settled(command);
       const isAgent =
         MCP_COMMAND.test(command.commandId) ||
         (command.type === "message.dispatch" && command.createdBy !== "user");
@@ -146,7 +134,7 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
     }
     const startsTurn =
       (command.type === "message.dispatch" || command.type === "runtime-request.respond") &&
-      !isRunning;
+      runs.length === 0;
     const moved = startsTurn
       ? yield* deps.autoProvider
           .move({ ...work, selection: next })

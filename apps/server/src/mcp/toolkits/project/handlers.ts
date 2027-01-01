@@ -41,7 +41,7 @@ import * as AutoProvider from "../../../provider/AutoProvider.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { ModelRoutingService } from "../../../modelRouting/service.ts";
 import * as DateTime from "effect/DateTime";
-import { autoLevelOf, isAutoSelection } from "@t3tools/shared/autoProvider";
+import { AUTO_BY_DEFAULT, isAutoSelection } from "@t3tools/shared/autoProvider";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
   resolveProjectFileBackedSetting,
@@ -797,10 +797,7 @@ const launchesThread = McpToolAccess.startsThreads(
             .pick({
               ...work,
               requested: askedSelection,
-              // A linked workflow step that names no model comes here as Auto without a level.
-              ...(input.workflowRun && autoLevelOf(askedSelection) === null
-                ? { request: "default" }
-                : {}),
+              ...(askedSelection.model === AUTO_BY_DEFAULT.model ? { request: "default" } : {}),
               inherited: caller?.modelSelection,
             })
             .pipe(
