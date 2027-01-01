@@ -13,7 +13,6 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import { appAtomRegistry as registry } from "../../rpc/atomRegistry";
 import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
-import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { shellEnvironment } from "../../state/shell";
@@ -58,10 +57,6 @@ const isContinuing = (earlier: SidebarMedia, later: SidebarMedia) =>
 
 const endsAt = ({ sampledAt, positionMs, durationMs = Infinity }: SidebarMedia) =>
   sampledAt + durationMs - positionMs;
-
-/** A song that ran out stops at its start or end, so only the user pauses one partway through. */
-const isPausedPartway = ({ rate, positionMs, durationMs = Infinity }: SidebarMedia) =>
-  !rate && positionMs > 1500 && durationMs - positionMs > 1500;
 
 /** Does a tap's slow lookups ahead of it. A host too old to know the request only ignores it. */
 export function prepareSpotify(environmentId: EnvironmentId, song: SidebarMedia) {
@@ -157,12 +152,10 @@ export async function selectSpotify(
   const local = Atom.make((get) =>
     localId ? get(serverEnvironment.configValueAtom(localId))?.hostPressure?.nowPlaying : undefined,
   );
-  const readLocal = () => registry.get(local)?.find((song) => song.id === previousId && song.rate);
-  let lastLocal: SidebarMedia | undefined;
   let giveUp: ReturnType<typeof setTimeout> | undefined;
-  // Gives the other machine time to report its next song, or a corrected position.
+  // Gives the other machine time to report its next song, and this Mac time to correct a reading.
   const waitForNext = () => {
-    giveUp ??= setTimeout(stopFollowing, 8000);
+    giveUp ??= setTimeout(stopFollowing, 12_000);
   };
   const stopWaiting = () => {
     clearTimeout(giveUp);
@@ -173,12 +166,6 @@ export async function selectSpotify(
   let changing = false;
   const advance = async () => {
     if (changing || signal.aborted) return;
-    if (
-      registry.get(environmentPresentations.presentationAtom(environmentId))?.connection.phase !==
-        "connected" ||
-      readLocalId() !== localId
-    )
-      return stopFollowing();
     const songs = registry.get(remote);
     const next =
       songs?.find((song) => song.id === synced.id) ?? (songs?.length === 1 ? songs[0] : undefined);
@@ -196,7 +183,6 @@ export async function selectSpotify(
     if (playedId) {
       previousId = playedId;
       synced = next;
-      lastLocal = readLocal();
       show();
     } else {
       // Windows can name the next song before it has that song's length and position.
@@ -206,27 +192,14 @@ export async function selectSpotify(
   };
   const unsubscribe = registry.subscribe(remote, () => void advance());
   signal.addEventListener("abort", unsubscribe, { once: true });
-  if (localId) {
-    lastLocal = readLocal();
-    const unwatch = registry.subscribe(local, (songs) => {
-      if (changing || signal.aborted) return;
-      const ours = readLocal();
-      if (ours) {
-        lastLocal = ours;
-        stopWaiting();
-        return;
-      }
-      // At the end of a song Spotify stops or picks a similar one. Before that, it was the user.
-      const other = songs?.[0];
-      if (other && isPausedPartway(other)) return stopFollowing();
-      const changedAt = other?.rate
-        ? other.sampledAt - other.positionMs
-        : toServerClock(localId, Date.now());
-      if (!lastLocal || changedAt >= endsAt(lastLocal) - 1500) waitForNext();
-      else stopFollowing();
-    });
-    signal.addEventListener("abort", unwatch, { once: true });
-  }
+  // A reading can miss a song that is loading or show the one before it, and the next one is over
+  // four seconds away, so only a lasting change ends the follow. The host checks Spotify itself before it plays the next song over the user's.
+  const unwatch = registry.subscribe(local, (songs) => {
+    if (changing) return;
+    if (songs?.some((song) => song.id === previousId && song.rate)) stopWaiting();
+    else waitForNext();
+  });
+  signal.addEventListener("abort", unwatch, { once: true });
   void advance();
   return true;
 }
