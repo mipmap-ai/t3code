@@ -5,7 +5,6 @@ import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import * as session from "../../state/session";
 import { shellEnvironment } from "../../state/shell";
@@ -41,9 +40,6 @@ async function follow() {
   vi.useFakeTimers({ now: START });
   vi.stubGlobal("window", { desktopBridge: {} });
   const mocks: { mockRestore(): void }[] = [
-    vi
-      .spyOn(environmentPresentations, "presentationAtom")
-      .mockReturnValue(Atom.make({ connection: { phase: "connected" } }) as never),
     vi.spyOn(session, "readEnvironmentScope").mockReturnValue(true),
     vi
       .spyOn(musicHost, "readMusicHost")
@@ -124,17 +120,40 @@ it("returns to the other machine's position when its song is sought", async () =
   expect(session.play.mock.lastCall?.[1].input).toMatchObject({ positionMs: 200_000 });
 });
 
+const misread = [
+  ["reports nothing", []],
+  ["reports a pause", [{ ...song, id: "here-1", positionMs: 80_000, rate: 0 }]],
+  ["reports the song from before the tap", [{ ...song, id: "earlier", rate: 0 }]],
+] as const;
+
+it.each(misread)("keeps following when this Mac briefly %s", async (_name, here) => {
+  await using session = await follow();
+  await session.reportLocal(START + 20_000, ...here);
+  await session.reportLocal(START + 24_000, {
+    ...song,
+    id: "here-1",
+    positionMs: 84_000,
+    sampledAt: START + 24_000,
+  });
+  await session.reportRemote(END + 2000, report("next", END, END + 2000));
+  expect(session.play).toHaveBeenCalledOnce();
+  expect(session.following()).toBe("next");
+});
+
 it.each([
   ["picks a song", START + 20_000, report("mine", START + 19_000, START + 20_000)],
   ["pauses", START + 20_000, { ...song, id: "here-1", positionMs: 80_000, rate: 0 }],
   // This Mac can take a few seconds to report a pause.
   ["pauses near the end", END - 1000, { ...song, id: "here-1", positionMs: 299_000, rate: 0 }],
-])("stops at once when the user %s here", async (_name, time, here) => {
+])("stops when the user %s here", async (_name, time, here) => {
   await using session = await follow();
   await session.reportLocal(time, here);
-  expect(session.following()).toBeUndefined();
+  // The host sees the user's change and refuses the next song.
+  session.play.mockReturnValue(Effect.succeed(null));
   await session.reportRemote(time + 2000, report("next", time, time + 2000));
-  expect(session.play).not.toHaveBeenCalled();
+  expect(session.following()).not.toBe("next");
+  await session.at(time + 11_000);
+  expect(session.following()).toBeUndefined();
 });
 
 it("stops when the other machine plays nothing after the song", async () => {
@@ -148,9 +167,6 @@ it("stops when the other machine plays nothing after the song", async () => {
 it("plays another machine's song at its position on the paired Mac when the sandbox hides its id", async () => {
   vi.stubGlobal("window", { desktopBridge: {} });
   using _now = vi.spyOn(Date, "now").mockReturnValue(song.sampledAt + 5_000);
-  using _connected = vi
-    .spyOn(environmentPresentations, "presentationAtom")
-    .mockReturnValue(Atom.make({ connection: { phase: "connected" } }) as never);
   using _scope = vi
     .spyOn(session, "readEnvironmentScope")
     .mockImplementation((id) => id === THIS_MAC);
