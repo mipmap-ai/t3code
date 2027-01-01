@@ -293,6 +293,7 @@ import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
+import { withAutoEntry } from "../../autoProviderEntry";
 import { getComposerPromptInjectionState, getComposerReasoningStep } from "./composerProviderState";
 import { readPromptUltrathink } from "./TraitsPicker";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
@@ -1253,10 +1254,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedInstanceId,
     selectedProvider,
     selectedProviderModels,
-    composerModelOptions,
     selectedModel,
     composerProviderState,
+    autoEntry,
+    autoSelection,
+    picker,
   } = useComposerProviderModel({
+    environmentId,
     providerStatuses,
     settings,
     activeProjectId,
@@ -1326,11 +1330,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? undefined
       : clampManagedRuntimeMode(managedPolicy, compatibleRuntimeMode, compatibleRuntimeModes);
 
-  const providerSendBlockReason = getAntigravitySendBlockReason(
-    selectedProviderEntry?.snapshot,
-    selectedModel,
-    m,
-  );
+  const providerSendBlockReason = autoSelection
+    ? null
+    : getAntigravitySendBlockReason(selectedProviderEntry?.snapshot, selectedModel, m);
   const sendDisabledReason =
     externalSendDisabledReason ??
     (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
@@ -1354,13 +1356,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       instanceId: selectedProviderEntry?.instanceId,
     });
 
-  const selectedPromptEffort = composerProviderState.promptEffort;
+  const selectedPromptEffort = autoSelection ? null : composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
-  const selectedModelSelection: ModelSelection = createModelSelection(
-    selectedInstanceId,
-    selectedModel,
-    selectedModelOptionsForDispatch,
-  );
+  const selectedModelSelection: ModelSelection =
+    autoSelection ??
+    createModelSelection(selectedInstanceId, selectedModel, selectedModelOptionsForDispatch);
   const selectedModelForPicker = selectedModel;
   const modelOptionsByInstance = new Map<ProviderInstanceId, ReadonlyArray<AppModelOption>>();
   for (const entry of providerInstanceEntries) {
@@ -1376,7 +1376,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   }
 
+  const pickerLists = withAutoEntry(
+    autoEntry,
+    providerInstanceEntries,
+    modelOptionsByInstance,
+    settings,
+  );
   const selectedModelForPickerWithCustomFallback = (() => {
+    if (autoSelection) return autoSelection.model;
     const currentOptions = modelOptionsByInstance.get(selectedInstanceId) ?? [];
     return currentOptions.some((option) => option.slug === selectedModelForPicker)
       ? selectedModelForPicker
@@ -3477,12 +3484,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         routeKind={typeof composerDraftTarget === "string" ? "draft" : routeKind}
         routeThreadRef={routeThreadRef}
         draftId={typeof composerDraftTarget === "string" ? composerDraftTarget : draftId}
-        selectedProvider={selectedProvider}
-        selectedInstanceId={selectedInstanceId}
-        selectedModel={selectedModel}
-        selectedProviderModels={selectedProviderModels}
-        composerModelOptions={composerModelOptions}
-        reportedModelSelection={reportedModelSelection}
+        picker={picker}
+        reportedModelSelection={autoSelection ? null : reportedModelSelection}
         promptUltrathink={promptUltrathink}
         onPromptEdit={editPromptFromTraitsStable}
         compatibleRuntimeMode={compatibleRuntimeMode}
@@ -3510,9 +3513,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedModelForPickerWithCustomFallback={selectedModelForPickerWithCustomFallback}
         lockedProvider={lockedProvider}
         lockedContinuationGroupKey={lockedContinuationGroupKey}
-        providerInstanceEntries={providerInstanceEntries}
+        providerInstanceEntries={pickerLists.entries}
         keybindings={keybindings}
-        modelOptionsByInstance={modelOptionsByInstance}
+        modelOptionsByInstance={pickerLists.options}
         terminalOpen={terminalOpen}
         modelPickerOpen={isComposerModelPickerOpen}
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
@@ -4632,12 +4635,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         const change = getComposerReasoningStep(
           {
-            provider: selectedProvider,
-            instanceId: selectedInstanceId,
-            model: selectedModel,
-            models: selectedProviderModels,
-            modelOptions: composerModelOptions?.[selectedInstanceId],
-            reportedModelSelection,
+            provider: picker.provider,
+            instanceId: picker.instanceId,
+            model: picker.model,
+            models: picker.models,
+            modelOptions: picker.modelOptions,
+            reportedModelSelection: autoSelection ? null : reportedModelSelection,
             prompt: promptRef.current,
             cursor: readComposerSnapshotStable().expandedCursor,
             direction,
@@ -4647,9 +4650,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (!change) return;
         useComposerDraftStore
           .getState()
-          .setProviderModelOptions(composerDraftTarget, selectedProvider, change.modelOptions, {
-            instanceId: selectedInstanceId,
-            model: selectedModel,
+          .setProviderModelOptions(composerDraftTarget, picker.provider, change.modelOptions, {
+            instanceId: picker.instanceId,
+            model: picker.model,
             persistSticky: true,
           });
         applyThreadModelPick(composerDraftTarget);
@@ -4839,7 +4842,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       canInsertComposerText,
       foldPastedText,
       composerDraftTarget,
-      composerModelOptions,
+      autoSelection,
+      picker,
       isEditingQueuedMessage,
       composerCursor,
       activePendingProgress,
@@ -4873,7 +4877,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       resetComposerTrigger,
       setComposerTrigger,
       selectedModel,
-      selectedInstanceId,
       reportedModelSelection,
       selectedModelSelection,
       multipleModelSelections,

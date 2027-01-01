@@ -35,6 +35,7 @@ import {
   DraftId,
 } from "../../composerDraftStore";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { createModelSelection } from "@t3tools/shared/model";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { getComposerPromptInjectionState, getComposerProviderState } from "./composerProviderState";
@@ -455,6 +456,9 @@ export function resolveMultipleModelTargets(
 ): Array<MultipleModelTarget | { readonly error: string }> {
   const { messageText } = input;
   return input.selections.map((selection) => {
+    if (isAutoSelection(selection)) {
+      return { selection, text: messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT };
+    }
     const provider = input.providerInstanceEntries.find(
       (entry) => entry.instanceId === selection.instanceId,
     );

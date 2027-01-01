@@ -2,10 +2,11 @@ import {
   managedRuntimeModeDenial,
   providerRuntimeModeLimitMessage,
 } from "@t3tools/client-runtime/contract-labels";
-import type {
-  ManagedPolicySummary,
-  ProviderRuntimeModeLimit,
-  RuntimeMode,
+import {
+  AUTO_PROVIDER_INSTANCE_ID,
+  type ManagedPolicySummary,
+  type ProviderRuntimeModeLimit,
+  type RuntimeMode,
 } from "@t3tools/contracts";
 import { mSource, msg, type Msg } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
@@ -93,6 +94,8 @@ export function draftRuntimeModeLimitsInstance<InstanceId extends string>(
 ): InstanceId | undefined {
   const first = multipleModelSelections?.[0];
   if (multipleModelSelections === null || first === undefined) return activeInstanceId;
+  // Auto has no instance of its own to read limits from.
+  if (first.instanceId === String(AUTO_PROVIDER_INSTANCE_ID)) return undefined;
   return multipleModelSelections.every((selection) => selection.instanceId === first.instanceId)
     ? first.instanceId
     : undefined;

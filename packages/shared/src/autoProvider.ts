@@ -2,6 +2,7 @@ import {
   AUTO_PROVIDER_INSTANCE_ID,
   AUTO_PROVIDER_MODEL,
   isProviderAvailable,
+  ProviderDriverKind,
   type AutoProviderLevel,
   type ModelCapabilities,
   type ModelSelection,
@@ -424,15 +425,15 @@ export function chooseAutoRoute(routes: ReadonlyArray<AutoRoute>): AutoChoice {
 }
 
 /**
- * Whether a client should offer Auto: two different accounts it could balance. The server decides
- * again, with fresher readings, when a thread starts.
+ * The providers Auto balances between, one for each account. The server decides again, with fresher
+ * readings, when a thread starts.
  */
-export function offersAuto(
+export function autoBalancedProviders(
   providers: ReadonlyArray<ServerProvider>,
   sources: UsageLimitSourceSnapshots,
-): boolean {
+): ReadonlyArray<ServerProvider> {
   const keyOf = autoRouteKeys(providers);
-  const keys = new Set<string>();
+  const byKey = new Map<string, ServerProvider>();
   for (const provider of providers) {
     const model = provider.models.find(({ isDefault }) => isDefault) ?? provider.models[0];
     if (!model || !canRunAuto(provider)) continue;
@@ -444,7 +445,68 @@ export function offersAuto(
           .map((account) => account.usageLimits)
       : [provider.usageLimits];
     if (!limits.some((limit) => limit?.windows.some(({ kind }) => kind === "weekly"))) continue;
-    keys.add(keyOf(provider));
+    const key = keyOf(provider);
+    if (!byKey.has(key)) byKey.set(key, provider);
   }
-  return keys.size > 1;
+  return [...byKey.values()];
 }
+
+/** Auto needs two accounts to choose between. */
+export const offersAuto = (
+  providers: ReadonlyArray<ServerProvider>,
+  sources: UsageLimitSourceSnapshots,
+) => autoBalancedProviders(providers, sources).length > 1;
+
+/** The level a selection asks Auto for, or null when it names a model itself. */
+export const requestedAutoLevel = (
+  selection: ModelSelection | null | undefined,
+): AutoProviderLevel | null =>
+  selection?.auto?.level ??
+  (isAutoSelection(selection) ? (autoLevelOf(selection) ?? "medium") : null);
+
+/**
+ * Auto as model pickers list it, so they need no second kind of row. It is never part of a
+ * server's providers. `balances` names the providers it chooses between, and `running` the model a
+ * thread on Auto has now.
+ */
+export const autoPickerProvider = (input: {
+  readonly balances: ReadonlyArray<string>;
+  readonly running?: string | undefined;
+}): ServerProvider => ({
+  instanceId: AUTO_PROVIDER_INSTANCE_ID,
+  driver: ProviderDriverKind.make(AUTO_PROVIDER_INSTANCE_ID),
+  displayName: "Auto",
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "1970-01-01T00:00:00.000Z",
+  models: [
+    {
+      slug: AUTO_PROVIDER_MODEL,
+      name: "Auto",
+      shortName: input.running ? `Auto - ${input.running}` : "Auto",
+      ...(input.balances.length > 0 ? { subProvider: input.balances.join(", ") } : {}),
+      isCustom: false,
+      isDefault: true,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Reasoning",
+            type: "select",
+            role: "reasoning",
+            options: AUTO_PROVIDER_LEVELS.map((level) => ({
+              id: level,
+              label: level === "xhigh" ? "Extra High" : level[0]!.toUpperCase() + level.slice(1),
+              ...(level === "medium" ? { isDefault: true } : {}),
+            })),
+          },
+        ],
+      },
+    },
+  ],
+  slashCommands: [],
+  skills: [],
+});

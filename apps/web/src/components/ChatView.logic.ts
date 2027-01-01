@@ -4,6 +4,7 @@ import { replaceComposerContextReferences } from "@t3tools/shared/composerContex
 import { mSource, getMessages, msg, plural, part } from "gt-react";
 import type { MessageResolver } from "../i18n/messages";
 import {
+  AUTO_PROVIDER_INSTANCE_ID,
   findProviderHandoffAtRewindBoundary,
   type OrchestrationV2ProviderTurn,
   type RunAttemptId,
@@ -552,7 +553,10 @@ export function resolveComposerProviderSelection(input: {
   lockedInstanceId: ProviderInstanceId | null | undefined;
 }) {
   const requestedInstanceId = input.candidateInstanceIds.find(
-    (candidate) => candidate != null && candidate !== NO_PROVIDER_MODEL_SELECTION.instanceId,
+    (candidate) =>
+      candidate != null &&
+      candidate !== NO_PROVIDER_MODEL_SELECTION.instanceId &&
+      candidate !== AUTO_PROVIDER_INSTANCE_ID,
   );
   const requestedDriverKind =
     input.lockedProvider ??

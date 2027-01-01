@@ -1,4 +1,5 @@
 import {
+  AUTO_PROVIDER_INSTANCE_ID,
   type CustomModelSetting,
   MODEL_SLUG_ALIASES_BY_PROVIDER,
   ModelCapabilities,
@@ -143,6 +144,10 @@ export function draftModelPickMatchesThread(pick: ModelSelection, thread: ModelS
       ...(fastMode !== undefined && fastMode.value !== false ? [fastMode] : []),
     ]);
   };
+  // Auto as a person picks it names no model; the thread names the one it got.
+  if (pick.instanceId === AUTO_PROVIDER_INSTANCE_ID && thread.auto) {
+    return (getModelSelectionStringOptionValue(pick, "effort") ?? "medium") === thread.auto.level;
+  }
   return (
     pick.auto?.level === thread.auto?.level &&
     modelSelectionsEqual(withoutFastModeOff(pick), withoutFastModeOff(thread))

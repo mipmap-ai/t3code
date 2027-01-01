@@ -14,10 +14,8 @@ import {
 import {
   type EnvironmentId,
   type ModelSelection,
-  type ProviderDriverKind,
   type ProviderInstanceId,
   type RuntimeMode,
-  type ServerProvider,
 } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { cn } from "~/lib/utils";
@@ -46,11 +44,7 @@ export function ComposerControlsBar(props: {
   routeKind: ChatComposerProps["routeKind"];
   routeThreadRef: ChatComposerProps["routeThreadRef"];
   draftId: ChatComposerProps["draftId"];
-  selectedProvider: ProviderDriverKind;
-  selectedInstanceId: ProviderInstanceId;
-  selectedModel: string;
-  selectedProviderModels: ServerProvider["models"];
-  composerModelOptions: ReturnType<typeof useComposerProviderModel>["composerModelOptions"];
+  picker: ReturnType<typeof useComposerProviderModel>["picker"];
   reportedModelSelection: ChatComposerProps["reportedModelSelection"];
   promptUltrathink: PromptUltrathink;
   onPromptEdit: (edit: (prompt: string) => string) => void;
@@ -94,11 +88,7 @@ export function ComposerControlsBar(props: {
     routeKind,
     routeThreadRef,
     draftId,
-    selectedProvider,
-    selectedInstanceId,
-    selectedModel,
-    selectedProviderModels,
-    composerModelOptions,
+    picker,
     reportedModelSelection,
     promptUltrathink,
     onPromptEdit,
@@ -153,15 +143,15 @@ export function ComposerControlsBar(props: {
   const applyThreadModelPick = useApplyThreadModelPick();
   const applyRouteThreadModelPick = useStableCallback(() => applyThreadModelPick(routeThreadRef));
   const traitsInput = resolveComposerTraitsInput({
-    provider: selectedProvider,
-    instanceId: selectedInstanceId,
+    provider: picker.provider,
+    instanceId: picker.instanceId,
     ...(routeKind === "server"
       ? { threadRef: routeThreadRef, onDraftModelOptionsChange: applyRouteThreadModelPick }
       : {}),
     ...(routeKind === "draft" && draftId ? { draftId } : {}),
-    model: selectedModel,
-    models: selectedProviderModels,
-    modelOptions: composerModelOptions?.[selectedInstanceId],
+    model: picker.model,
+    models: picker.models,
+    modelOptions: picker.modelOptions,
     reportedModelSelection,
     promptUltrathink,
     onPromptEdit,
@@ -202,8 +192,8 @@ export function ComposerControlsBar(props: {
       onProviderModelSelect={onProviderModelSelect}
       activeInstanceId={
         providerCatalogPending
-          ? (activeThreadModelSelection?.instanceId ?? selectedInstanceId)
-          : selectedInstanceId
+          ? (activeThreadModelSelection?.instanceId ?? picker.instanceId)
+          : picker.instanceId
       }
       model={
         providerCatalogPending

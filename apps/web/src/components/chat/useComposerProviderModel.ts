@@ -5,6 +5,8 @@ import {
 } from "../../composerDraftStore";
 import { draftModelSelectionApplies } from "../../lib/chatThreadActions";
 import {
+  AUTO_PROVIDER_MODEL,
+  type EnvironmentId,
   type ModelSelection,
   type ProjectId,
   ProviderDriverKind,
@@ -16,6 +18,8 @@ import {
   providerInstanceEntriesFor,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
+import { autoModelSelection } from "@t3tools/shared/autoProvider";
+import { autoPicker, useAutoBalances } from "../../autoProviderEntry";
 import { type UnifiedSettings } from "@t3tools/contracts/settings";
 import { getComposerPromptInjectionState, getComposerProviderState } from "./composerProviderState";
 import { resolveComposerProviderSelection } from "../ChatView.logic";
@@ -23,15 +27,16 @@ import { resolveComposerProviderSelection } from "../ChatView.logic";
 const NO_PROVIDER_MODELS: ServerProvider["models"] = [];
 
 /**
- * The provider instances the composer offers, which one is selected, and the model and options
- * the draft resolves to on it. The draft store is read first so every derivation follows the only
- * hook here; in the composer body they would straddle its later hooks and lose their cache.
+ * The composer's provider, model and options. Its hooks come first: in the composer body they would
+ * straddle later hooks and the derivations would lose their cache. On Auto these stay the concrete
+ * ones, which skills, commands and access follow; only `picker` and `autoSelection` say Auto.
  */
 export function useComposerProviderModel(
   input: Omit<Parameters<typeof resolveComposerProviderSelection>[0], "entries"> & {
     readonly providerStatuses: ReadonlyArray<ServerProvider>;
     readonly settings: UnifiedSettings;
     readonly activeProjectId: ProjectId | null;
+    readonly environmentId: EnvironmentId;
     readonly threadRef: ScopedThreadRef | DraftId;
     readonly threadModelSelection: ModelSelection | null | undefined;
     readonly projectModelSelection: ModelSelection | null | undefined;
@@ -53,6 +58,7 @@ export function useComposerProviderModel(
     threadStarted,
   } = input;
   const draftModelState = useComposerDraftModelState(threadRef);
+  const autoBalances = useAutoBalances(input.environmentId);
   const providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry> = providerInstanceEntriesFor(
     providerStatuses,
     settings,
@@ -92,13 +98,42 @@ export function useComposerProviderModel(
     promptInjectionState,
     modelOptions: modelState.modelOptions?.[selectedInstanceId],
   });
+  const draftSelection =
+    draftModelSelectionApplies(draftModelState, threadStarted) && draftModelState.activeProvider
+      ? draftModelState.modelSelectionByProvider[draftModelState.activeProvider]
+      : undefined;
+  const auto = autoPicker({
+    balances: autoBalances,
+    providers: providerStatuses,
+    requested: draftSelection ?? threadModelSelection ?? projectModelSelection,
+    threadSelection: threadStarted ? threadModelSelection : null,
+  });
+  const autoSelection = auto.level ? autoModelSelection(auto.level) : null;
+  const picker =
+    auto.entry && autoSelection
+      ? {
+          provider: auto.entry.driverKind,
+          instanceId: auto.entry.instanceId,
+          model: AUTO_PROVIDER_MODEL,
+          models: auto.entry.models,
+          modelOptions: autoSelection.options,
+        }
+      : {
+          provider: selectedProvider,
+          instanceId: selectedInstanceId,
+          model: modelState.selectedModel,
+          models: selectedProviderModels,
+          modelOptions: modelState.modelOptions?.[selectedInstanceId],
+        };
   return {
+    autoEntry: auto.entry,
+    autoSelection,
+    picker,
     providerInstanceEntries,
     ...selection,
     selectedInstanceId,
     selectedProvider,
     selectedProviderModels,
-    composerModelOptions: modelState.modelOptions,
     selectedModel: modelState.selectedModel,
     composerProviderState,
   };
