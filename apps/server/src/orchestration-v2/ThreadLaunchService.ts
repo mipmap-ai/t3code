@@ -5,6 +5,7 @@ import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -66,6 +67,7 @@ import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -290,7 +292,9 @@ export class ThreadLaunchService extends Context.Service<
       input: ThreadLaunchInput,
     ) => Effect.Effect<
       ThreadLaunchResult,
-      ThreadLaunchError | ThreadManagement.ThreadManagementProviderInstanceDisabledError
+      | ThreadLaunchError
+      | ThreadManagement.ThreadManagementProviderInstanceDisabledError
+      | AutoProvider.AutoProviderUnavailableError
     >;
     /** Check a new worktree's base ref and branch name before creation for early errors; launch otherwise accepts and reports these failures inside the thread. */
     readonly checkWorktreeBase: (
@@ -359,6 +363,7 @@ const make = Effect.gen(function* () {
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const autoProvider = yield* AutoProvider.AutoProvider;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -473,6 +478,32 @@ const make = Effect.gen(function* () {
     receipts
       .getByCommandId(commandId)
       .pipe(Effect.mapError(mapError(input, "read-receipt", input.threadId)));
+
+  /** The concrete model for a launch on Auto. A replay keeps the one its thread started with. */
+  const settleAuto = Effect.fn("ThreadLaunchService.settleAuto")(function* (
+    input: ThreadLaunchInput,
+    receipt: Option.Option<CommandReceiptStore.CommandReceiptV2>,
+  ) {
+    if (!isAutoSelection(input.modelSelection)) return input;
+    const threadId = Option.isSome(receipt) ? receipt.value.threadId : null;
+    const launched =
+      threadId === null
+        ? null
+        : yield* threads
+            .getThreadShell(threadId)
+            .pipe(Effect.mapError(mapError(input, "create-thread", threadId)));
+    const modelSelection =
+      launched?.modelSelection ??
+      (yield* autoProvider.pick({
+        surface: "new_thread",
+        projectId: input.projectId,
+        runtimeMode: input.runtimeMode,
+        threadId: input.threadId,
+        requested: input.modelSelection,
+        requestKey: input.commandId,
+      }));
+    return { ...input, modelSelection };
+  });
 
   const initialMessageCommandId = (commandId: CommandId) =>
     CommandId.make(`${commandId}:initial-message`);
@@ -1583,7 +1614,9 @@ const make = Effect.gen(function* () {
   });
 
   const launch: ThreadLaunchService["Service"]["launch"] = Effect.fn("ThreadLaunchService.launch")(
-    function* (request) {
+    function* (asked) {
+      const launchReceipt = yield* readReceipt(asked, asked.commandId);
+      const request = yield* settleAuto(asked, launchReceipt);
       // Scratch has no Git repository. Normalize before folder allocation so
       // durable preparation and retries use the thread's own Scratch folder.
       const input: ThreadLaunchInput =
@@ -1611,7 +1644,6 @@ const make = Effect.gen(function* () {
         )("Reusing an existing thread requires a thread id.");
       }
 
-      const launchReceipt = yield* readReceipt(input, input.commandId);
       yield* threads.assertProviderInstanceEnabled({
         projectId: input.projectId,
         commandId: input.commandId,

@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  type ModelSelection,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
   ScheduledTask,
@@ -36,6 +37,7 @@ import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -66,6 +68,7 @@ import {
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -669,6 +672,7 @@ export const layer = Layer.effect(
     const mac = yield* Mac.Mac;
     const bots = yield* makeBots;
     const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
+    const autoProvider = yield* AutoProvider.AutoProvider;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const serviceScope = yield* Effect.scope;
     // Every outcome write names its own run, so a newer run's watch replaces the task's last one.
@@ -1827,14 +1831,29 @@ export const layer = Layer.effect(
               }),
             );
 
-        const launchHere = (workspaceStrategy: ScheduledTask["workspaceStrategy"]) =>
+        // Resolved before a machine is chosen, which depends on the provider.
+        const modelForFreshRun = !isAutoSelection(active.modelSelection)
+          ? Effect.succeed(active.modelSelection)
+          : autoProvider.pick({
+              surface: "scheduled",
+              projectId: active.projectId,
+              runtimeMode: active.runtimeMode,
+              requested: active.modelSelection,
+              requestKey: commandId,
+              patient: true,
+            });
+
+        const launchHere = (
+          workspaceStrategy: ScheduledTask["workspaceStrategy"],
+          modelSelection: ModelSelection,
+        ) =>
           threadLaunch
             .launch({
               commandId,
               projectId: active.projectId,
               title: active.title,
               titleRenamed: true,
-              modelSelection: active.modelSelection,
+              modelSelection,
               runtimeMode: active.runtimeMode,
               interactionMode: active.interactionMode,
               workspaceStrategy,
@@ -1873,13 +1892,16 @@ export const layer = Layer.effect(
             )
           : boundThreadId === null
             ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
+                Effect.all([
+                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy),
+                  modelForFreshRun,
+                ]).pipe(
+                  Effect.flatMap(([workspaceStrategy, modelSelection]) =>
                     Option.isSome(remotePlacement) &&
                     (active.runsOn === "auto" || webhook !== undefined)
                       ? remotePlacement.value
                           .launch({
-                            task: active,
+                            task: { ...active, modelSelection },
                             workspaceStrategy,
                             fireKey,
                             commandId,
@@ -1897,10 +1919,10 @@ export const layer = Layer.effect(
                                       | UltraScheduledTaskPlacement.RemoteLaunchResult
                                       | undefined,
                                   })
-                                : launchHere(workspaceStrategy),
+                                : launchHere(workspaceStrategy, modelSelection),
                             ),
                           )
-                      : launchHere(workspaceStrategy),
+                      : launchHere(workspaceStrategy, modelSelection),
                   ),
                 ),
               )

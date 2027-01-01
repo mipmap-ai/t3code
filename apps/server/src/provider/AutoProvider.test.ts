@@ -6,12 +6,14 @@ import {
   ThreadId,
   TurnItemId,
   type ModelSelection,
+  type OrchestrationV2AppThread,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -78,6 +80,16 @@ const auto: ModelSelection = {
 };
 const work = { surface: "thread", projectId: null, runtimeMode: "full-access", threadId } as const;
 
+const at = DateTime.makeUnsafe(now);
+const parent = makeThread(threadId, at);
+const agentWork = {
+  surface: "delegate",
+  projectId: null,
+  runtimeMode: "full-access",
+  requestKey: "delegate",
+  inherited: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claudeAgent-model" },
+} as const;
+
 const run = <A, E>(
   setup: {
     readonly providers: ReadonlyArray<ServerProvider>;
@@ -85,12 +97,26 @@ const run = <A, E>(
     readonly refusedBy?: ReadonlyArray<string>;
     readonly onRefresh?: Effect.Effect<void>;
     readonly recorded?: Array<unknown>;
+    readonly threads?: ReadonlyArray<OrchestrationV2AppThread>;
+    readonly botThreadId?: ThreadId;
+    readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
   },
   test: (autoProvider: (typeof AutoProvider.AutoProvider)["Service"]) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(now);
     yield* refuse(setup.refusedBy ?? []);
+    const sink = yield* EventSink.EventSinkV2;
+    yield* sink.write({
+      events: (setup.threads ?? []).map((thread) =>
+        threadCreatedEvent(`event:${thread.id}`, thread, thread.createdAt),
+      ),
+    });
+    if (setup.botThreadId) {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO ultra_bots (id, definition) VALUES ('bot', '{}')`;
+      yield* sql`INSERT INTO ultra_bot_chats (thread_id, bot_id) VALUES (${setup.botThreadId}, 'bot')`;
+    }
     const registry = yield* ProviderRegistry.ProviderRegistry;
     const layerInputs = Layer.mergeAll(
       Layer.succeed(ProviderRegistry.ProviderRegistry, {
@@ -120,7 +146,7 @@ const run = <A, E>(
         ProviderRegistry.layerEmpty,
         ModelRoutingInMemory.layerLedger,
         ModelManifest.layerTest,
-        ServerSettings.layerTest(),
+        ServerSettings.layerTest(setup.settings),
         makePersistenceLayers().layerAll,
         Layer.succeed(UsageLimitSources.UsageLimitSources, {
           current: Effect.succeed([]),
@@ -235,15 +261,43 @@ describe("AutoProvider", () => {
   it.effect("fails a spent start a person asked for, and lets an agent inherit", () => {
     const recorded: Array<unknown> = [];
     const providers = [provider("claudeAgent", 100), provider("codex", 100)];
-    return run({ providers, recorded }, (autoProvider) =>
+    return run({ providers, recorded, threads: [parent] }, (autoProvider) =>
       Effect.gen(function* () {
         const error = yield* Effect.flip(autoProvider.pick({ ...work, requested: auto }));
         assert.equal(error.reason, "spent");
         assert.equal(error.reopensAt, now + 84 * HOUR);
-        assert.isNull(yield* autoProvider.pick({ ...work, requested: null }));
+        assert.isNull(yield* autoProvider.forAgent({ ...agentWork, parentThreadId: threadId }));
         assert.deepEqual(recorded, ["spent", "spent"]);
       }),
     );
+  });
+
+  it.effect("starts an agent's work on Auto unless a Bot is above it or the setting is off", () => {
+    const providers = [provider("claudeAgent", 90), provider("codex", 20)];
+    const bot = makeThread(ThreadId.make("thread:bot"), at);
+    const underBot = makeThread(ThreadId.make("thread:under-bot"), at, {
+      lineage: { ...parent.lineage, parentThreadId: bot.id, relationshipToParent: "subagent" },
+    });
+    const startedFrom = (
+      parentThreadId: ThreadId,
+      settings?: Parameters<typeof ServerSettings.layerTest>[0],
+    ) =>
+      run(
+        { providers, threads: [parent, bot, underBot], botThreadId: bot.id, settings },
+        (autoProvider) => autoProvider.forAgent({ ...agentWork, parentThreadId, level: "low" }),
+      );
+    return Effect.gen(function* () {
+      const selection = yield* startedFrom(parent.id);
+      assert.equal(selection?.instanceId, "codex");
+      assert.deepEqual(selection?.auto, {
+        level: "low",
+        request: "default",
+        without: { driver: ProviderDriverKind.make("claudeAgent"), model: "claudeAgent-model" },
+      });
+      assert.isNull(yield* startedFrom(underBot.id));
+      assert.isNull(yield* startedFrom(ThreadId.make("thread:elsewhere")));
+      assert.isNull(yield* startedFrom(parent.id, { autoProviderForAgents: false }));
+    });
   });
 
   it.effect("moves a refused thread once, and never back to a provider that refused it", () => {

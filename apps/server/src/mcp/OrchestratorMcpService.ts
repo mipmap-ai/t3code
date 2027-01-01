@@ -1,6 +1,9 @@
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import {
+  AUTO_PROVIDER_INSTANCE_ID,
+  AUTO_PROVIDER_MODEL,
+  type AutoProviderLevel,
   CommandId,
   ProviderDriverKind,
   type RunId,
@@ -30,6 +33,7 @@ import {
   type OrchestratorMcpDeleteScheduledTaskInput,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
+  type OrchestratorMcpRuntimeMode,
   type OrchestratorMcpDeleteScheduledTaskResult,
   type OrchestratorMcpListScheduledTasksResult,
   type OrchestratorMcpScheduledTask,
@@ -56,6 +60,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
+  type ProviderInstanceId,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -78,6 +83,7 @@ import {
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import { autoModelSelection } from "@t3tools/shared/autoProvider";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -172,6 +178,8 @@ import {
   runtimeModeRank,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
+import { readAutoTarget } from "./autoTarget.ts";
 import { bannedModelRefusal } from "./bannedModels.ts";
 import {
   assertSendableThread,
@@ -224,6 +232,12 @@ function promptTitle(prompt: string): string {
   }
   return title;
 }
+
+const requestAuto = (level: AutoProviderLevel | undefined): ModelSelection => ({
+  instanceId: AUTO_PROVIDER_INSTANCE_ID,
+  model: AUTO_PROVIDER_MODEL,
+  ...(level === undefined ? {} : { options: [{ id: "effort", value: level }] }),
+});
 
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
@@ -1729,6 +1743,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const refuseBanned = yield* bannedModelRefusal;
+  const autoProvider = yield* AutoProvider.AutoProvider;
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
 
@@ -2080,6 +2095,59 @@ const make = Effect.gen(function* () {
       Effect.tap(refuseBannedTarget),
     );
   };
+
+  /** The target of new work, where Auto may pick it. A retry keeps what its first attempt started. */
+  const resolveWorkTarget = Effect.fn("OrchestratorMcpService.resolveWorkTarget")(function* (
+    input: Pick<
+      Parameters<typeof resolveTargetRechecking>[0],
+      "parent" | "target" | "providers" | "cwd"
+    > & {
+      readonly surface: AutoProvider.AutoSurface;
+      readonly requestKey: string;
+      readonly runtimeMode: OrchestratorMcpRuntimeMode | undefined;
+      readonly isRetry: boolean;
+      /** The instance a retried thread already runs on. */
+      readonly committedInstanceId?: ProviderInstanceId | undefined;
+    },
+  ): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
+    const { parent, requestKey, surface, isRetry, committedInstanceId } = input;
+    const auto = yield* readAutoTarget(input.target);
+    if (auto !== null && !isRetry) {
+      const { thread } = parent;
+      const work = {
+        surface,
+        requestKey,
+        projectId: thread.projectId,
+        runtimeMode: yield* resolveRuntimeMode(thread.runtimeMode, input.runtimeMode),
+        inherited: thread.modelSelection,
+      };
+      const picked = yield* auto.request === "default"
+        ? autoProvider.forAgent({ ...work, level: auto.level, parentThreadId: thread.id })
+        : autoProvider
+            .pick({ ...work, requested: requestAuto(auto.level) })
+            .pipe(Effect.mapError(({ message }) => failure("provider_unavailable", message)));
+      if (picked !== null) {
+        return {
+          modelSelection: picked,
+          supportedRuntimeModes: (yield* providerRegistry.getProviders).find(
+            ({ instanceId }) => instanceId === picked.instanceId,
+          )?.supportedRuntimeModes,
+        };
+      }
+    }
+    const target = auto?.request === "auto" ? {} : input.target;
+    return yield* resolveTargetRechecking({
+      parent,
+      target:
+        committedInstanceId === undefined
+          ? target
+          : { ...target, providerInstanceId: committedInstanceId },
+      providers: input.providers,
+      cwd: input.cwd,
+      skipProjectEnablementFilter: isRetry,
+      skipAgentModeRefusal: isRetry,
+    });
+  });
 
   /**
    * The user's top starred model on this instance, else their top visible model. With every model
@@ -2931,8 +2999,12 @@ const make = Effect.gen(function* () {
             : "bindToCurrentThread binds to this thread, which belongs to a different project.",
         );
       }
-      const modelSelection =
+      const inherited =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+      // A task from an Auto thread picks again on every start.
+      const modelSelection = inherited.auto
+        ? autoModelSelection(inherited.auto.level, inherited.auto.without)
+        : inherited;
       if (input.enabled !== false) yield* refuseBanned(modelSelection);
       const derivedTitle = promptTitle(input.prompt);
       const title =
@@ -3571,16 +3643,21 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, asked) {
-      let input = asked;
+      let input: RemoteDelegation.PlacedTask = asked;
+      const key = yield* requestKey(asked.clientRequestId);
       if (asked.target?.environmentId === PeerForwarding.AUTO_ENVIRONMENT) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
         const { environmentId: _auto, ...target } = asked.target;
         const here = Effect.gen(function* () {
-          const resolved = yield* resolveTargetRechecking({
+          const resolved = yield* resolveWorkTarget({
             parent,
             target,
             providers: yield* loadProviders,
             cwd: yield* parentWorkspaceCwd(parent),
+            surface: "delegate",
+            requestKey: stableCommandId({ scope, requestKey: key, operation: "delegate-task" }),
+            runtimeMode: asked.runtimeMode,
+            isRetry: false,
           });
           return {
             modelSelection: resolved.modelSelection,
@@ -3635,20 +3712,21 @@ const make = Effect.gen(function* () {
         );
       }
       const providers = yield* loadProviders;
-      const key = yield* requestKey(input.clientRequestId);
       const commandId = stableCommandId({
         scope,
         requestKey: key,
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
+      const target = yield* resolveWorkTarget({
         parent,
         target: input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        surface: "delegate",
+        requestKey: commandId,
+        runtimeMode: input.runtimeMode,
+        isRetry: isRetryOfAcceptedDelegation,
       });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
@@ -4086,19 +4164,16 @@ const make = Effect.gen(function* () {
                     .getThreadShell(threadId)
                     .pipe(Effect.mapError(threadManagementFailure))
                 : null;
-              const target = yield* resolveTargetRechecking({
+              const target = yield* resolveWorkTarget({
                 parent,
-                target:
-                  committedThread === null
-                    ? request.target
-                    : {
-                        ...request.target,
-                        providerInstanceId: committedThread.modelSelection.instanceId,
-                      },
+                target: request.target,
                 providers,
                 cwd,
-                skipProjectEnablementFilter: isRetryOfAcceptedCreation,
-                skipAgentModeRefusal: isRetryOfAcceptedCreation,
+                surface: "agent_launch",
+                requestKey: commandId,
+                runtimeMode: request.runtimeMode,
+                isRetry: isRetryOfAcceptedCreation,
+                committedInstanceId: committedThread?.modelSelection.instanceId,
               });
               const runtimeMode = yield* resolveRuntimeMode(
                 parent.thread.runtimeMode,

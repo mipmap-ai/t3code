@@ -63,8 +63,6 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
             retryable: true,
           }),
       ),
-      // Only a request that names nothing gets null.
-      Effect.map((selection) => selection!),
     );
 
   const forThread = Effect.fn("AutoSelection.forThread")(function* <C extends ThreadCommand>(

@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  ModelSelection,
   OrchestratorMcpFailure,
   type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
@@ -11,6 +12,7 @@ import {
   type PeerLinkError,
   RuntimeMode,
 } from "@t3tools/contracts";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -94,6 +96,7 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
 export const AUTO_ENVIRONMENT = EnvironmentId.make("auto");
 
 const isRuntimeMode = Schema.is(RuntimeMode);
+const isModelSelection = Schema.is(ModelSelection);
 
 const linkStorageFailure = (error: PeerLinkError) =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
@@ -169,6 +172,22 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /** An older machine would start the thread on a provider it does not have. */
+  const assertOffersAuto = Effect.fn("PeerForwarding.assertOffersAuto")(function* (
+    environmentId: EnvironmentId,
+    selection: unknown,
+  ) {
+    if (!isModelSelection(selection) || !isAutoSelection(selection)) return;
+    const { link, capabilities } = yield* links
+      .resolve(environmentId)
+      .pipe(Effect.mapError(linkStorageFailure));
+    if (capabilities.autoProvider === true) return;
+    return yield* new OrchestratorMcpFailure({
+      code: "provider_unavailable",
+      message: `"${link.label}" runs a version of T3 Code without Auto. Name a provider and model, or update it.`,
+    });
+  });
+
   /** Tool and contract schemas are plain data: they encode and decode without services. */
   const forward = Effect.fn("PeerForwarding.forward")(function* <A>(
     scope: Scope,
@@ -185,6 +204,7 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
     const { environmentId: _target, ...args } = encoded;
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
+    yield* assertOffersAuto(environmentId, args.modelSelection);
     // A pending upload lives here, so it cannot go with the call.
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {
       return yield* new OrchestratorMcpFailure({

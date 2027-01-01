@@ -8,6 +8,7 @@ import {
   type AutoProviderLevel,
   type ModelSelection,
   type ModelSelectionAuto,
+  type OrchestrationV2ThreadShell,
   type ProjectId,
   type ProviderInstanceId,
   resolveProjectProviderInstanceEnabled,
@@ -115,12 +116,20 @@ interface AutoWork {
 }
 
 export interface AutoPickInput extends AutoWork {
-  /** The Auto selection as it was sent, or null when an agent named nothing. */
-  readonly requested: ModelSelection | null;
+  /** The Auto selection as it was sent. */
+  readonly requested: ModelSelection;
   /** What would run without Auto. Defaults to the project's default model. */
   readonly inherited?: ModelSelection | undefined;
   /** Two attempts at one request get one choice. */
   readonly requestKey?: string | undefined;
+}
+
+/** Work an agent hands on without naming a provider or model. */
+export interface AutoAgentInput extends AutoWork {
+  readonly inherited: ModelSelection;
+  readonly level?: AutoProviderLevel | undefined;
+  readonly parentThreadId?: ThreadId | undefined;
+  readonly requestKey: string;
 }
 
 export interface AutoMoveInput extends AutoWork {
@@ -150,10 +159,16 @@ export interface AutoPickFacts {
 }
 
 export class AutoProvider extends Context.Reference<{
-  /** A selection Auto chose, or null when an agent that named nothing should inherit as before. */
   readonly pick: (
     input: AutoPickInput,
-  ) => Effect.Effect<ModelSelection | null, AutoProviderUnavailableError>;
+  ) => Effect.Effect<ModelSelection, AutoProviderUnavailableError>;
+  /** Null when the work should inherit its model as before. */
+  readonly forAgent: (input: AutoAgentInput) => Effect.Effect<ModelSelection | null>;
+  /** Whether work started from this thread may go to Auto when it names no model. */
+  readonly isAgentDefault: (input: {
+    readonly projectId: ProjectId | null;
+    readonly parentThreadId?: ThreadId | undefined;
+  }) => Effect.Effect<boolean>;
   /** Where an Auto thread has to go before its next turn, or null when it stays. */
   readonly move: (input: AutoMoveInput) => Effect.Effect<ModelSelection | null>;
   /** An Auto selection at another level, on the model it already has. */
@@ -173,6 +188,8 @@ export class AutoProvider extends Context.Reference<{
   defaultValue: () => ({
     pick: () =>
       Effect.fail(new AutoProviderUnavailableError({ reason: "unreadable", reopensAt: null })),
+    forAgent: () => Effect.succeed(null),
+    isAgentDefault: () => Effect.succeed(false),
     move: () => Effect.succeed(null),
     atLevel: (selection) => Effect.succeed(selection),
     takeFacts: () => Effect.succeed(null),
@@ -536,6 +553,7 @@ const make = Effect.gen(function* () {
     readonly request: "auto" | "default";
     readonly requested: ModelSelection | null;
     readonly inherited: ModelSelection | null | undefined;
+    readonly level?: AutoProviderLevel | undefined;
   }) {
     const { work, trigger, request, requested } = input;
     let view = yield* survey(work);
@@ -545,7 +563,7 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const inherited =
       input.inherited === undefined ? settings.defaultModelSelection : input.inherited;
-    const level = autoLevelOf(requested) ?? autoLevelOf(inherited) ?? "medium";
+    const level = input.level ?? autoLevelOf(requested) ?? autoLevelOf(inherited) ?? "medium";
     const without = withoutAuto(view, requested, inherited);
 
     const choice = chooseAutoRoute(routes);
@@ -625,38 +643,94 @@ const make = Effect.gen(function* () {
     return { selection, choice };
   });
 
-  const pickOnce = Effect.fn("AutoProvider.pick")(function* (input: AutoPickInput) {
-    const request = input.requested === null ? ("default" as const) : ("auto" as const);
-    const { selection, choice } = yield* decide({
-      work: input,
-      trigger: "turned_on",
-      request,
-      requested: input.requested,
-      inherited: input.inherited,
-    });
-    if (selection || request === "default") return selection;
-    return yield* new AutoProviderUnavailableError(
-      choice.outcome === "spent"
-        ? { reason: "spent", reopensAt: choice.reopensAt }
-        : { reason: "unreadable", reopensAt: null },
-    );
+  /** Gives a repeated request the choice it got before. */
+  const once = <A extends ModelSelection | null, E>(
+    requestKey: string | undefined,
+    choose: Effect.Effect<A, E>,
+  ): Effect.Effect<A, E> =>
+    requestKey === undefined
+      ? choose
+      : oneAtATime.withLock(
+          requestKey,
+          Effect.suspend(() => {
+            const chosen = choices.get(requestKey);
+            return chosen === undefined
+              ? choose.pipe(
+                  Effect.tap((selection) =>
+                    Effect.sync(() => remember(choices, requestKey, selection)),
+                  ),
+                )
+              : Effect.succeed(chosen as A);
+          }),
+        );
+
+  /** A Bot was tested on its own model, so nothing started under one moves to Auto. */
+  const isOutsideBots = Effect.fn("AutoProvider.isOutsideBots")(function* (
+    parentThreadId: ThreadId | undefined,
+  ) {
+    const seen = new Set<ThreadId>();
+    let id: ThreadId | null = parentThreadId ?? null;
+    while (id !== null) {
+      if (seen.has(id)) return false;
+      seen.add(id);
+      const thread: OrchestrationV2ThreadShell | null = yield* projections
+        .getThreadShell(id)
+        .pipe(Effect.orElseSucceed(() => null));
+      // Another machine's parent may be a Bot, and this one cannot tell.
+      if (!thread || thread.botId || thread.linkOrigin || thread.delegatedFrom) return false;
+      id = thread.lineage.parentThreadId;
+    }
+    return true;
+  });
+
+  const isAgentDefault = Effect.fn("AutoProvider.isAgentDefault")(function* (input: {
+    readonly projectId: ProjectId | null;
+    readonly parentThreadId?: ThreadId | undefined;
+  }) {
+    const saved = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const { settings } = resolveProjectSettings(saved, input.projectId);
+    return settings.autoProviderForAgents && (yield* isOutsideBots(input.parentThreadId));
   });
 
   return AutoProvider.of({
-    pick: Effect.fn("AutoProvider.pickForRequest")(function* (input) {
-      const { requestKey } = input;
-      if (requestKey === undefined) return yield* pickOnce(input);
-      return yield* oneAtATime.withLock(
-        requestKey,
+    pick: Effect.fn("AutoProvider.pick")((input) =>
+      once<ModelSelection, AutoProviderUnavailableError>(
+        input.requestKey,
         Effect.gen(function* () {
-          const chosen = choices.get(requestKey);
-          if (chosen !== undefined) return chosen;
-          const selection = yield* pickOnce(input);
-          remember(choices, requestKey, selection);
+          const { selection, choice } = yield* decide({
+            work: input,
+            trigger: "turned_on",
+            request: input.requested.auto?.request ?? "auto",
+            requested: input.requested,
+            inherited: input.inherited,
+          });
+          if (selection) return selection;
+          return yield* new AutoProviderUnavailableError(
+            choice.outcome === "spent"
+              ? { reason: "spent", reopensAt: choice.reopensAt }
+              : { reason: "unreadable", reopensAt: null },
+          );
+        }),
+      ),
+    ),
+    isAgentDefault,
+    forAgent: Effect.fn("AutoProvider.forAgent")((input) =>
+      once(
+        input.requestKey,
+        Effect.gen(function* () {
+          if (!(yield* isAgentDefault(input))) return null;
+          const { selection } = yield* decide({
+            work: input,
+            trigger: "turned_on",
+            request: "default",
+            requested: null,
+            inherited: input.inherited,
+            level: input.level,
+          });
           return selection;
         }),
-      );
-    }),
+      ),
+    ),
     move: Effect.fn("AutoProvider.move")(function* (input) {
       const { selection } = input;
       const view = yield* survey(input);
