@@ -194,14 +194,19 @@ it.each([
   expect(session.following()).toBe("next");
 });
 
-it("leaves a song the user starts here while the other machine is paused", async () => {
+it.each([
+  ["something else plays here", 60_000, 1],
+  ["the user starts and pauses a song here", 60_000, 0],
+  ["Spotify picks a similar song at the end", 0, 1],
+])("stops waiting for a paused machine when %s", async (_name, startedAfter, rate) => {
   await using session = await followIntoPause();
-  await session.reportLocal(END + 61_000, report("mine", END + 60_000, END + 61_000));
-  // The host sees the user's song and refuses the next one.
-  session.play.mockReturnValue(Effect.succeed(null));
-  await session.reportRemote(END + 62_000, report("next", END + 61_000, END + 62_000));
-  expect(session.following()).not.toBe("next");
-  await session.at(END + 75_000);
+  const startedAt = END + startedAfter;
+  await session.reportLocal(startedAt + 5000, {
+    ...report("mine", startedAt, startedAt + 5000),
+    rate,
+  });
+  await session.reportRemote(END + 90_000, report("next", END + 89_000, END + 90_000));
+  expect(session.play).not.toHaveBeenCalled();
   expect(session.following()).toBeUndefined();
 });
 

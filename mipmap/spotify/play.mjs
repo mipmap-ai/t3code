@@ -86,9 +86,9 @@ export function createPlayer({
   // When a song ends, Spotify stops or picks a similar one itself. A change before that, a pause
   // partway through a song, or a song that starts well after the end is the user taking over.
   const changedByUser = (state, input, deviceId) => {
-    const isPrevious = state?.is_playing && state.item?.id === input.previousId;
     if (state && state.device?.id !== deviceId) return true;
-    if (started?.id !== input.previousId) return !isPrevious;
+    if (state?.is_playing && state.item?.id === input.previousId) return false;
+    if (started?.id !== input.previousId) return true;
     // Spotify reports no player once it has sat idle for some minutes.
     if (!state) return !(now() >= started.endsAt - END_TOLERANCE_MS);
     const left = state.item?.duration_ms - state.progress_ms;
@@ -96,7 +96,7 @@ export function createPlayer({
       return true;
     const changedAt = state.is_playing ? now() - state.progress_ms : now();
     if (state.is_playing && changedAt > started.endsAt + AUTOPLAY_DELAY_MS) return true;
-    return !isPrevious && !(changedAt >= started.endsAt - END_TOLERANCE_MS);
+    return !(changedAt >= started.endsAt - END_TOLERANCE_MS);
   };
 
   return {

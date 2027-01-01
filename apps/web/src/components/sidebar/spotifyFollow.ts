@@ -164,10 +164,19 @@ export async function selectSpotify(
       songs?.find((song) => song.id === synced.id) ?? (songs?.length === 1 ? songs[0] : undefined)
     );
   };
+  // Spotify rests at either end of a song that ran out. Anything else playing or paused partway is
+  // the user's, or a similar song Spotify picked.
+  const isSilentHere = () =>
+    !registry
+      .get(local)
+      ?.some(
+        ({ source, rate, positionMs, durationMs = Infinity }) =>
+          source === "spotify" && (rate || (positionMs > 2000 && durationMs - positionMs > 2000)),
+      );
   // The song ran out here while the other machine is paused, or has just resumed its last seconds.
   const isPausedThere = () => {
     const sinceEnd = now() - endsAt(synced);
-    if (!(sinceEnd >= 0 && sinceEnd < MAX_PAUSE_MS)) return false;
+    if (!(sinceEnd >= 0 && sinceEnd < MAX_PAUSE_MS && isSilentHere())) return false;
     const there = readRemote();
     return !there?.rate || (there.id === synced.id && Math.abs(endsAt(there) - now()) < ENDING_MS);
   };

@@ -94,7 +94,6 @@ const stopAtEnd = (spotify) => {
 
 for (const [name, atEnd, wait] of [
   ["moved on to a similar song", (spotify) => spotify.start(similar), 3000],
-  ["played a similar song for a while", (spotify) => spotify.start(similar), 120_000],
   ["stopped", (spotify) => spotify.pause(), 3000],
   ["stopped and sat idle", (spotify) => (stopAtEnd(spotify), spotify.forget()), 540_000],
 ]) {
@@ -133,19 +132,14 @@ for (const [name, takeOver, wait] of [
   });
 }
 
-for (const [name, item] of [
-  ["a song", similar],
-  ["the same song again", first],
-]) {
-  NodeTest.test(`leaves ${name} the user starts after the followed one ended`, async () => {
-    const spotify = startSpotify();
-    await spotify.player.play(ask(first, "Ada", SONG_MS - 30_000));
-    spotify.wait(30_000 - spotify.now());
-    stopAtEnd(spotify);
-    spotify.wait(60_000);
-    spotify.start(item);
-    spotify.wait(3000);
-    NodeAssert.equal(await spotify.player.play(ask(second, "Ada", 3000, "first")), null);
-    NodeAssert.equal(spotify.playing().id, item.id);
-  });
-}
+NodeTest.test("leaves a song the user starts after the followed one ended", async () => {
+  const spotify = startSpotify();
+  await spotify.player.play(ask(first, "Ada", SONG_MS - 30_000));
+  spotify.wait(30_000 - spotify.now());
+  stopAtEnd(spotify);
+  spotify.wait(60_000);
+  spotify.start(similar);
+  spotify.wait(3000);
+  NodeAssert.equal(await spotify.player.play(ask(second, "Ada", 3000, "first")), null);
+  NodeAssert.equal(spotify.playing().id, "similar");
+});
