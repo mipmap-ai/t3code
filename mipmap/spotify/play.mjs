@@ -6,7 +6,18 @@ import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
-const same = (a, b) => a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
+const fold = (text) => text.normalize("NFC").toLowerCase();
+const same = (a, b) => fold(a) === fold(b);
+
+// A Mac reports one artist. Windows reports all of them as one name: "Tigerlily, Madism".
+const isBy = (reported, artists) =>
+  artists.some((artist) => same(artist.name, reported)) ||
+  (artists.length > 1 && artists.every((artist) => fold(reported).includes(fold(artist.name))));
+
+// How far Spotify's position can be from the one asked for.
+const END_TOLERANCE_MS = 2000;
+// How long a seek takes to reach the speakers.
+const SEEK_DELAY_MS = 200;
 
 export function createPlayer({
   spotifyFetch,
@@ -19,6 +30,7 @@ export function createPlayer({
 }) {
   const tracks = new Map();
   let known;
+  let started;
 
   const findLocal = async () => {
     const [{ devices }, name] = await Promise.all([
@@ -59,7 +71,7 @@ export function createPlayer({
       (t) =>
         t &&
         same(t.name, input.title) &&
-        t.artists.some((a) => same(a.name, input.artist)) &&
+        isBy(input.artist, t.artists) &&
         (!input.durationMs || Math.abs(input.durationMs - t.duration_ms) < 3000),
     );
     if (!found) throw new Error("Spotify has no matching track.");
@@ -67,6 +79,19 @@ export function createPlayer({
     tracks.set(trackKey(input), track);
     if (tracks.size > 50) tracks.delete(tracks.keys().next().value);
     return track;
+  };
+
+  // When a song ends, Spotify stops or picks a similar one itself. A change before that, or a pause
+  // partway through a song, is the user taking over.
+  const changedByUser = (state, input, deviceId) => {
+    if (state?.device?.id !== deviceId) return true;
+    if (state.is_playing && state.item?.id === input.previousId) return false;
+    if (started?.id !== input.previousId) return true;
+    const left = state.item?.duration_ms - state.progress_ms;
+    if (!state.is_playing && state.progress_ms > END_TOLERANCE_MS && left > END_TOLERANCE_MS)
+      return true;
+    const changedAt = state.is_playing ? now() - state.progress_ms : now();
+    return !(changedAt >= started.endsAt - END_TOLERANCE_MS);
   };
 
   return {
@@ -82,11 +107,14 @@ export function createPlayer({
     },
 
     async play(input, signal) {
-      const started = now();
-      const position = () => input.positionMs + (input.playing ? now() - started : 0);
+      const askedAt = now();
+      // A song paused on the other machine plays here, so it moves on once it is in position.
+      let movingSince = input.playing ? askedAt : undefined;
+      const position = () =>
+        input.positionMs + (movingSince === undefined ? 0 : now() - movingSince);
       // Only finished lookups are reused, so one that hangs cannot hold up a tap.
       const recent =
-        recallTrack(input) && known?.local.length && started - known.at < 10_000
+        recallTrack(input) && known?.local.length && askedAt - known.at < 10_000
           ? known
           : undefined;
       const reused = recent || tracks.has(trackKey(input));
@@ -100,27 +128,29 @@ export function createPlayer({
       const query = { device_id: local[0].id };
       const playingHere = (state) =>
         state?.device?.id === query.device_id && state.item?.id === track.id && state.is_playing;
+      const startedHere = () => {
+        started = { id: track.id, endsAt: now() + track.durationMs - position() };
+        return track.id;
+      };
       const command = async (endpoint, options) => {
         await renew();
         await send(endpoint, options(), signal);
       };
-      const seek = () =>
-        command("me/player/seek", () => ({ query: { ...query, position_ms: position() } }));
+      const seek = async () => {
+        await command("me/player/seek", () => ({
+          query: { ...query, position_ms: position() + SEEK_DELAY_MS },
+        }));
+        movingSince ??= now();
+      };
       // Playing a song that is already on here would replace the playlist it came from.
       if (!recent || input.previousId || playingHere(recent.state)) {
         // Check after the lookup so a local pause or manual selection wins during a slow search.
         const current = await spotifyFetch("me/player");
         if (playingHere(current)) {
           await seek();
-          return track.id;
+          return startedHere();
         }
-        if (
-          input.previousId &&
-          (current?.device?.id !== query.device_id ||
-            current.item?.id !== input.previousId ||
-            !current.is_playing)
-        )
-          return null;
+        if (input.previousId && changedByUser(current, input, query.device_id)) return null;
       }
       try {
         await command("me/player/play", () => ({
@@ -135,11 +165,20 @@ export function createPlayer({
         if (!reused) throw error;
         return this.play({ ...input, positionMs: position() }, signal);
       }
-      // Spotify may acknowledge play before the new item is active. Never seek the previous song.
-      await settle(900, undefined, { signal });
-      const state = await spotifyFetch("me/player").catch(() => undefined);
-      if (playingHere(state) && Math.abs(state.progress_ms - position()) >= 1000) await seek();
-      return track.id;
+      // Spotify starts the song from the beginning whatever position it is given. It can also
+      // confirm before the song is active, and seeking then would move the previous one.
+      let seeks = 0;
+      // The host gives up after 10 seconds, and launching Spotify can use most of that.
+      for (let tries = 0; tries < 10 && seeks < 2 && now() - askedAt < 8000; tries++) {
+        // A seek can be held up while the song loads, so its result is checked too.
+        await settle(seeks ? 1000 : 250, undefined, { signal });
+        const state = await spotifyFetch("me/player").catch(() => undefined);
+        if (!playingHere(state)) continue;
+        if (Math.abs(state.progress_ms - position()) < 500) break;
+        await seek();
+        seeks++;
+      }
+      return startedHere();
     },
   };
 }
