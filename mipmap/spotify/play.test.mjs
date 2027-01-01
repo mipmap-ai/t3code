@@ -39,7 +39,7 @@ function startSpotify() {
         start(next.item, clock - next.at);
         next = undefined;
       }
-      return current && { ...current, progress_ms: progress() };
+      return current && !current.forgotten && { ...current, progress_ms: progress() };
     },
     send: async (endpoint, { query, body }) => {
       if (endpoint === "me/player/seek") {
@@ -58,6 +58,7 @@ function startSpotify() {
     seeks,
     wait: (ms) => void (clock += ms),
     pause: () => void Object.assign(current, { is_playing: false, pausedAt: progress() }),
+    forget: () => void (current.forgotten = true),
     playing: () => ({ id: current.item.id, positionMs: progress() }),
   };
 }
@@ -86,16 +87,23 @@ NodeTest.test("plays a song whose artists Windows reports as one name", async ()
   await NodeAssert.rejects(spotify.player.play(ask(duet, "Ada, Edsger", 60_000)));
 });
 
-for (const [name, atEnd] of [
-  ["moved on to a similar song", (spotify) => spotify.start(similar)],
-  ["stopped", (spotify) => spotify.pause()],
+const stopAtEnd = (spotify) => {
+  spotify.start(first);
+  spotify.pause();
+};
+
+for (const [name, atEnd, wait] of [
+  ["moved on to a similar song", (spotify) => spotify.start(similar), 3000],
+  ["played a similar song for a while", (spotify) => spotify.start(similar), 120_000],
+  ["stopped", (spotify) => spotify.pause(), 3000],
+  ["stopped and sat idle", (spotify) => (stopAtEnd(spotify), spotify.forget()), 540_000],
 ]) {
   NodeTest.test(`follows to the next song after Spotify ${name}`, async () => {
     const spotify = startSpotify();
     await spotify.player.play(ask(first, "Ada", SONG_MS - 30_000));
     spotify.wait(30_000 - spotify.now());
     atEnd(spotify);
-    spotify.wait(3000);
+    spotify.wait(wait);
     const askedAt = spotify.now();
     NodeAssert.equal(await spotify.player.play(ask(second, "Ada", 3000, "first")), "second");
     assertInSync(spotify, "second", 3000, askedAt);
@@ -122,5 +130,22 @@ for (const [name, takeOver, wait] of [
     const before = spotify.playing();
     NodeAssert.equal(await spotify.player.play(ask(second, "Ada", 3000, "first")), null);
     NodeAssert.deepEqual(spotify.playing(), before);
+  });
+}
+
+for (const [name, item] of [
+  ["a song", similar],
+  ["the same song again", first],
+]) {
+  NodeTest.test(`leaves ${name} the user starts after the followed one ended`, async () => {
+    const spotify = startSpotify();
+    await spotify.player.play(ask(first, "Ada", SONG_MS - 30_000));
+    spotify.wait(30_000 - spotify.now());
+    stopAtEnd(spotify);
+    spotify.wait(60_000);
+    spotify.start(item);
+    spotify.wait(3000);
+    NodeAssert.equal(await spotify.player.play(ask(second, "Ada", 3000, "first")), null);
+    NodeAssert.equal(spotify.playing().id, item.id);
   });
 }

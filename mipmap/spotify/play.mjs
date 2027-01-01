@@ -16,6 +16,8 @@ const isBy = (reported, artists) =>
 
 // How far Spotify's position can be from the one asked for.
 const END_TOLERANCE_MS = 2000;
+// How long after a song's end Spotify can still start a similar one itself.
+const AUTOPLAY_DELAY_MS = 15_000;
 // How long a seek takes to reach the speakers.
 const SEEK_DELAY_MS = 200;
 
@@ -81,17 +83,20 @@ export function createPlayer({
     return track;
   };
 
-  // When a song ends, Spotify stops or picks a similar one itself. A change before that, or a pause
-  // partway through a song, is the user taking over.
+  // When a song ends, Spotify stops or picks a similar one itself. A change before that, a pause
+  // partway through a song, or a song that starts well after the end is the user taking over.
   const changedByUser = (state, input, deviceId) => {
-    if (state?.device?.id !== deviceId) return true;
-    if (state.is_playing && state.item?.id === input.previousId) return false;
-    if (started?.id !== input.previousId) return true;
+    const isPrevious = state?.is_playing && state.item?.id === input.previousId;
+    if (state && state.device?.id !== deviceId) return true;
+    if (started?.id !== input.previousId) return !isPrevious;
+    // Spotify reports no player once it has sat idle for some minutes.
+    if (!state) return !(now() >= started.endsAt - END_TOLERANCE_MS);
     const left = state.item?.duration_ms - state.progress_ms;
     if (!state.is_playing && state.progress_ms > END_TOLERANCE_MS && left > END_TOLERANCE_MS)
       return true;
     const changedAt = state.is_playing ? now() - state.progress_ms : now();
-    return !(changedAt >= started.endsAt - END_TOLERANCE_MS);
+    if (state.is_playing && changedAt > started.endsAt + AUTOPLAY_DELAY_MS) return true;
+    return !isPrevious && !(changedAt >= started.endsAt - END_TOLERANCE_MS);
   };
 
   return {

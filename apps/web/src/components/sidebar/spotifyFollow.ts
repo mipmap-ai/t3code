@@ -20,6 +20,8 @@ import { isMacPlatform } from "../../lib/utils";
 import { readMusicHost } from "../chat/musicVisualizer/musicHost";
 
 const NEXT_SONG_MS = 12_000;
+/** A song this close to its end is left to run out. */
+const ENDING_MS = 10_000;
 /** How long a pause on the other machine can last before its next song no longer plays here. */
 const MAX_PAUSE_MS = 10 * 60_000;
 
@@ -162,11 +164,12 @@ export async function selectSpotify(
       songs?.find((song) => song.id === synced.id) ?? (songs?.length === 1 ? songs[0] : undefined)
     );
   };
-  const isPlayingHere = (songs = registry.get(local)) => songs?.some((song) => song.rate) ?? false;
-  // The song ran out here and the other machine is paused, so its next one may be minutes away.
+  // The song ran out here while the other machine is paused, or has just resumed its last seconds.
   const isPausedThere = () => {
     const sinceEnd = now() - endsAt(synced);
-    return sinceEnd >= 0 && sinceEnd < MAX_PAUSE_MS && !isPlayingHere() && readRemote()?.rate === 0;
+    if (!(sinceEnd >= 0 && sinceEnd < MAX_PAUSE_MS)) return false;
+    const there = readRemote();
+    return !there?.rate || (there.id === synced.id && Math.abs(endsAt(there) - now()) < ENDING_MS);
   };
   let giveUp: ReturnType<typeof setTimeout> | undefined;
   // Gives the other machine time to report its next song, and this Mac time to correct a reading.
@@ -190,7 +193,7 @@ export async function selectSpotify(
     if (!next?.rate || isSameReport(next, attempted)) return;
     // A song can end here before this Mac reports the new position, and its end would then look
     // like the user's change.
-    if (next.id === synced.id && (isContinuing(synced, next) || endsAt(next) - now() < 10_000))
+    if (next.id === synced.id && (isContinuing(synced, next) || endsAt(next) - now() < ENDING_MS))
       return;
     changing = true;
     stopWaiting();
@@ -215,8 +218,6 @@ export async function selectSpotify(
   const unwatch = registry.subscribe(local, (songs) => {
     if (changing) return;
     if (songs?.some((song) => song.id === previousId && song.rate)) stopWaiting();
-    // Spotify picks a similar song at once, so one that starts later is the user's.
-    else if (isPlayingHere(songs) && now() - endsAt(synced) > NEXT_SONG_MS) stopFollowing();
     else waitForNext();
   });
   signal.addEventListener("abort", unwatch, { once: true });
