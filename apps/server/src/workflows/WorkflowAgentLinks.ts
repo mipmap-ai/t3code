@@ -7,7 +7,7 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts";
-import { agentAutoSelection } from "@t3tools/shared/autoProvider";
+import { AUTO_WITHOUT_LEVEL } from "@t3tools/shared/autoProvider";
 import {
   fileBasename,
   isWindowsDrivePath,
@@ -257,7 +257,7 @@ export const make = Effect.gen(function* () {
     const asNamed = launch(input.model).pipe(Effect.retry(retried));
     const launched = yield* (
       input.model === undefined && (yield* usesAuto(environment))
-        ? launch(agentAutoSelection("medium")).pipe(
+        ? launch(AUTO_WITHOUT_LEVEL).pipe(
             Effect.retry({
               ...retried,
               while: (error) => !isFinal(error) && !isProviderUnavailable(error),

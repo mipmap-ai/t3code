@@ -141,6 +141,8 @@ const make = Effect.gen(function* () {
     if (isRecording) yield* renew(yield* Clock.currentTimeMillis);
     const now = yield* Clock.currentTimeMillis;
     const readings = readingsOf(yield* registry.getProviders, yield* limitSources.current);
+    // With nothing to record, only a new reading can show whether telemetry is on.
+    if (readings.length === 0) isRecording = true;
     for (const reading of readings) {
       isRecording = yield* analytics.record(
         "usage_limit.observed",

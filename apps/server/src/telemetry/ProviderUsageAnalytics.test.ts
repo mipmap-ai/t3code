@@ -53,8 +53,20 @@ const makeServerProvider = (driver: string, models: ReadonlyArray<string>): Serv
   skills: [],
 });
 
+const limits = (
+  kind: "session" | "weekly",
+  resetsAt: string,
+): NonNullable<ServerProvider["usageLimits"]> => ({
+  checkedAt: "1970-01-01T00:00:00.000Z",
+  windows: [{ id: kind, kind, label: kind, usedPercent: 100, resetsAt }],
+});
+
 const providers: ReadonlyArray<ServerProvider> = [
-  makeServerProvider("codex", ["gpt-6-sol"]),
+  {
+    ...makeServerProvider("codex", ["gpt-6-sol"]),
+    // A week that ends within five hours is still the weekly limit.
+    usageLimits: limits("weekly", "1970-01-01T02:00:30.000Z"),
+  },
   makeServerProvider("claudeAgent", ["claude-opus-5-5"]),
 ];
 const label = (driver: string, model: string) => modelLabel(providers, driver, model);
@@ -109,7 +121,7 @@ const settled = (runId: string) => ({
   childrenRunning: false,
 });
 
-/** A week that ends within five hours is still the weekly limit. */
+/** Another login, whose own limit says nothing about a run here. */
 const hub: UsageLimitSourceSnapshot = {
   id: UsageLimitSourceId.make("hub"),
   label: "Hub",
@@ -119,18 +131,7 @@ const hub: UsageLimitSourceSnapshot = {
     {
       id: "account",
       driver: ProviderDriverKind.make("codex"),
-      usageLimits: {
-        checkedAt: "1970-01-01T00:00:00.000Z",
-        windows: [
-          {
-            id: "secondary",
-            kind: "weekly",
-            label: "Weekly",
-            usedPercent: 100,
-            resetsAt: "1970-01-01T02:00:30.000Z",
-          },
-        ],
-      },
+      usageLimits: limits("session", "1970-01-01T02:00:00.000Z"),
     },
   ],
 };

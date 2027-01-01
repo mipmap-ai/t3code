@@ -1011,7 +1011,9 @@ const make = Effect.gen(function* () {
   const settleAuto = settleAutoSelection({
     autoProvider,
     getThread: (threadId) =>
-      orchestrator.getThreadRecords(threadId, ["runs"], { runStatuses: [...ACTIVE_RUN_STATUSES] }),
+      orchestrator.getThreadRecords(threadId, ["runs"], {
+        runStatuses: [...ACTIVE_RUN_STATUSES, "queued"],
+      }),
     hasReceipt,
   });
 

@@ -32,7 +32,12 @@ const stored = on("claudeAgent", { level: "high", request: "default" });
 const settle = (
   command: OrchestrationV2ServerCommand,
   current: ModelSelection,
-  { isBusy = false, isSpent = false, pins = [] as Array<ModelSelection> } = {},
+  {
+    isBusy = false,
+    waiting = undefined as ModelSelection | undefined,
+    isSpent = false,
+    pins = [] as Array<ModelSelection>,
+  } = {},
 ) =>
   settleAutoSelection({
     autoProvider: {
@@ -46,7 +51,17 @@ const settle = (
     getThread: () =>
       Effect.succeed({
         thread: makeThread(threadId, at, { modelSelection: current }),
-        runs: isBusy ? [makeRun(threadId, RunId.make("run:one"), at, { status: "running" })] : [],
+        runs: [
+          ...(isBusy ? [makeRun(threadId, RunId.make("run:one"), at, { status: "running" })] : []),
+          ...(waiting
+            ? [
+                makeRun(threadId, RunId.make("run:two"), at, {
+                  status: "queued",
+                  modelSelection: waiting,
+                }),
+              ]
+            : []),
+        ],
       }),
     hasReceipt: () => Effect.succeed(false),
   })(command).pipe(
@@ -103,6 +118,8 @@ describe("settleAutoSelection", () => {
       assert.deepEqual(yield* settle(choose(same), stored, { pins }), same);
       assert.deepEqual(pins, [on("codex"), same]);
       yield* settle(choose(same), on("codex"), { pins });
+      // A message that already waits for this model is counted once.
+      yield* settle(message(on("codex")), stored, { pins, isBusy: true, waiting: on("codex") });
       assert.lengthOf(pins, 2);
     }),
   );

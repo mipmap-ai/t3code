@@ -120,6 +120,8 @@ interface AutoWork {
 export interface AutoPickInput extends AutoWork {
   /** The Auto selection as it was sent. */
   readonly requested: ModelSelection;
+  /** For metrics: how Auto came to be used, when the selection does not say. */
+  readonly request?: ModelSelectionAuto["request"];
   /** What would run without Auto. Defaults to the project's default model. */
   readonly inherited?: ModelSelection | undefined;
   /** The thread has a running turn, so it keeps its provider while that one can serve it. */
@@ -609,9 +611,7 @@ const make = Effect.gen(function* () {
     const kept =
       currentRoute &&
       canRunAuto(currentRoute.provider) &&
-      (currentRoute.excluded === null ||
-        currentRoute.excluded === "stale" ||
-        currentRoute.excluded === "unread")
+      currentRoute.excluded !== "unknown_billing"
         ? currentRoute
         : undefined;
     const standIn =
@@ -624,11 +624,11 @@ const make = Effect.gen(function* () {
     const route = kept ?? (choice.outcome === "picked" ? choice.route : view.routeOf(standIn));
     const reason: AutoReason = kept
       ? "person_kept"
-      : route && trigger === "moved"
-        ? "ran_out"
-        : choice.outcome === "picked"
-          ? choice.reason
-          : choice.outcome;
+      : choice.outcome !== "picked"
+        ? choice.outcome
+        : trigger === "moved"
+          ? "ran_out"
+          : choice.reason;
 
     const selection: ModelSelection | null = route
       ? {
@@ -682,7 +682,9 @@ const make = Effect.gen(function* () {
       withoutModel: without ? label(without.driver, without.model) : "unknown",
       refresh: renewed.result,
       waitMs: renewed.waitMs,
-      ...(choice.outcome === "picked" ? { score: Math.round(choice.score * 100) / 100 } : {}),
+      ...(choice.outcome === "picked" && !kept
+        ? { score: Math.round(choice.score * 100) / 100 }
+        : {}),
       candidates: candidateProperties(routes, route, now),
     });
     return { selection, choice, stays: false };
@@ -775,7 +777,7 @@ const make = Effect.gen(function* () {
           const { selection, choice } = yield* decide({
             work: input,
             trigger: "turned_on",
-            request: input.requested.auto?.request ?? "auto",
+            request: input.requested.auto?.request ?? input.request ?? "auto",
             requested: input.requested,
             inherited: input.inherited,
             requestKey: input.requestKey,
@@ -852,6 +854,7 @@ const make = Effect.gen(function* () {
       return choice.outcome === "picked" ? choice.route.provider.driver : null;
     }),
     areReady: Effect.fn("AutoProvider.areReady")(function* (selections) {
+      if (selections.length === 0) return [];
       const here = { projectId: null, runtimeMode: "full-access" } as const;
       const before = yield* survey(here);
       const { result } = yield* renewReadings(

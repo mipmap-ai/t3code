@@ -302,9 +302,12 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
-  const namesNoModel = (toolName: string, params: unknown) =>
-    toolName === "t3_thread_launch" &&
-    (params as { readonly modelSelection?: unknown }).modelSelection === undefined;
+  const namesNoModel = (toolName: string, params: unknown) => {
+    const { modelSelection, resolvedRoute } = params as Readonly<Record<string, unknown>>;
+    return (
+      toolName === "t3_thread_launch" && modelSelection === undefined && resolvedRoute === undefined
+    );
+  };
 
   /** What a launch that names no model sends, so the other machine picks. Null when it inherits there. */
   const defaultLaunchSelection = Effect.fn("PeerForwarding.defaultLaunchSelection")(function* (

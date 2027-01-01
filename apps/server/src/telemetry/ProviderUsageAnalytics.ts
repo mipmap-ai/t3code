@@ -33,7 +33,7 @@ import {
   getModelSelectionStringOptionValue,
   REASONING_EFFORT_OPTION_IDS,
 } from "@t3tools/shared/model";
-import { isProxied } from "@t3tools/shared/usageLimits";
+import { hubRoutes, instanceHubs, isProxied } from "@t3tools/shared/usageLimits";
 import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
@@ -266,14 +266,32 @@ function limitHit(
 ) {
   if (failure?.class !== "usage_limit") return "none";
   const resetAt = Date.parse(failure.resetAt ?? "");
-  const nearest = windows
-    .map(({ kind, resetsAt }) => ({ kind, gap: Math.abs(Date.parse(resetsAt ?? "") - resetAt) }))
-    .filter(({ gap }) => gap <= RESET_SLACK)
-    .sort((left, right) => left.gap - right.gap)[0];
-  if (nearest?.kind === "session") return "five_hour";
-  if (nearest?.kind === "weekly") return "weekly";
+  const kinds = new Set(
+    windows
+      .filter(({ resetsAt }) => Math.abs(Date.parse(resetsAt ?? "") - resetAt) <= RESET_SLACK)
+      .map(({ kind }) => kind),
+  );
+  if (kinds.size > 1) return "other";
+  if (kinds.has("session")) return "five_hour";
+  if (kinds.has("weekly")) return "weekly";
   const left = resetAt - DateTime.toEpochMillis(completedAt);
-  return !nearest && left > 5 * HOUR && left <= 7 * 24 * HOUR ? "weekly" : "other";
+  return kinds.size === 0 && left > 5 * HOUR && left <= 7 * 24 * HOUR ? "weekly" : "other";
+}
+
+/** The limits of the accounts that could have served a run: its own login, or its hub's. */
+function limitsServing(
+  selection: ModelSelection | undefined,
+  providers: ReadonlyArray<ServerProvider>,
+  sources: UsageLimitSourceSnapshots,
+): ReadonlyArray<ServerProviderUsageWindow> {
+  const provider = providers.find(({ instanceId }) => instanceId === selection?.instanceId);
+  if (!provider || !selection) return [];
+  if (!isProxied(provider)) return provider.usageLimits?.windows ?? [];
+  const hubs = instanceHubs(provider, sources);
+  return hubs
+    .flatMap(({ accounts }) => accounts)
+    .filter(hubRoutes(hubs, provider.driver, selection.model))
+    .flatMap(({ usageLimits }) => usageLimits.windows);
 }
 
 /** How the run's provider was chosen, and what was known when Auto chose it. */
@@ -388,10 +406,7 @@ class RequestUsageLedger {
     const rootUsage = root.map((turn) => turn.providerTurn.turnTokenUsage);
     const childUsage = children.map((turn) => turn.providerTurn.turnTokenUsage);
     const { lifecycleObserved } = entry;
-    const limits = [
-      ...providers.filter(({ driver }) => driver === provider),
-      ...sources.flatMap(({ accounts }) => accounts).filter(({ driver }) => driver === provider),
-    ].flatMap(({ usageLimits }) => usageLimits?.windows ?? []);
+    const limits = limitsServing(entry.context?.modelSelection, providers, sources);
     const measuredRoot = rootUsage.filter((usage) => usage !== undefined);
     const status = combinedStatus(rootUsage);
     const rootComplete = status === "complete";

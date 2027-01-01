@@ -70,6 +70,12 @@ export const autoModelSelection = (
   ...(without ? { auto: { level, without } } : {}),
 });
 
+/** Takes its level from the default model of the project it starts in. */
+export const AUTO_WITHOUT_LEVEL: ModelSelection = {
+  instanceId: AUTO_PROVIDER_INSTANCE_ID,
+  model: AUTO_PROVIDER_MODEL,
+};
+
 /** What an agent's work sends to another machine when it names no model, so that one picks. */
 export const agentAutoSelection = (level: AutoProviderLevel): ModelSelection => ({
   ...autoModelSelection(level),

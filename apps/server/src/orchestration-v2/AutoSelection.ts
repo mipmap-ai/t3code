@@ -16,7 +16,7 @@ type Thread = Pick<OrchestrationV2ThreadProjection, "thread" | "runs">;
 
 interface AutoSelectionDeps {
   readonly autoProvider: (typeof AutoProvider.AutoProvider)["Service"];
-  /** The thread with its unfinished runs. */
+  /** The thread with its unfinished runs, waiting ones included. */
   readonly getThread: (threadId: ThreadId) => Effect.Effect<Thread, OrchestratorV2Error>;
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
 }
@@ -95,6 +95,7 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
     if (yield* deps.hasReceipt(command.commandId)) return settled(command);
     const { thread, runs } = yield* deps.getThread(command.threadId);
     const current = thread.modelSelection;
+    const isRunning = runs.some(({ status }) => status !== "queued");
     const work = {
       surface: "thread",
       projectId: thread.projectId,
@@ -107,13 +108,17 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
         ...work,
         requested: sent,
         inherited: current,
-        isRunning: runs.length > 0,
+        isRunning,
       });
       return settled({ ...command, modelSelection });
     }
     const isChoice =
       command.type === "thread.model-selection.set" || command.type === "provider.switch";
     if (sent && !namesAuto && !sent.auto && (isChoice || keepAuto(sent, current) === sent)) {
+      // A waiting message that left Auto was counted, and editing it is not another change.
+      if (runs.some((run) => run.status === "queued" && !run.modelSelection.auto)) {
+        return settled(command);
+      }
       const isAgent =
         MCP_COMMAND.test(command.commandId) ||
         (command.type === "message.dispatch" && command.createdBy !== "user");
@@ -134,7 +139,7 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
     }
     const startsTurn =
       (command.type === "message.dispatch" || command.type === "runtime-request.respond") &&
-      runs.length === 0;
+      !isRunning;
     const moved = startsTurn
       ? yield* deps.autoProvider
           .move({ ...work, selection: next })

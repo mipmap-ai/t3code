@@ -299,8 +299,6 @@ it.effect("lets a linked environment pick the provider, and inherits there when 
     const auto = {
       instanceId: "auto",
       model: "auto",
-      options: [{ id: "effort", value: "medium" }],
-      auto: { level: "medium", request: "default" },
     };
     const spent = new OrchestratorMcpFailure({
       code: "provider_unavailable",

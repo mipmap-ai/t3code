@@ -163,8 +163,9 @@ function resolveProjectOverrides(
       (key === "textGenerationModelSelection" || key === "defaultModelSelection") &&
       value !== undefined &&
       value !== null &&
-      // Auto is no provider of its own, so there is nothing to have turned off.
-      (value as ModelSelection).instanceId !== AUTO_PROVIDER_INSTANCE_ID &&
+      // Auto is no provider of its own, so a project's default on it has nothing turned off.
+      (key !== "defaultModelSelection" ||
+        (value as ModelSelection).instanceId !== AUTO_PROVIDER_INSTANCE_ID) &&
       !(
         key === "textGenerationModelSelection"
           ? resolveTextGenerationSelectionEnabled
