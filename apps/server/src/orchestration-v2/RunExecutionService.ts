@@ -1416,6 +1416,7 @@ export const layer: Layer.Layer<
           yield* turnAnalytics.runStarted({
             runId: input.run.id,
             threadId: input.run.threadId,
+            projectId: input.appThread.projectId,
             isFirstRun: input.run.ordinal === 1,
             driver: input.providerThread.driver,
             context: { ...analyticsContext, segment: "initial" },

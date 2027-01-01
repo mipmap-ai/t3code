@@ -1,3 +1,4 @@
+import { savedModelSelection } from "@t3tools/client-runtime/auto-provider";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -34,10 +35,7 @@ import { TraitsPicker } from "../chat/TraitsPicker";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { Switch } from "../ui/switch";
-import {
-  autoDefaultModelSelection,
-  resolveDefaultModelSettingsPresentation,
-} from "./ProjectDefaultsSettings.logic";
+import { resolveDefaultModelSettingsPresentation } from "./ProjectDefaultsSettings.logic";
 import type { ProjectSettingsCategory } from "./ProjectSettingsPanel";
 import { ProjectSourceControlAccountRow } from "./SourceControlAccountSettings";
 import { useSearchableSetting } from "./settingsSearch";
@@ -153,10 +151,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     : null;
 
   const setModel = (picked: ModelSelection | null) => {
-    const value =
-      picked && isAutoSelection(picked)
-        ? autoDefaultModelSelection(picked, mixedModel ? null : selection, entries)
-        : picked;
+    const value = picked && savedModelSelection(picked, mixedModel ? null : selection, providers);
     const reason = value ? modelDisabledReason(value.instanceId, value.model) : null;
     if (reason) {
       toastManager.add({

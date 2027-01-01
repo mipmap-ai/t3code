@@ -28,8 +28,10 @@ import {
   isAutoRouteSpent,
   isAutoSelection,
   readAutoRoute,
+  scoredAutoAccounts,
   withAutoLevel,
   type AutoAccount,
+  type AutoChoice,
   type AutoRoute,
 } from "@t3tools/shared/autoProvider";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -120,6 +122,8 @@ export interface AutoPickInput extends AutoWork {
   readonly requested: ModelSelection;
   /** What would run without Auto. Defaults to the project's default model. */
   readonly inherited?: ModelSelection | undefined;
+  /** The thread has a running turn, so it keeps its provider while that one can serve it. */
+  readonly isRunning?: boolean | undefined;
   /** Two attempts at one request get one choice. */
   readonly requestKey?: string | undefined;
 }
@@ -148,6 +152,13 @@ type AutoReason =
   | "spent"
   | "unreadable";
 
+export interface AutoOverride {
+  readonly threadId: ThreadId;
+  readonly from: ModelSelection;
+  readonly to: ModelSelection;
+  readonly by: "person" | "agent";
+}
+
 /** What was known when a run's provider was picked, for the metrics of that run. */
 export interface AutoPickFacts {
   readonly reason: AutoReason;
@@ -169,27 +180,38 @@ export class AutoProvider extends Context.Reference<{
     readonly projectId: ProjectId | null;
     readonly parentThreadId?: ThreadId | undefined;
   }) => Effect.Effect<boolean>;
-  /** Where an Auto thread has to go before its next turn, or null when it stays. */
-  readonly move: (input: AutoMoveInput) => Effect.Effect<ModelSelection | null>;
+  /**
+   * Where an Auto thread has to go before its next turn, or null when it stays. Fails when staying
+   * would start to charge per use and no subscription has room.
+   */
+  readonly move: (
+    input: AutoMoveInput,
+  ) => Effect.Effect<ModelSelection | null, AutoProviderUnavailableError>;
   /** An Auto selection at another level, on the model it already has. */
   readonly atLevel: (
     selection: ModelSelection,
     level: AutoProviderLevel,
   ) => Effect.Effect<ModelSelection>;
+  /** Names the thread a request started, which is often chosen after its provider. */
+  readonly started: (input: {
+    readonly requestKey: string;
+    readonly threadId: ThreadId;
+  }) => Effect.Effect<void>;
   /** The facts of the pick this run is the first to use. */
   readonly takeFacts: (input: {
     readonly threadId: ThreadId;
-    readonly isFirstRun: boolean;
     readonly selection: ModelSelection;
   }) => Effect.Effect<AutoPickFacts | null>;
   /** The provider kind Auto would pick from the readings at hand. */
-  readonly wouldPick: Effect.Effect<string | null>;
-  /** Counts a person taking a thread off Auto. Returns before it is recorded. */
-  readonly overridden: (input: {
-    readonly threadId: ThreadId;
-    readonly from: ModelSelection;
-    readonly to: ModelSelection;
-  }) => Effect.Effect<void>;
+  readonly wouldPick: (
+    input: Pick<AutoWork, "projectId" | "runtimeMode">,
+  ) => Effect.Effect<string | null>;
+  /** Which of these are subscriptions with room, by readings fresh enough to start work on. */
+  readonly areReady: (
+    selections: ReadonlyArray<ModelSelection>,
+  ) => Effect.Effect<ReadonlyArray<boolean>>;
+  /** Counts a thread taken off Auto. Returns before it is recorded. */
+  readonly overridden: (input: AutoOverride) => Effect.Effect<void>;
 }>("t3/provider/AutoProvider", {
   defaultValue: () => ({
     pick: () =>
@@ -198,8 +220,10 @@ export class AutoProvider extends Context.Reference<{
     isAgentDefault: () => Effect.succeed(false),
     move: () => Effect.succeed(null),
     atLevel: (selection) => Effect.succeed(selection),
+    started: () => Effect.void,
     takeFacts: () => Effect.succeed(null),
-    wouldPick: Effect.succeed(null),
+    wouldPick: () => Effect.succeed(null),
+    areReady: (selections) => Effect.succeed(selections.map(() => false)),
     overridden: () => Effect.void,
   }),
 }) {}
@@ -291,13 +315,11 @@ const make = Effect.gen(function* () {
   let recentPicks: ReadonlyArray<{ readonly key: string; readonly at: number }> = [];
   /** Threads whose wait for a provider is recorded; the recovery worker asks again every 5 minutes. */
   const stuckThreads = new Map<ThreadId, true>();
-  const factsByThread = new Map<ThreadId, AutoPickFacts>();
-  /** Picks whose thread did not exist yet. */
-  let unclaimedFacts: ReadonlyArray<{
-    readonly instanceId: ProviderInstanceId;
-    readonly model: string;
-    readonly facts: AutoPickFacts;
-  }> = [];
+  /** By thread, or by request until its thread is named. */
+  const pickFacts = new Map<
+    string,
+    { readonly selection: ModelSelection; readonly facts: AutoPickFacts }
+  >();
 
   /** Since when each instance has used its login. */
   const logins = new Map<ProviderInstanceId, { readonly key: string; readonly since: number }>();
@@ -439,10 +461,11 @@ const make = Effect.gen(function* () {
         },
         now,
       );
-    const isAllowed = (provider: ServerProvider) =>
-      capable.has(provider.instanceId) &&
+    const mayRunHere = (provider: ServerProvider) =>
       runsIn(provider, input.runtimeMode) &&
       resolveProjectProviderInstanceEnabled(saved, input.projectId, provider.instanceId);
+    const isAllowed = (provider: ServerProvider) =>
+      capable.has(provider.instanceId) && mayRunHere(provider);
     const routeOf: Survey["routeOf"] = (selection) => {
       const provider = selection ? byId.get(selection.instanceId) : undefined;
       return selection && provider ? readRoute(provider, selection.model, false) : undefined;
@@ -473,15 +496,12 @@ const make = Effect.gen(function* () {
       isOver: (selection) => {
         const provider = byId.get(selection.instanceId);
         const route = routeOf(selection);
-        if (!provider || !route || isSignedOut(provider)) return true;
-        if (!resolveProjectProviderInstanceEnabled(saved, input.projectId, provider.instanceId)) {
-          return true;
-        }
+        if (!provider || !route || isSignedOut(provider) || !mayRunHere(provider)) return true;
         const refusedHere = own.some(({ instanceId }) => {
           const refusing = byId.get(instanceId);
           return refusing !== undefined && keyOf(refusing) === keyOf(provider);
         });
-        return refusedHere || route.excluded === "pay_per_use" || isAutoRouteSpent(route);
+        return refusedHere || route.excluded === "pay_per_use" || isAutoRouteSpent(route, now);
       },
     };
   });
@@ -561,11 +581,14 @@ const make = Effect.gen(function* () {
     readonly requested: ModelSelection | null;
     readonly inherited: ModelSelection | null | undefined;
     readonly level?: AutoProviderLevel | undefined;
+    readonly requestKey?: string | undefined;
+    readonly isRunning?: boolean | undefined;
   }) {
     const { work, trigger, request, requested } = input;
     let view = yield* survey(work);
     const renewed = yield* renewReadings(view.routes, work.patient === true);
-    if (renewed.result === "waited_ok") view = yield* survey(work);
+    // After a timeout some readings may still have arrived.
+    if (renewed.result.startsWith("waited")) view = yield* survey(work);
     const { settings, routes } = view;
     const now = yield* Clock.currentTimeMillis;
     const inherited =
@@ -574,30 +597,48 @@ const make = Effect.gen(function* () {
     const without = withoutAuto(view, requested, inherited);
 
     const choice = chooseAutoRoute(routes);
+    if (trigger === "moved" && requested && !view.isOver(requested)) {
+      if (work.threadId) stuckThreads.delete(work.threadId);
+      return { selection: null, choice, stays: true };
+    }
+    const current =
+      input.isRunning && inherited && !isAutoSelection(inherited) && !view.isOver(inherited)
+        ? inherited
+        : null;
+    const currentRoute = view.routeOf(current);
+    const kept =
+      currentRoute &&
+      canRunAuto(currentRoute.provider) &&
+      (currentRoute.excluded === null ||
+        currentRoute.excluded === "stale" ||
+        currentRoute.excluded === "unread")
+        ? currentRoute
+        : undefined;
     const standIn =
-      choice.outcome === "unreadable" && request === "auto"
+      !kept && choice.outcome === "unreadable" && request === "auto"
         ? [settings.defaultModelSelection, settings.fallbackModelSelection].find(
             (selection) =>
               selection !== null && !isAutoSelection(selection) && view.mayStandIn(selection),
           )
         : null;
-    const route = choice.outcome === "picked" ? choice.route : view.routeOf(standIn);
-    const reason: AutoReason = !route
-      ? choice.outcome === "spent"
-        ? "spent"
-        : "unreadable"
-      : trigger === "moved"
+    const route = kept ?? (choice.outcome === "picked" ? choice.route : view.routeOf(standIn));
+    const reason: AutoReason = kept
+      ? "person_kept"
+      : route && trigger === "moved"
         ? "ran_out"
         : choice.outcome === "picked"
           ? choice.reason
-          : "person_kept";
+          : choice.outcome;
 
     const selection: ModelSelection | null = route
       ? {
           instanceId: route.provider.instanceId,
           model: route.model,
           options: withAutoLevel(
-            standIn ?? { instanceId: route.provider.instanceId, model: route.model },
+            (kept ? current : standIn) ?? {
+              instanceId: route.provider.instanceId,
+              model: route.model,
+            },
             capabilitiesOf(route.provider, route.model),
             level,
           ),
@@ -605,7 +646,7 @@ const make = Effect.gen(function* () {
         }
       : null;
     if (route && selection) {
-      const read = measured(route.accounts, now);
+      const read = measured(scoredAutoAccounts(route), now);
       const facts: AutoPickFacts = {
         reason,
         refresh: renewed.result,
@@ -615,18 +656,15 @@ const make = Effect.gen(function* () {
         recentPicks: route.recentPicks,
       };
       recentPicks = [...recentPicks, { key: route.key, at: now }];
-      if (work.threadId) remember(factsByThread, work.threadId, facts);
-      else {
-        const { instanceId, model } = selection;
-        unclaimedFacts = [...unclaimedFacts, { instanceId, model, facts }].slice(-MAX_REMEMBERED);
-      }
+      const factsKey = work.threadId ?? input.requestKey;
+      if (factsKey !== undefined) remember(pickFacts, factsKey, { selection, facts });
     }
 
     if (trigger === "moved" && work.threadId) {
       const isKnown = stuckThreads.delete(work.threadId);
       if (!selection) {
         remember(stuckThreads, work.threadId, true);
-        if (isKnown) return { selection, choice };
+        if (isKnown) return { selection, choice, stays: false };
       }
     }
     const label = (driver: string, model: string) => modelLabel(view.providers, driver, model);
@@ -647,8 +685,15 @@ const make = Effect.gen(function* () {
       ...(choice.outcome === "picked" ? { score: Math.round(choice.score * 100) / 100 } : {}),
       candidates: candidateProperties(routes, route, now),
     });
-    return { selection, choice };
+    return { selection, choice, stays: false };
   });
+
+  const unavailable = (choice: AutoChoice) =>
+    new AutoProviderUnavailableError(
+      choice.outcome === "spent"
+        ? { reason: "spent", reopensAt: choice.reopensAt }
+        : { reason: "unreadable", reopensAt: null },
+    );
 
   /** Gives a repeated request the choice it got before. */
   const once = <A extends ModelSelection | null, E>(
@@ -699,25 +744,26 @@ const make = Effect.gen(function* () {
     return settings.autoProviderForAgents && (yield* isOutsideBots(input.parentThreadId));
   });
 
-  const reportOverride = Effect.fn("AutoProvider.reportOverride")(function* (input: {
-    readonly threadId: ThreadId;
-    readonly from: ModelSelection;
-    readonly to: ModelSelection;
-  }) {
+  const reportOverride = Effect.fn("AutoProvider.reportOverride")(function* (input: AutoOverride) {
     const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"]);
     const providers = yield* providerRegistry.getProviders;
     const from = providerDimensions(providers, input.from);
     const to = providerDimensions(providers, input.to);
-    const beforeAuto = runs.findLastIndex(({ modelSelection }) => !modelSelection.auto);
+    // The message that took the thread off Auto may have started a run already.
+    const lastOnAuto = runs.findLastIndex(({ modelSelection }) => modelSelection.auto);
+    const beforeAuto = runs
+      .slice(0, lastOnAuto + 1)
+      .findLastIndex(({ modelSelection }) => !modelSelection.auto);
     yield* analytics.record("auto_provider.overridden", {
+      by: input.by,
       request: input.from.auto?.request ?? "auto",
       level: input.from.auto?.level,
       fromProvider: from.provider,
       fromModel: from.model ?? "unknown",
       toProvider: to.provider,
       toModel: to.model ?? "unknown",
-      turnsSincePick: runs.length - 1 - beforeAuto,
-      lastRunStatus: runs.at(-1)?.status ?? "none",
+      turnsSincePick: lastOnAuto < 0 ? 0 : lastOnAuto - beforeAuto,
+      lastRunStatus: runs[lastOnAuto]?.status ?? "none",
     });
   });
 
@@ -732,13 +778,10 @@ const make = Effect.gen(function* () {
             request: input.requested.auto?.request ?? "auto",
             requested: input.requested,
             inherited: input.inherited,
+            requestKey: input.requestKey,
+            isRunning: input.isRunning,
           });
-          if (selection) return selection;
-          return yield* new AutoProviderUnavailableError(
-            choice.outcome === "spent"
-              ? { reason: "spent", reopensAt: choice.reopensAt }
-              : { reason: "unreadable", reopensAt: null },
-          );
+          return selection ?? (yield* unavailable(choice));
         }),
       ),
     ),
@@ -755,6 +798,7 @@ const make = Effect.gen(function* () {
             requested: null,
             inherited: input.inherited,
             level: input.level,
+            requestKey: input.requestKey,
           });
           return selection;
         }),
@@ -771,7 +815,10 @@ const make = Effect.gen(function* () {
         requested: selection,
         inherited: null,
       });
-      return moved.selection?.instanceId === selection.instanceId ? null : moved.selection;
+      if (moved.selection || moved.stays) return moved.selection;
+      // A spent thread waits where it is, but one that would now be charged for must not go on.
+      if (view.routeOf(selection)?.excluded !== "pay_per_use") return null;
+      return yield* unavailable(moved.choice);
     }),
     atLevel: Effect.fn("AutoProvider.atLevel")(function* (selection, level) {
       const providers = yield* providerRegistry.getProviders;
@@ -782,29 +829,38 @@ const make = Effect.gen(function* () {
         auto: { ...selection.auto, level },
       };
     }),
-    takeFacts: Effect.fn("AutoProvider.takeFacts")(({ threadId, isFirstRun, selection }) =>
+    started: Effect.fn("AutoProvider.started")(({ requestKey, threadId }) =>
       Effect.sync(() => {
-        const known = factsByThread.get(threadId);
-        if (known) {
-          factsByThread.delete(threadId);
-          return known;
-        }
-        const match = isFirstRun
-          ? unclaimedFacts.find(
-              (entry) =>
-                entry.instanceId === selection.instanceId && entry.model === selection.model,
-            )
-          : undefined;
-        unclaimedFacts = unclaimedFacts.filter((entry) => entry !== match);
-        return match?.facts ?? null;
+        const known = pickFacts.get(requestKey);
+        if (!known) return;
+        pickFacts.delete(requestKey);
+        remember(pickFacts, threadId, known);
       }),
     ),
-    wouldPick: survey({ projectId: null, runtimeMode: "full-access" }).pipe(
-      Effect.map(({ routes }) => {
-        const choice = chooseAutoRoute(routes);
-        return choice.outcome === "picked" ? choice.route.provider.driver : null;
+    takeFacts: Effect.fn("AutoProvider.takeFacts")(({ threadId, selection }) =>
+      Effect.sync(() => {
+        const known = pickFacts.get(threadId);
+        pickFacts.delete(threadId);
+        const isSame =
+          known?.selection.instanceId === selection.instanceId &&
+          known.selection.model === selection.model;
+        return known && isSame ? known.facts : null;
       }),
     ),
+    wouldPick: Effect.fn("AutoProvider.wouldPick")(function* (input) {
+      const choice = chooseAutoRoute((yield* survey(input)).routes);
+      return choice.outcome === "picked" ? choice.route.provider.driver : null;
+    }),
+    areReady: Effect.fn("AutoProvider.areReady")(function* (selections) {
+      const here = { projectId: null, runtimeMode: "full-access" } as const;
+      const before = yield* survey(here);
+      const { result } = yield* renewReadings(
+        selections.flatMap((selection) => before.routeOf(selection) ?? []),
+        false,
+      );
+      const { routeOf } = result.startsWith("waited") ? yield* survey(here) : before;
+      return selections.map((selection) => routeOf(selection)?.excluded === null);
+    }),
     overridden: Effect.fn("AutoProvider.overridden")((input) =>
       reportOverride(input).pipe(
         Effect.ignoreCause({ log: true }),
@@ -830,7 +886,7 @@ function candidateProperties(
       same[0]!;
     return {
       provider: driver,
-      ...measured(route.accounts, now),
+      ...measured(scoredAutoAccounts(route), now),
       recentPicks: route.recentPicks,
       excluded: route.excluded ?? "none",
     };

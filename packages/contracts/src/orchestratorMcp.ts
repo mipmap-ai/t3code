@@ -813,6 +813,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       favorite: Schema.optional(Schema.Literal(true)),
       /** Set only while the subscription has nothing left for this model. */
       usedUp: Schema.optional(Schema.Literal(true)),
+      /** Told only to a linked machine that searched: a subscription with room, by a fresh reading. */
+      autoReady: Schema.optional(Schema.Literal(true)),
     }),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */

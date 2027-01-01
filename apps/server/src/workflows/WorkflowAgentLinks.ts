@@ -7,6 +7,7 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts";
+import { agentAutoSelection } from "@t3tools/shared/autoProvider";
 import {
   fileBasename,
   isWindowsDrivePath,
@@ -22,6 +23,7 @@ import type * as Schema from "effect/Schema";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import {
   type AgentResult,
   type AgentTurn,
@@ -45,6 +47,9 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "run_not_found" ||
   error.code === "invalid_request";
 
+const isProviderUnavailable = (error: OrchestratorMcpFailure) =>
+  error.code === "provider_unavailable";
+
 // The other machine asleep or a dropped route is worth a few more tries before the run pauses.
 const retried = {
   schedule: Schedule.exponential("2 seconds"),
@@ -54,9 +59,12 @@ const retried = {
 
 type Service = WorkflowAgents["Service"];
 
+const LAUNCH = ProjectToolkit.tools.t3_thread_launch;
+
 export const make = Effect.gen(function* () {
   const peers = yield* PeerMcpClient.PeerMcpClient;
   const links = yield* PeerLinks.PeerLinks;
+  const autoProvider = yield* AutoProvider.AutoProvider;
 
   const callPeer = <S extends Schema.Decoder<unknown>>(
     environment: string,
@@ -187,6 +195,15 @@ export const make = Effect.gen(function* () {
     return text;
   });
 
+  /** Whether a step that names no model starts on Auto there. */
+  const usesAuto = Effect.fn("WorkflowAgentLinks.usesAuto")(function* (environment: string) {
+    if (!(yield* autoProvider.isAgentDefault({ projectId: null }))) return false;
+    return yield* links.resolve(environment as EnvironmentId).pipe(
+      Effect.map(({ capabilities }) => capabilities.autoProvider === true),
+      Effect.orElseSucceed(() => false),
+    );
+  });
+
   const start = Effect.fn("WorkflowAgentLinks.start")(function* (
     input: Parameters<Service["start"]>[0],
     environment: string,
@@ -217,14 +234,11 @@ export const make = Effect.gen(function* () {
     const projectId = isProjectPath(input.project)
       ? yield* projectAt(environment, input.project)
       : input.project;
-    const launched = yield* call(
-      environment,
-      "t3_thread_launch",
-      ProjectToolkit.tools.t3_thread_launch.successSchema,
-      {
+    const launch = (modelSelection: typeof input.model) =>
+      callPeer(environment, LAUNCH.name, LAUNCH.successSchema, {
         projectId,
         title: input.title,
-        ...(input.model === undefined ? {} : { modelSelection: input.model }),
+        ...(modelSelection === undefined ? {} : { modelSelection }),
         ...(input.launch?.runtimeMode === undefined
           ? {}
           : { runtimeMode: input.launch.runtimeMode }),
@@ -239,7 +253,22 @@ export const make = Effect.gen(function* () {
         clientRequestId: requestId,
         // The thread there says which run it is a step of, and where that run lives.
         workflowRun: { environmentId: here, ...input.origin },
-      },
+      });
+    const asNamed = launch(input.model).pipe(Effect.retry(retried));
+    const launched = yield* (
+      input.model === undefined && (yield* usesAuto(environment))
+        ? launch(agentAutoSelection("medium")).pipe(
+            Effect.retry({
+              ...retried,
+              while: (error) => !isFinal(error) && !isProviderUnavailable(error),
+            }),
+            Effect.catchIf(isProviderUnavailable, () => asNamed),
+          )
+        : asNamed
+    ).pipe(
+      Effect.mapError(
+        (error) => new WorkflowAgentError({ reason: refused(environment, LAUNCH.name, error) }),
+      ),
     );
     if (launched.runId === null) {
       return yield* new WorkflowAgentError({

@@ -12,7 +12,7 @@ import {
   type PeerLinkError,
   RuntimeMode,
 } from "@t3tools/contracts";
-import { isAutoSelection } from "@t3tools/shared/autoProvider";
+import { agentAutoSelection, autoLevelOf, isAutoSelection } from "@t3tools/shared/autoProvider";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -35,6 +35,7 @@ import {
   validateThreadWaitTimeoutMs,
 } from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 
@@ -125,6 +126,7 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const autoProvider = yield* AutoProvider.AutoProvider;
 
   /**
    * The caller's own limits and thread, which travel with every forwarded call: the peer sees only the
@@ -300,6 +302,46 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
+  const namesNoModel = (toolName: string, params: unknown) =>
+    toolName === "t3_thread_launch" &&
+    (params as { readonly modelSelection?: unknown }).modelSelection === undefined;
+
+  /** What a launch that names no model sends, so the other machine picks. Null when it inherits there. */
+  const defaultLaunchSelection = Effect.fn("PeerForwarding.defaultLaunchSelection")(function* (
+    scope: Scope,
+    environmentId: EnvironmentId,
+  ) {
+    const { caller } = yield* forwardingCaller(scope);
+    if (caller === undefined) return null;
+    const isDefault = yield* autoProvider.isAgentDefault({
+      projectId: caller.projectId,
+      parentThreadId: caller.id,
+    });
+    if (!isDefault) return null;
+    const offersAuto = yield* links.resolve(environmentId).pipe(
+      Effect.map(({ capabilities }) => capabilities.autoProvider === true),
+      Effect.orElseSucceed(() => false),
+    );
+    return offersAuto ? agentAutoSelection(autoLevelOf(caller.modelSelection) ?? "medium") : null;
+  });
+
+  const launchOnAuto = <A>(
+    scope: Scope,
+    environmentId: EnvironmentId,
+    params: unknown,
+    launch: (params: unknown) => Effect.Effect<A, OrchestratorMcpFailure>,
+  ) =>
+    Effect.flatMap(defaultLaunchSelection(scope, environmentId), (modelSelection) =>
+      modelSelection === null
+        ? launch(params)
+        : launch({ ...(params as object), modelSelection }).pipe(
+            Effect.catchIf(
+              ({ code }) => code === "provider_unavailable",
+              () => launch(params),
+            ),
+          ),
+    );
+
   const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
     const forwardTool = (
       args: unknown,
@@ -319,7 +361,9 @@ const make = Effect.gen(function* () {
           ),
         ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
       : newest === undefined
-        ? forwardTool(params)
+        ? namesNoModel(tool.name, params)
+          ? launchOnAuto(scope, environmentId, params, forwardTool)
+          : forwardTool(params)
         : readNewestOrRetry(forwardTool, newest, params);
     return Effect.andThen(requireEnabled, forwarded);
   };

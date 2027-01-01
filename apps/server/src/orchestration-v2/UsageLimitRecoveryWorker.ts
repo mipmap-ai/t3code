@@ -88,13 +88,9 @@ const makeSweep = Effect.gen(function* () {
       if (nowMs - (moveTriedAt.get(runId) ?? -Infinity) < REFILL_POLL_MS) return null;
       moveTriedAt.set(runId, nowMs);
       const { id: threadId, projectId, runtimeMode } = thread;
-      return yield* autoProvider.move({
-        surface: "recovery",
-        threadId,
-        projectId,
-        runtimeMode,
-        selection,
-      });
+      return yield* autoProvider
+        .move({ surface: "recovery", threadId, projectId, runtimeMode, selection })
+        .pipe(Effect.orElseSucceed(() => null));
     });
     const waiting = new Set(candidates.map((thread) => thread.latestRunId));
     for (const runId of spentAccounts.keys()) if (!waiting.has(runId)) spentAccounts.delete(runId);

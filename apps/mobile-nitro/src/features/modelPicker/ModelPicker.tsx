@@ -1,6 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   pickedModelSelection,
+  savedModelSelection,
   requestedModelSelection,
   serverConfigWithAuto,
 } from "@t3tools/client-runtime/auto-provider";
@@ -767,8 +768,9 @@ function ModelPickerContent() {
     const applySelection = (next: ModelSelection) => {
       if (target === null) return;
       if (isDraftTarget(target)) {
-        appAtomRegistry.set(targetAtom, { ...target, selection: next });
-        target.onSelectModel(next);
+        const saved = savedModelSelection(next, target.selection, providers);
+        appAtomRegistry.set(targetAtom, { ...target, selection: saved });
+        target.onSelectModel(saved);
       } else {
         selectThreadModel(target, next);
       }
@@ -778,7 +780,11 @@ function ModelPickerContent() {
       selectModel: (key) => {
         const option = options.find((candidate) => candidate.key === key);
         if (!option || target === null) return;
-        if (key !== current?.key) applySelection(pickedModelSelection(option.selection, selection));
+        if (key !== current?.key) {
+          applySelection(
+            draftTarget ? option.selection : pickedModelSelection(option.selection, selection),
+          );
+        }
         uikit().dismissSheet();
       },
       toggleLegacy: (providerKey) => {

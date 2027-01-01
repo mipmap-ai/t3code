@@ -317,4 +317,27 @@ describe("AutoProvider", () => {
       assert.isNull(yield* move(on("codex"), ["claudeAgent", "codex"]));
     });
   });
+
+  it.effect("moves a thread for a fresh reading only, and never leaves it paying per use", () => {
+    const selection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claudeAgent-model",
+      auto: { level: "high", request: "auto" },
+    };
+    const move = (claude: ServerProvider, codexUsed: number) =>
+      run({ providers: [claude, provider("codex", codexUsed)] }, (autoProvider) =>
+        autoProvider.move({ ...work, selection }),
+      );
+    const perUse: ServerProvider = {
+      ...provider("claudeAgent", 20),
+      auth: { status: "authenticated", type: "apiKey" },
+    };
+    return Effect.gen(function* () {
+      assert.equal((yield* move(provider("claudeAgent", 100), 20))?.instanceId, "codex");
+      assert.isNull(yield* move(provider("claudeAgent", 100, now - 2 * HOUR), 20));
+      assert.equal((yield* move(perUse, 20))?.instanceId, "codex");
+      const error = yield* Effect.flip(move(perUse, 100));
+      assert.include(error, { _tag: "AutoProviderUnavailableError", reason: "spent" });
+    });
+  });
 });

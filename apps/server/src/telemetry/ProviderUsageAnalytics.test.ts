@@ -1,14 +1,17 @@
 import {
   NodeId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
   ThreadId,
+  UsageLimitSourceId,
   type OrchestrationV2ProviderTurn,
   type ServerProvider,
   type TurnTokenUsage,
+  type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
@@ -17,8 +20,10 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 import {
@@ -104,6 +109,32 @@ const settled = (runId: string) => ({
   childrenRunning: false,
 });
 
+/** A week that ends within five hours is still the weekly limit. */
+const hub: UsageLimitSourceSnapshot = {
+  id: UsageLimitSourceId.make("hub"),
+  label: "Hub",
+  kind: "cliproxy",
+  checkedAt: "1970-01-01T00:00:00.000Z",
+  accounts: [
+    {
+      id: "account",
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt: "1970-01-01T00:00:00.000Z",
+        windows: [
+          {
+            id: "secondary",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 100,
+            resetsAt: "1970-01-01T02:00:30.000Z",
+          },
+        ],
+      },
+    },
+  ],
+};
+
 describe("provider usage reporting", () => {
   it.effect(
     "records one request across a continuation, a child, a replay, and a late child",
@@ -125,6 +156,12 @@ describe("provider usage reporting", () => {
                 recordOwners: () => Effect.void,
               }),
             ),
+            Layer.succeed(UsageLimitSources.UsageLimitSources, {
+              current: Effect.succeed([hub]),
+              streamChanges: Stream.empty,
+              refresh: Effect.void,
+              consumeResetCredit: () => Effect.die("unused"),
+            }),
             Layer.effect(
               ProviderRegistry.ProviderRegistry,
               Effect.map(ProviderRegistry.ProviderRegistry, (base) =>
@@ -153,6 +190,7 @@ describe("provider usage reporting", () => {
         yield* analytics.runStarted({
           runId: RunId.make("run-a"),
           threadId: ThreadId.make("t"),
+          projectId: ProjectId.make("p"),
           isFirstRun: true,
           driver: "codex",
           context: root,
@@ -182,6 +220,7 @@ describe("provider usage reporting", () => {
         yield* analytics.runStarted({
           runId: RunId.make("run-b"),
           threadId: ThreadId.make("t-b"),
+          projectId: ProjectId.make("p"),
           isFirstRun: false,
           driver: "codex",
           context: {
@@ -204,7 +243,7 @@ describe("provider usage reporting", () => {
             message: "private limit text",
             code: null,
             retryable: null,
-            resetAt: "1970-01-03T00:00:00.000Z",
+            resetAt: "1970-01-01T02:00:00.000Z",
           },
         });
 

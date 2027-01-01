@@ -1007,8 +1007,9 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const autoProvider = yield* AutoProvider.AutoProvider;
   const settleAuto = settleAutoSelection({
-    autoProvider: yield* AutoProvider.AutoProvider,
+    autoProvider,
     getThread: (threadId) =>
       orchestrator.getThreadRecords(threadId, ["runs"], { runStatuses: [...ACTIVE_RUN_STATUSES] }),
     hasReceipt,
@@ -1017,8 +1018,16 @@ const make = Effect.gen(function* () {
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
     const result = ensureCommandTranscripts(command).pipe(
       Effect.andThen(settleAuto(command)),
-      Effect.tap(assertDispatchTargetEnabled),
-      Effect.flatMap(orchestrator.dispatch),
+      Effect.tap(({ command }) => assertDispatchTargetEnabled(command)),
+      Effect.flatMap(({ command, override }) =>
+        orchestrator
+          .dispatch(command)
+          .pipe(
+            Effect.tap(({ replayed }) =>
+              override && !replayed ? autoProvider.overridden(override) : Effect.void,
+            ),
+          ),
+      ),
       Effect.tap((result) =>
         command.type === "thread.project.move" &&
         !result.replayed &&

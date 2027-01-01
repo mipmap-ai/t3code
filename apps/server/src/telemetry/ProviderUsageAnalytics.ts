@@ -11,12 +11,15 @@ import type {
   OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderTurn,
   OrchestrationV2RunAttempt,
+  ProjectId,
   ProviderInteractionMode,
   RunId,
   RuntimeMode,
   ServerProvider,
+  ServerProviderUsageWindow,
   ThreadId,
   TurnTokenUsage,
+  UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { botAnalyticsProperties, readBotAttribution } from "../bots/BotTelemetry.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -33,6 +36,7 @@ import {
 import { isProxied } from "@t3tools/shared/usageLimits";
 import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 
@@ -252,14 +256,24 @@ function combinedStatus(usages: ReadonlyArray<TurnTokenUsage | undefined>) {
 }
 
 const HOUR = 3_600_000;
+/** How far a refusal's reset time may be from the one the limit itself was read with. */
+const RESET_SLACK = 5 * 60_000;
 
-/** Which limit ended the run. Providers say when it resets, not always which one it was. */
-function limitHit({ failure, completedAt }: RunSettledReport) {
+/** Which limit ended the run. Providers say when it resets, so the limit with that reset is it. */
+function limitHit(
+  { failure, completedAt }: RunSettledReport,
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+) {
   if (failure?.class !== "usage_limit") return "none";
-  if (!failure.resetAt) return "other";
-  const left = Date.parse(failure.resetAt) - DateTime.toEpochMillis(completedAt);
-  if (left <= 5 * HOUR) return "five_hour";
-  return left <= 7 * 24 * HOUR ? "weekly" : "other";
+  const resetAt = Date.parse(failure.resetAt ?? "");
+  const nearest = windows
+    .map(({ kind, resetsAt }) => ({ kind, gap: Math.abs(Date.parse(resetsAt ?? "") - resetAt) }))
+    .filter(({ gap }) => gap <= RESET_SLACK)
+    .sort((left, right) => left.gap - right.gap)[0];
+  if (nearest?.kind === "session") return "five_hour";
+  if (nearest?.kind === "weekly") return "weekly";
+  const left = resetAt - DateTime.toEpochMillis(completedAt);
+  return !nearest && left > 5 * HOUR && left <= 7 * 24 * HOUR ? "weekly" : "other";
 }
 
 /** How the run's provider was chosen, and what was known when Auto chose it. */
@@ -357,6 +371,7 @@ class RequestUsageLedger {
     report: RunSettledReport,
     labeler: ModelLabeler,
     providers: ReadonlyArray<ServerProvider>,
+    sources: UsageLimitSourceSnapshots,
   ): Properties | undefined {
     if (this.settled.has(report.runId)) return undefined;
     this.settled.add(report.runId);
@@ -373,6 +388,10 @@ class RequestUsageLedger {
     const rootUsage = root.map((turn) => turn.providerTurn.turnTokenUsage);
     const childUsage = children.map((turn) => turn.providerTurn.turnTokenUsage);
     const { lifecycleObserved } = entry;
+    const limits = [
+      ...providers.filter(({ driver }) => driver === provider),
+      ...sources.flatMap(({ accounts }) => accounts).filter(({ driver }) => driver === provider),
+    ].flatMap(({ usageLimits }) => usageLimits?.windows ?? []);
     const measuredRoot = rootUsage.filter((usage) => usage !== undefined);
     const status = combinedStatus(rootUsage);
     const rootComplete = status === "complete";
@@ -400,7 +419,7 @@ class RequestUsageLedger {
       restartContinuation: entry.context?.restartContinuation === true ? true : undefined,
       terminalStatus: report.status,
       lifecycleObserved,
-      limitHit: limitHit(report),
+      limitHit: limitHit(report, limits),
       ...selectionProperties(entry.context, label),
       ...choiceProperties(entry, providers, labeler),
       providerTurns: root.length,
@@ -446,6 +465,7 @@ export class ProviderTurnAnalytics extends Context.Reference<{
   readonly runStarted: (input: {
     readonly runId: RunId;
     readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
     readonly isFirstRun: boolean;
     readonly driver: string;
     readonly context: ProviderTurnAnalyticsContext;
@@ -467,6 +487,7 @@ export const layer = Layer.effect(
     const registry = yield* ProviderRegistry.ProviderRegistry;
     const sql = yield* SqlClient.SqlClient;
     const autoProvider = yield* AutoProvider.AutoProvider;
+    const limitSources = yield* UsageLimitSources.UsageLimitSources;
     const scope = yield* Effect.scope;
     const ledger = new RequestUsageLedger();
     const labelerOf =
@@ -482,23 +503,25 @@ export const layer = Layer.effect(
           );
     return {
       runStarted: Effect.fn("ProviderTurnAnalytics.runStarted")(function* (input) {
-        const { runId, threadId, isFirstRun, driver, context } = input;
+        const { runId, threadId, projectId, isFirstRun, driver, context } = input;
         const entry = ledger.start(runId, driver, context, isFirstRun);
         if (entry === undefined) return;
         const selection = context.modelSelection;
         if (selection.auto !== undefined) {
-          entry.facts = yield* autoProvider.takeFacts({ threadId, isFirstRun, selection });
+          entry.facts = yield* autoProvider.takeFacts({ threadId, selection });
           return;
         }
-        yield* autoProvider.wouldPick.pipe(
-          Effect.tap((pick) =>
-            Effect.sync(() => {
-              if (pick !== null) entry.wouldPick = pick;
-            }),
-          ),
-          Effect.ignoreCause({ log: true }),
-          Effect.forkIn(scope),
-        );
+        yield* autoProvider
+          .wouldPick({ projectId, runtimeMode: context.runtimeMode ?? "full-access" })
+          .pipe(
+            Effect.tap((pick) =>
+              Effect.sync(() => {
+                if (pick !== null) entry.wouldPick = pick;
+              }),
+            ),
+            Effect.ignoreCause({ log: true }),
+            Effect.forkIn(scope),
+          );
       }),
       turnCompleted: Effect.fn("ProviderTurnAnalytics.turnCompleted")(function* (report) {
         ledger.add(report);
@@ -509,7 +532,12 @@ export const layer = Layer.effect(
       }),
       runSettled: Effect.fn("ProviderTurnAnalytics.runSettled")(function* (report) {
         const providers = yield* registry.getProviders;
-        const properties = ledger.settle(report, labelerOf(providers), providers);
+        const properties = ledger.settle(
+          report,
+          labelerOf(providers),
+          providers,
+          yield* limitSources.current,
+        );
         if (properties !== undefined) {
           yield* analytics.record("provider.request.completed", {
             ...properties,

@@ -1,4 +1,4 @@
-import type { ModelSelection, ServerConfig } from "@t3tools/contracts";
+import type { ModelSelection, ServerConfig, ServerProvider } from "@t3tools/contracts";
 import {
   autoBalancedProviders,
   autoLevelOf,
@@ -84,3 +84,23 @@ export const pickedModelSelection = (
   isAutoSelection(picked)
     ? autoModelSelection(autoLevelOf(picked) ?? autoLevelOf(previous) ?? "medium")
     : picked;
+
+/**
+ * A choice saved for later threads: a default or a scheduled task. Auto remembers the model it
+ * replaced, so usage reports can compare the two.
+ */
+export function savedModelSelection(
+  picked: ModelSelection,
+  previous: ModelSelection | null | undefined,
+  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver">>,
+): ModelSelection {
+  if (!isAutoSelection(picked)) return picked;
+  // Changing the effort of a saved Auto leaves its old level beside the new option.
+  const level = autoLevelOf({ options: picked.options ?? [] }) ?? autoLevelOf(previous) ?? "medium";
+  if (requestedAutoLevel(previous)) return autoModelSelection(level, previous?.auto?.without);
+  const driver = providers.find(({ instanceId }) => instanceId === previous?.instanceId)?.driver;
+  return autoModelSelection(
+    level,
+    driver && previous ? { driver, model: previous.model } : undefined,
+  );
+}

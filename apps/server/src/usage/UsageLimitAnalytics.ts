@@ -40,6 +40,7 @@ const PLANS = [
   "edu",
   "free",
   "go",
+  "subscription",
 ];
 
 function planOf(label: string | undefined) {
@@ -100,8 +101,8 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   let weeks: ReadonlyMap<string, UsageWeek> = new Map();
   let autoUsedAt = 0;
-  // Accounts are read for this only once an event was accepted, so not while telemetry is off.
-  let isRecording = false;
+  // An event that is not accepted means telemetry is off, and accounts are not read for it again.
+  let isRecording = true;
 
   const wasAutoUsed = Effect.fn("UsageLimitAnalytics.wasAutoUsed")(function* (now: number) {
     if (now - autoUsedAt < WEEK) return true;
@@ -128,7 +129,7 @@ const make = Effect.gen(function* () {
         isOld(ownReadAt(provider)),
     );
     const hubs = yield* limitSources.current;
-    yield* Effect.forEach(logins, ({ instanceId }) => registry.refreshInstance(instanceId), {
+    yield* Effect.forEach(logins, ({ instanceId }) => registry.refreshUsageLimits(instanceId), {
       concurrency: 2,
       discard: true,
     });

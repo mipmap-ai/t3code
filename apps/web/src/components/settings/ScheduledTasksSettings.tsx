@@ -1,3 +1,4 @@
+import { savedModelSelection } from "@t3tools/client-runtime/auto-provider";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
@@ -2345,7 +2346,11 @@ function ScheduledTaskEditorForm({
                     return;
                   setDraft((current) => ({
                     ...current,
-                    modelSelection: createModelSelection(instanceId, model),
+                    modelSelection: savedModelSelection(
+                      createModelSelection(instanceId, model),
+                      activeSelection,
+                      providers,
+                    ),
                   }));
                 }}
               />
@@ -2362,7 +2367,11 @@ function ScheduledTaskEditorForm({
                   onModelOptionsChange={(options) =>
                     setDraft((current) => ({
                       ...current,
-                      modelSelection: createModelSelection(activeInstanceId, activeModel, options),
+                      modelSelection: savedModelSelection(
+                        createModelSelection(activeInstanceId, activeModel, options),
+                        activeSelection,
+                        providers,
+                      ),
                     }))
                   }
                 />

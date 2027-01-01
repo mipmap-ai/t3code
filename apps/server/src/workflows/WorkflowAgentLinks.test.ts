@@ -16,6 +16,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as PeerNameLookup from "../peer/PeerNameLookup.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 
@@ -258,6 +259,56 @@ it.effect("starts a thread there by the project's folder, with the step's key as
     });
     // The link's own access is the ceiling, not a mode narrower than it.
     assert.equal(launch?.runtimeMode, "full-access");
+  }),
+);
+
+it.effect("lets a linked environment pick the provider, and inherits there when it has none", () =>
+  Effect.gen(function* () {
+    const launchedOn = Effect.fn(function* (
+      autoProvider: boolean,
+      answers: ReadonlyArray<unknown>,
+    ) {
+      const there = peer({ t3_thread_launch: answers });
+      yield* Effect.gen(function* () {
+        const peerLinks = yield* PeerLinks.PeerLinks;
+        const links = yield* WorkflowAgentLinks.make.pipe(
+          Effect.provideService(PeerLinks.PeerLinks, {
+            ...peerLinks,
+            resolve: () =>
+              Effect.succeed({
+                link: {} as PeerLinks.ResolvedPeerLink["link"],
+                url: "http://env-b",
+                token: "token",
+                capabilities: { repositoryIdentity: true, autoProvider },
+              }),
+          }),
+          Effect.provideService(AutoProvider.AutoProvider, {
+            ...AutoProvider.AutoProvider.defaultValue(),
+            isAgentDefault: () => Effect.succeed(true),
+          }),
+        );
+        yield* links.start(
+          { ...input, project: "p-app" },
+          "env-b",
+          "workflow:k",
+          EnvironmentId.make("env-a"),
+        );
+      }).pipe(Effect.provide(there.layer));
+      return there.calls.map((call) => call.arguments.modelSelection);
+    });
+    const auto = {
+      instanceId: "auto",
+      model: "auto",
+      options: [{ id: "effort", value: "medium" }],
+      auto: { level: "medium", request: "default" },
+    };
+    const spent = new OrchestratorMcpFailure({
+      code: "provider_unavailable",
+      message: "Every subscription is used up.",
+    });
+    assert.deepStrictEqual(yield* launchedOn(true, [launched]), [auto]);
+    assert.deepStrictEqual((yield* launchedOn(true, [spent, launched])).at(-1), undefined);
+    assert.deepStrictEqual(yield* launchedOn(false, [launched]), [undefined]);
   }),
 );
 

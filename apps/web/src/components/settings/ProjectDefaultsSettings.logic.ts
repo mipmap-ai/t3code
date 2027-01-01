@@ -1,11 +1,6 @@
 import type { ModelSelection, ProjectId, ServerProvider } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
-import {
-  autoLevelOf,
-  autoModelSelection,
-  isAutoSelection,
-  requestedAutoLevel,
-} from "@t3tools/shared/autoProvider";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { mSource, msg } from "gt-react";
 
 import { resolveEffectiveDefaultModelSelection } from "../../modelSelection";
@@ -69,19 +64,4 @@ function providerNote(entry: ProviderInstanceEntry | undefined, resolve: Message
   if (!entry) return resolve(msg("This provider is not available on this environment."));
   if (!entry.enabled) return resolve(msg`${{ provider: entry.displayName }} is turned off.`);
   return resolve(msg`${{ provider: entry.displayName }} is unavailable.`);
-}
-
-/** Auto as the default remembers the model it replaced, so usage reports can compare the two. */
-export function autoDefaultModelSelection(
-  picked: ModelSelection,
-  previous: ModelSelection | null,
-  entries: ReadonlyArray<ProviderInstanceEntry>,
-): ModelSelection {
-  const level = autoLevelOf(picked) ?? autoLevelOf(previous) ?? "medium";
-  if (requestedAutoLevel(previous)) return autoModelSelection(level, previous?.auto?.without);
-  const driver = entries.find((entry) => entry.instanceId === previous?.instanceId)?.driverKind;
-  return autoModelSelection(
-    level,
-    driver && previous ? { driver, model: previous.model } : undefined,
-  );
 }

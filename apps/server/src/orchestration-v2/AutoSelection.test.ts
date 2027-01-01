@@ -42,7 +42,6 @@ const settle = (
         Effect.succeed(isSpent ? { ...on("codex"), auto: selection.auto! } : null),
       atLevel: (selection, level) =>
         Effect.succeed({ ...selection, auto: { ...selection.auto, level } }),
-      overridden: ({ to }) => Effect.sync(() => void pins.push(to)),
     },
     getThread: () =>
       Effect.succeed({
@@ -51,7 +50,10 @@ const settle = (
       }),
     hasReceipt: () => Effect.succeed(false),
   })(command).pipe(
-    Effect.map((settled) => ("modelSelection" in settled ? settled.modelSelection : undefined)),
+    Effect.map(({ command, override }) => {
+      if (override) pins.push(override.to);
+      return "modelSelection" in command ? command.modelSelection : undefined;
+    }),
   );
 
 const message = (modelSelection?: ModelSelection): OrchestrationV2ServerCommand => ({

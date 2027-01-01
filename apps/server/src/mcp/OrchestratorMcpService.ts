@@ -3580,6 +3580,41 @@ const make = Effect.gen(function* () {
       const listsAuto =
         searchTerms.every((term) => "auto".includes(term)) &&
         offersAuto(providers.filter(enabledForCaller), sources);
+      const favorites = settings.favorites ?? [];
+      const listings = providers.map((provider) => {
+        const isFavorite = (model: ServerProviderModel) =>
+          favorites.some(
+            (favorite) =>
+              favorite.provider === provider.instanceId &&
+              resolveModelFavoriteSlug([provider], favorite) === model.slug,
+          );
+        return {
+          provider,
+          isFavorite,
+          ...listCapabilityModels({
+            provider,
+            preferences: settings.providerModelPreferences?.[provider.instanceId],
+            searchTerms,
+            isPinned: (model) =>
+              model.isCustom ||
+              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+              isFavorite(model),
+          }),
+        };
+      });
+      // Another machine placing work that Auto chose needs to know its plan has room here too.
+      const searched =
+        scope.client?.linked === true && searchTerms.length > 0
+          ? listings.flatMap(({ provider: { instanceId }, listed }) =>
+              listed.map(({ slug }) => ({ instanceId, model: slug })),
+            )
+          : [];
+      const areReady = yield* autoProvider.areReady(searched);
+      const isReady = (instanceId: ProviderInstanceId, model: string) =>
+        searched.some(
+          (route, index) =>
+            areReady[index] && route.instanceId === instanceId && route.model === model,
+        );
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3595,27 +3630,12 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         providers: (listsAuto ? [AUTO_CAPABILITY] : []).concat(
-          providers.map((provider) => {
+          listings.map(({ provider, isFavorite, listed, omitted }) => {
             // Snapshots list instances any project enables; delegate_task checks the caller's project.
             const constraints = providerConstraints(
               enabledForCaller(provider) ? provider : { ...provider, enabled: false },
               orchestrationCapableInstanceIds.has(provider.instanceId),
             );
-            const isFavorite = (model: ServerProviderModel) =>
-              (settings.favorites ?? []).some(
-                (favorite) =>
-                  favorite.provider === provider.instanceId &&
-                  resolveModelFavoriteSlug([provider], favorite) === model.slug,
-              );
-            const { listed, omitted } = listCapabilityModels({
-              provider,
-              preferences: settings.providerModelPreferences?.[provider.instanceId],
-              searchTerms,
-              isPinned: (model) =>
-                model.isCustom ||
-                (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-                isFavorite(model),
-            });
             const [billing, ...otherBilling] = new Set(
               listed.map((model) => billingOf(provider, sources, model.slug)),
             );
@@ -3638,6 +3658,7 @@ const make = Effect.gen(function* () {
                   ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
                   ...(isFavorite(model) ? { favorite: true as const } : {}),
                   ...(usedUp[index] ? { usedUp: true as const } : {}),
+                  ...(isReady(provider.instanceId, model.slug) ? { autoReady: true as const } : {}),
                 };
               }),
               ...(omitted === 0 ? {} : { omittedModels: omitted }),

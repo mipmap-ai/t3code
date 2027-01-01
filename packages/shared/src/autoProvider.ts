@@ -46,6 +46,9 @@ const MAX_READING_AGE_MS = 30 * MINUTE;
 /** Reading Antigravity's usage starts its CLI for up to 30 s, so an older reading is used instead. */
 const MAX_ANTIGRAVITY_READING_AGE_MS = 2 * 60 * MINUTE;
 
+const maxReadingAge = ({ driver }: ServerProvider) =>
+  driver === "antigravity" ? MAX_ANTIGRAVITY_READING_AGE_MS : MAX_READING_AGE_MS;
+
 export const AUTO_PROVIDER_LEVELS = [
   "low",
   "medium",
@@ -65,6 +68,12 @@ export const autoModelSelection = (
   model: AUTO_PROVIDER_MODEL,
   options: [{ id: "effort", value: level }],
   ...(without ? { auto: { level, without } } : {}),
+});
+
+/** What an agent's work sends to another machine when it names no model, so that one picks. */
+export const agentAutoSelection = (level: AutoProviderLevel): ModelSelection => ({
+  ...autoModelSelection(level),
+  auto: { level, request: "default" },
 });
 
 /** Every effort name a provider uses, lightest first. */
@@ -233,7 +242,6 @@ function readAutoAccount(
     reopensAt: null,
     readAt,
   };
-  const maxAge = isAntigravity ? MAX_ANTIGRAVITY_READING_AGE_MS : MAX_READING_AGE_MS;
   const weekEnded = weekly.some((window) => (resetOf(window) ?? Infinity) <= now);
   if (spent.length > 0) {
     const resets = spent.map(resetOf);
@@ -244,7 +252,7 @@ function readAutoAccount(
   }
   // After a failed read only the limits a running session mentioned are known.
   if (!tightest || limits.unavailable) return { ...measured, state: "unread" };
-  if (now - readAt > maxAge || (weekEnded && !isAntigravity)) {
+  if (now - readAt > maxReadingAge(provider) || (weekEnded && !isAntigravity)) {
     return { ...measured, state: "stale" };
   }
   const sessionIsLow =
@@ -341,8 +349,10 @@ export function readAutoRoute(input: AutoRouteInput, now: number): AutoRoute {
   let reopensAt: number | null = null;
   if (!canRunAuto(provider)) excluded = "signed_out";
   else if (billing === "pay-per-use") excluded = "pay_per_use";
-  else if (billing === null) excluded = "unknown_billing";
-  else if (input.refusedUntil !== null) {
+  else if (billing === null) {
+    // A hub that did not answer may hold a subscription with room, so nothing counts as spent yet.
+    excluded = hubs.some(({ error }) => error !== undefined) ? "unread" : "unknown_billing";
+  } else if (input.refusedUntil !== null) {
     excluded = "refused";
     reopensAt = input.refusedUntil;
   } else if (!has("open") && !has("low")) {
@@ -366,9 +376,22 @@ export function readAutoRoute(input: AutoRouteInput, now: number): AutoRoute {
   };
 }
 
-/** Whether a thread that runs here has to go elsewhere. An account nobody could read never says so. */
-export const isAutoRouteSpent = ({ accounts }: AutoRoute) =>
-  accounts.length > 0 && accounts.every(({ state }) => state === "spent");
+/** Whether a thread that runs here has to go elsewhere. A missing or old reading never says so. */
+export const isAutoRouteSpent = ({ accounts, provider }: AutoRoute, now: number) =>
+  accounts.length > 0 &&
+  accounts.every(
+    ({ state, readAt }) =>
+      state === "spent" && readAt !== null && now - readAt <= maxReadingAge(provider),
+  );
+
+/** The accounts a route is judged by: those with room, else those that are low, else all. */
+export function scoredAutoAccounts({ accounts }: AutoRoute): ReadonlyArray<AutoAccount> {
+  for (const state of ["open", "low"] as const) {
+    const scored = accounts.filter((account) => account.state === state);
+    if (scored.length > 0) return scored;
+  }
+  return accounts;
+}
 
 /** Weekly allowance left for each share of the week left. Above 1 it would go unused. */
 function autoRouteScore(route: AutoRoute, state: "open" | "low"): number | null {
