@@ -57,7 +57,7 @@ export const AUTO_PROVIDER_LEVELS = [
   "max",
 ] as const satisfies ReadonlyArray<AutoProviderLevel>;
 
-export const isAutoSelection = (selection: Pick<ModelSelection, "instanceId"> | null | undefined) =>
+export const isAutoSelection = (selection: { readonly instanceId: string } | null | undefined) =>
   selection?.instanceId === AUTO_PROVIDER_INSTANCE_ID;
 
 export const autoModelSelection = (
@@ -187,7 +187,7 @@ const resetOf = (window: ServerProviderUsageWindow) => {
 };
 
 /** The windows that can stop this model, by the same rules that say a spent one does. */
-function windowsLimiting(
+export function windowsLimiting(
   provider: ServerProvider,
   limits: ServerProviderUsageLimits,
   model: string,

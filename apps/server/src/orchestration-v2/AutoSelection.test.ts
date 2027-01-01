@@ -121,6 +121,9 @@ describe("settleAutoSelection", () => {
       // A message that already waits for this model is counted once.
       yield* settle(message(on("codex")), stored, { pins, isBusy: true, waiting: on("codex") });
       assert.lengthOf(pins, 2);
+      // One that waited for another model says nothing about this choice.
+      yield* settle(choose(same), stored, { pins, isBusy: true, waiting: on("codex") });
+      assert.lengthOf(pins, 3);
     }),
   );
 

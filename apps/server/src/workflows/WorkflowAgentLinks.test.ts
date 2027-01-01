@@ -19,6 +19,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
+import type { AgentModel } from "./WorkflowAgents.ts";
 
 const isFailure = Schema.is(OrchestratorMcpFailure);
 
@@ -267,6 +268,7 @@ it.effect("lets a linked environment pick the provider, and inherits there when 
     const launchedOn = Effect.fn(function* (
       autoProvider: boolean,
       answers: ReadonlyArray<unknown>,
+      model?: AgentModel,
     ) {
       const there = peer({ t3_thread_launch: answers });
       yield* Effect.gen(function* () {
@@ -288,7 +290,7 @@ it.effect("lets a linked environment pick the provider, and inherits there when 
           }),
         );
         yield* links.start(
-          { ...input, project: "p-app" },
+          { ...input, project: "p-app", model },
           "env-b",
           "workflow:k",
           EnvironmentId.make("env-a"),
@@ -305,6 +307,10 @@ it.effect("lets a linked environment pick the provider, and inherits there when 
       message: "Every subscription is used up.",
     });
     assert.deepStrictEqual(yield* launchedOn(true, [launched]), [auto]);
+    // A step that names Auto itself is told apart by its level.
+    assert.deepStrictEqual(yield* launchedOn(true, [launched], auto), [
+      { ...auto, options: [{ id: "effort", value: "medium" }] },
+    ]);
     assert.deepStrictEqual((yield* launchedOn(true, [spent, launched])).at(-1), undefined);
     assert.deepStrictEqual(yield* launchedOn(false, [launched]), [undefined]);
   }),

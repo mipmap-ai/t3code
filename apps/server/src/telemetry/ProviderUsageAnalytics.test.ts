@@ -65,7 +65,17 @@ const providers: ReadonlyArray<ServerProvider> = [
   {
     ...makeServerProvider("codex", ["gpt-6-sol"]),
     // A week that ends within five hours is still the weekly limit.
-    usageLimits: limits("weekly", "1970-01-01T02:00:30.000Z"),
+    usageLimits: {
+      checkedAt: "1970-01-01T00:00:00.000Z",
+      windows: [
+        ...limits("weekly", "1970-01-01T02:00:30.000Z").windows,
+        // Another model's limit with the same reset did not end the run.
+        {
+          ...limits("session", "1970-01-01T02:00:00.000Z").windows[0]!,
+          modelIds: ["gpt-6-luna"],
+        },
+      ],
+    },
   },
   makeServerProvider("claudeAgent", ["claude-opus-5-5"]),
 ];

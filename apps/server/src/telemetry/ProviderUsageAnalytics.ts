@@ -16,6 +16,7 @@ import type {
   RunId,
   RuntimeMode,
   ServerProvider,
+  ServerProviderUsageLimits,
   ServerProviderUsageWindow,
   ThreadId,
   TurnTokenUsage,
@@ -33,6 +34,7 @@ import {
   getModelSelectionStringOptionValue,
   REASONING_EFFORT_OPTION_IDS,
 } from "@t3tools/shared/model";
+import { windowsLimiting } from "@t3tools/shared/autoProvider";
 import { hubRoutes, instanceHubs, isProxied } from "@t3tools/shared/usageLimits";
 import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -278,20 +280,23 @@ function limitHit(
   return kinds.size === 0 && left > 5 * HOUR && left <= 7 * 24 * HOUR ? "weekly" : "other";
 }
 
-/** The limits of the accounts that could have served a run: its own login, or its hub's. */
+/** The limits that could have stopped a run: those on its model, of its login or its hub's accounts. */
 function limitsServing(
   selection: ModelSelection | undefined,
   providers: ReadonlyArray<ServerProvider>,
   sources: UsageLimitSourceSnapshots,
+  now: number,
 ): ReadonlyArray<ServerProviderUsageWindow> {
   const provider = providers.find(({ instanceId }) => instanceId === selection?.instanceId);
   if (!provider || !selection) return [];
-  if (!isProxied(provider)) return provider.usageLimits?.windows ?? [];
+  const onModel = (limits: ServerProviderUsageLimits) =>
+    windowsLimiting(provider, limits, selection.model, now);
+  if (!isProxied(provider)) return provider.usageLimits ? onModel(provider.usageLimits) : [];
   const hubs = instanceHubs(provider, sources);
   return hubs
     .flatMap(({ accounts }) => accounts)
     .filter(hubRoutes(hubs, provider.driver, selection.model))
-    .flatMap(({ usageLimits }) => usageLimits.windows);
+    .flatMap(({ usageLimits }) => onModel(usageLimits));
 }
 
 /** How the run's provider was chosen, and what was known when Auto chose it. */
@@ -406,7 +411,12 @@ class RequestUsageLedger {
     const rootUsage = root.map((turn) => turn.providerTurn.turnTokenUsage);
     const childUsage = children.map((turn) => turn.providerTurn.turnTokenUsage);
     const { lifecycleObserved } = entry;
-    const limits = limitsServing(entry.context?.modelSelection, providers, sources);
+    const limits = limitsServing(
+      entry.context?.modelSelection,
+      providers,
+      sources,
+      DateTime.toEpochMillis(report.completedAt),
+    );
     const measuredRoot = rootUsage.filter((usage) => usage !== undefined);
     const status = combinedStatus(rootUsage);
     const rootComplete = status === "complete";

@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { autoLevelOf, isAutoSelection, keepAuto } from "@t3tools/shared/autoProvider";
+import { draftModelPickMatchesThread } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
 
 import type * as AutoProvider from "../provider/AutoProvider.ts";
@@ -116,9 +117,15 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
       command.type === "thread.model-selection.set" || command.type === "provider.switch";
     if (sent && !namesAuto && !sent.auto && (isChoice || keepAuto(sent, current) === sent)) {
       // A waiting message that left Auto was counted, and editing it is not another change.
-      if (runs.some((run) => run.status === "queued" && !run.modelSelection.auto)) {
-        return settled(command);
-      }
+      const isCounted = runs.some(
+        (run) =>
+          run.status === "queued" &&
+          !run.modelSelection.auto &&
+          (command.type === "queued-run.edit"
+            ? run.id === command.runId
+            : draftModelPickMatchesThread(sent, run.modelSelection)),
+      );
+      if (isCounted) return settled(command);
       const isAgent =
         MCP_COMMAND.test(command.commandId) ||
         (command.type === "message.dispatch" && command.createdBy !== "user");
