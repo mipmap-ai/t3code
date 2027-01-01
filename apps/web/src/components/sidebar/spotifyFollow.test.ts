@@ -210,6 +210,14 @@ it.each([
   expect(session.following()).toBeUndefined();
 });
 
+it("leaves a song that starts after this Mac slept through the wait", async () => {
+  await using session = await followIntoPause();
+  vi.setSystemTime(END + 3_600_000);
+  await session.reportRemote(END + 3_600_000, report("next", END + 3_599_000, END + 3_600_000));
+  expect(session.play).not.toHaveBeenCalled();
+  expect(session.following()).toBeUndefined();
+});
+
 it("stops following a machine that stays paused", async () => {
   await using session = await followIntoPause();
   await session.at(END + 11 * 60_000);

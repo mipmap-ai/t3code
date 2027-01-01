@@ -200,6 +200,8 @@ export async function selectSpotify(
     if (changing || signal.aborted) return;
     const next = readRemote();
     if (!next?.rate || isSameReport(next, attempted)) return;
+    // The timer does not run while this Mac sleeps.
+    if (now() - endsAt(synced) > MAX_PAUSE_MS) return stopFollowing();
     // A song can end here before this Mac reports the new position, and its end would then look
     // like the user's change.
     if (next.id === synced.id && (isContinuing(synced, next) || endsAt(next) - now() < ENDING_MS))
