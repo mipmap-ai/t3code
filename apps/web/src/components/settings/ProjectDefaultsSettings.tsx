@@ -4,17 +4,22 @@ import {
   type ModelSelection,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 
+import { autoPicker, useAutoBalances, withAutoEntry } from "../../autoProviderEntry";
 import { useClientSettings } from "../../hooks/useSettings";
 import {
   defaultModelSelectionsAreMixed,
   getCustomModelOptionsByInstance,
 } from "../../modelSelection";
-import { providerInstanceEntriesFor } from "../../providerInstances";
+import {
+  providerInstanceEntriesFor,
+  resolveProjectDefaultProviderModelSelection,
+} from "../../providerInstances";
 import {
   useEnvironmentProvidersIgnoringCheckedAt,
   useEnvironments,
@@ -29,7 +34,10 @@ import { TraitsPicker } from "../chat/TraitsPicker";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { Switch } from "../ui/switch";
-import { resolveDefaultModelSettingsPresentation } from "./ProjectDefaultsSettings.logic";
+import {
+  autoDefaultModelSelection,
+  resolveDefaultModelSettingsPresentation,
+} from "./ProjectDefaultsSettings.logic";
 import type { ProjectSettingsCategory } from "./ProjectSettingsPanel";
 import { ProjectSourceControlAccountRow } from "./SourceControlAccountSettings";
 import { useSearchableSetting } from "./settingsSearch";
@@ -72,23 +80,28 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       ? providersByEnvironment.get(representative.environmentId)
       : undefined) ?? EMPTY_SERVER_PROVIDERS;
   const entries = providerInstanceEntriesFor(providers, settings, target?.projectId ?? null);
+  const autoBalances = useAutoBalances(representative?.environmentId ?? null);
   const presentation = resolveDefaultModelSettingsPresentation(
     {
       entries,
       providers,
       settings,
       projectId: target?.projectId ?? null,
+      supportsAuto: autoBalances !== null,
     },
     m,
   );
   const selection = presentation.selection;
-  const modelOptions = getCustomModelOptionsByInstance(
+  const auto = autoPicker({ balances: autoBalances, providers, requested: selection });
+  const modelPicker = withAutoEntry(
+    auto.entry,
+    entries,
+    getCustomModelOptionsByInstance(settings, providers, selection?.instanceId, selection?.model),
     settings,
-    providers,
-    selection?.instanceId,
-    selection?.model,
   );
-  const activeEntry = entries.find((entry) => entry.instanceId === selection?.instanceId);
+  const activeEntry = modelPicker.entries.find(
+    (entry) => entry.instanceId === selection?.instanceId,
+  );
   const mixedModel = defaultModelSelectionsAreMixed(
     clientSettings,
     targets.map((candidate) => ({
@@ -101,7 +114,12 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     targets.length > 0 &&
     targets.every((candidate) => candidate.settings.defaultModelSelection === null);
   const mixedFallback = useScopedSettingsMixed(["fallbackModelSelection"]);
-  const fallbackSelection = settings.fallbackModelSelection ?? selection;
+  // Auto picks a provider with usage left by itself, so the fallback always names a model.
+  const fallbackSelection =
+    settings.fallbackModelSelection ??
+    (isAutoSelection(selection)
+      ? resolveProjectDefaultProviderModelSelection(providers, settings, target?.projectId ?? null)
+      : selection);
   const fallbackEntry = entries.find((entry) => entry.instanceId === fallbackSelection?.instanceId);
   const fallbackModelOptions = getCustomModelOptionsByInstance(
     settings,
@@ -129,12 +147,16 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     ? resolveProjectSettings(target.settings, null, null, null).settings
     : null;
 
-  const modelDisabledReason = useScopedModelDisabledReason(settings, entries);
+  const modelDisabledReason = useScopedModelDisabledReason(settings, modelPicker.entries);
   const effortDisabledReason = selection
     ? modelDisabledReason(selection.instanceId, selection.model)
     : null;
 
-  const setModel = (value: ModelSelection | null) => {
+  const setModel = (picked: ModelSelection | null) => {
+    const value =
+      picked && isAutoSelection(picked)
+        ? autoDefaultModelSelection(picked, mixedModel ? null : selection, entries)
+        : picked;
     const reason = value ? modelDisabledReason(value.instanceId, value.model) : null;
     if (reason) {
       toastManager.add({
@@ -184,8 +206,8 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
               activeInstanceId={selection.instanceId}
               model={selection.model}
               lockedProvider={null}
-              instanceEntries={entries}
-              modelOptionsByInstance={modelOptions}
+              instanceEntries={modelPicker.entries}
+              modelOptionsByInstance={modelPicker.options}
               triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
               {...(mixedModel
                 ? {

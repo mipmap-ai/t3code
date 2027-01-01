@@ -74,17 +74,17 @@ export function autoPicker(input: {
 }
 
 /** The picker's providers and models with Auto first, which is where Favorites lists it. */
-export function withAutoEntry(
+export function withAutoEntry<Option>(
   auto: ProviderInstanceEntry | undefined,
   entries: ReadonlyArray<ProviderInstanceEntry>,
-  options: ReadonlyMap<ProviderInstanceId, ReadonlyArray<AppModelOption>>,
+  options: ReadonlyMap<ProviderInstanceId, ReadonlyArray<Option | AppModelOption>>,
   settings: UnifiedSettings,
 ) {
   if (!auto) return { entries, options };
   return {
     entries: [auto, ...entries],
-    options: new Map([
-      [AUTO_PROVIDER_INSTANCE_ID, getAppModelOptionsForInstance(settings, auto)] as const,
+    options: new Map<ProviderInstanceId, ReadonlyArray<Option | AppModelOption>>([
+      [AUTO_PROVIDER_INSTANCE_ID, getAppModelOptionsForInstance(settings, auto)],
       ...options,
     ]),
   };

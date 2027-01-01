@@ -577,6 +577,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("usage quota rate limit reset recover continue")],
   },
   {
+    id: "auto-provider-for-agents",
+    title: msg("Auto for agents"),
+    to: "/settings/threads",
+    searchTerms: [msg("balance weekly usage provider subagent delegate default model")],
+  },
+  {
     id: "working-shelf",
     title: msg("Working section"),
     to: "/settings/general",

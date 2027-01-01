@@ -94,6 +94,7 @@ import {
 } from "gt-react";
 
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
+import { autoPicker, useAutoBalances, withAutoEntry } from "../../autoProviderEntry";
 import { getCustomModelOptionsByInstance, selectsPlanAgent } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { usePrimaryCloudLinkState } from "../../cloud/cloudLinkState";
@@ -1854,13 +1855,21 @@ function ScheduledTaskEditorForm({
     selectedProject?.id ?? null,
   );
 
-  const firstInstance = instanceEntries[0];
   const draftSelection = draft.modelSelection;
+  const auto = autoPicker({
+    balances: useAutoBalances(environmentId),
+    providers,
+    requested: draftSelection,
+  });
+  const selectableEntries = auto.entry ? [...instanceEntries, auto.entry] : instanceEntries;
+  const firstInstance = instanceEntries[0];
   const activeSelection =
     draftSelection &&
-    instanceEntries.some((entry) => entry.instanceId === draftSelection.instanceId && entry.enabled)
+    selectableEntries.some(
+      (entry) => entry.instanceId === draftSelection.instanceId && entry.enabled,
+    )
       ? draftSelection
-      : scheduledTaskDefaultModel(settings, selectedProject ?? null, instanceEntries);
+      : scheduledTaskDefaultModel(settings, selectedProject ?? null, selectableEntries);
   const activeInstanceId =
     activeSelection?.instanceId ?? firstInstance?.instanceId ?? ("" as ProviderInstanceId);
   const activeModel = activeSelection?.model ?? "";
@@ -1874,12 +1883,12 @@ function ScheduledTaskEditorForm({
     : { instanceId: activeInstanceId, model: activeModel };
   const shownInstanceId = shownSelection?.instanceId ?? activeInstanceId;
   const shownModel = shownSelection?.model ?? "";
-  const activeEntry = instanceEntries.find((entry) => entry.instanceId === activeInstanceId);
-  const modelOptionsByInstance = getCustomModelOptionsByInstance(
+  const activeEntry = selectableEntries.find((entry) => entry.instanceId === activeInstanceId);
+  const modelPicker = withAutoEntry(
+    auto.entry,
+    instanceEntries,
+    getCustomModelOptionsByInstance(settings, providers, shownInstanceId, shownModel),
     settings,
-    providers,
-    shownInstanceId,
-    shownModel,
   );
 
   const reportFailure = (title: string, error: unknown) => {
@@ -2327,8 +2336,8 @@ function ScheduledTaskEditorForm({
                 activeInstanceId={shownInstanceId}
                 model={shownModel}
                 lockedProvider={null}
-                instanceEntries={instanceEntries}
-                modelOptionsByInstance={modelOptionsByInstance}
+                instanceEntries={modelPicker.entries}
+                modelOptionsByInstance={modelPicker.options}
                 isComposerOwned={false}
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                 onInstanceModelChange={(instanceId, model) => {
