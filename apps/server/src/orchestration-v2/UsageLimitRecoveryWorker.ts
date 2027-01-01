@@ -6,13 +6,14 @@ import type { OrchestrationV2DomainEvent, RunId } from "@t3tools/contracts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 import { REFILL_POLL_MS, UsageLimitRefill } from "../usage/UsageLimitRefill.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, snoozeHoldsLimitResume } from "./usageLimitRecovery.ts";
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
@@ -29,12 +30,15 @@ const makeSweep = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const refill = yield* UsageLimitRefill;
+  const autoProvider = yield* AutoProvider.AutoProvider;
   const due = DueHint.make();
   /**
    * Accounts read as spent since each waiting run failed. Losing an entry, such as in a restart,
    * only means that the run waits for its scheduled reset.
    */
   const spentAccounts = new Map<RunId, Set<string>>();
+  /** When each waiting run was last offered another provider. */
+  const moveTriedAt = new Map<RunId, number>();
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
       affectsLimitRecovery(event) ? due.invalidate : Effect.void,
@@ -75,16 +79,36 @@ const makeSweep = Effect.gen(function* () {
       spentAccounts.set(runId, spent);
       return false;
     });
+    const moved = Effect.fnUntraced(function* (thread: (typeof candidates)[number]) {
+      const runId = thread.latestRunId;
+      const { limitRecovery: recovery, modelSelection: selection } = thread;
+      if (!selection.auto || runId === null || !recovery?.autoResume) return null;
+      if (Date.parse(recovery.resetAt) <= nowMs || recovery.runId !== runId) return null;
+      if (snoozeHoldsLimitResume(thread.snoozedUntil, recovery, true, nowMs)) return null;
+      if (nowMs - (moveTriedAt.get(runId) ?? 0) < REFILL_POLL_MS) return null;
+      moveTriedAt.set(runId, nowMs);
+      const { id: threadId, projectId, runtimeMode } = thread;
+      return yield* autoProvider.move({
+        surface: "recovery",
+        threadId,
+        projectId,
+        runtimeMode,
+        selection,
+      });
+    });
     const waiting = new Set(candidates.map((thread) => thread.latestRunId));
     for (const runId of spentAccounts.keys()) if (!waiting.has(runId)) spentAccounts.delete(runId);
+    for (const runId of moveTriedAt.keys()) if (!waiting.has(runId)) moveTriedAt.delete(runId);
     let acted = false;
     for (const thread of candidates) {
+      const isRefilled = yield* refilled(thread);
       const command = limitRecoveryCommand(
         thread,
         preferences.autoResumeLimitedThreads,
         nowMs,
         preferences.snoozeLimitedThreads,
-        yield* refilled(thread),
+        isRefilled,
+        isRefilled ? null : yield* moved(thread),
       );
       if (command === null) continue;
       acted = true;

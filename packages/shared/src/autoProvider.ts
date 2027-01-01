@@ -14,7 +14,7 @@ import {
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 
-import { REASONING_EFFORT_OPTION_IDS } from "./model.ts";
+import { draftModelPickMatchesThread, REASONING_EFFORT_OPTION_IDS } from "./model.ts";
 import { billingOf } from "./providerBilling.ts";
 import {
   accountKeyResolver,
@@ -113,6 +113,27 @@ export function autoLevelOption(
     .sort((left, right) => left.rank - right.rank);
   const choice = ranked.findLast(({ rank }) => rank <= wanted) ?? ranked[0];
   return choice ? { id: control.id, value: choice.id } : null;
+}
+
+/** An older client sends the thread's own model without saying that Auto chose it. */
+export const keepAuto = (sent: ModelSelection, current: ModelSelection): ModelSelection =>
+  !sent.auto &&
+  current.auto &&
+  draftModelPickMatchesThread({ ...sent, auto: current.auto }, current)
+    ? current
+    : sent;
+
+/** A selection at a level, with its other options kept. */
+export function withAutoLevel(
+  selection: ModelSelection,
+  capabilities: ModelCapabilities | null | undefined,
+  level: AutoProviderLevel,
+): ReadonlyArray<ProviderOptionSelection> {
+  const option = autoLevelOption(capabilities, level);
+  const others = (selection.options ?? []).filter(
+    ({ id }) => id !== option?.id && !REASONING_EFFORT_OPTION_IDS.includes(id),
+  );
+  return option ? [...others, option] : others;
 }
 
 export type AutoAccountState = "open" | "low" | "spent" | "unread" | "stale";
@@ -339,6 +360,10 @@ export function readAutoRoute(input: AutoRouteInput, now: number): AutoRoute {
     reopensAt,
   };
 }
+
+/** Whether a thread that runs here has to go elsewhere. An account nobody could read never says so. */
+export const isAutoRouteSpent = ({ accounts }: AutoRoute) =>
+  accounts.length > 0 && accounts.every(({ state }) => state === "spent");
 
 /** Weekly allowance left for each share of the week left. Above 1 it would go unused. */
 export function autoRouteScore(route: AutoRoute, state: "open" | "low"): number | null {

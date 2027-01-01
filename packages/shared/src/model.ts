@@ -124,6 +124,14 @@ export function modelSelectionsEqual(left: ModelSelection, right: ModelSelection
 }
 
 /**
+ * Whether two selections are stored alike. `modelSelectionsEqual` decides whether a provider
+ * session can be reused, so it leaves out what Auto added.
+ */
+export function storedModelSelectionsEqual(left: ModelSelection, right: ModelSelection): boolean {
+  return left.auto?.level === right.auto?.level && modelSelectionsEqual(left, right);
+}
+
+/**
  * Whether a composer's draft model pick is what the thread already runs. Web sends
  * `fastMode: false` for models with a fast toggle while mobile omits it, so off counts as unset.
  */
@@ -135,7 +143,10 @@ export function draftModelPickMatchesThread(pick: ModelSelection, thread: ModelS
       ...(fastMode !== undefined && fastMode.value !== false ? [fastMode] : []),
     ]);
   };
-  return modelSelectionsEqual(withoutFastModeOff(pick), withoutFastModeOff(thread));
+  return (
+    pick.auto?.level === thread.auto?.level &&
+    modelSelectionsEqual(withoutFastModeOff(pick), withoutFastModeOff(thread))
+  );
 }
 
 /** Cursor ACP can default Fast to true; T3 requires a user selection. */
@@ -572,7 +583,10 @@ export function normalizeQueuedCodexEffort(
   if (value === effort) return selection;
   const options = selection.options.filter(({ id }) => id !== "reasoningEffort");
   if (value) options.push({ id: "reasoningEffort", value });
-  return createModelSelection(selection.instanceId, selection.model, options);
+  return {
+    ...createModelSelection(selection.instanceId, selection.model, options),
+    ...(selection.auto ? { auto: selection.auto } : {}),
+  };
 }
 
 export function normalizeSelectionOptions(
@@ -605,20 +619,25 @@ export function normalizeSelectionOptions(
     getProviderOptionDescriptors({ caps: capabilities, selections }),
     selections,
   );
-  return options
-    ? { ...selection, options }
-    : { instanceId: selection.instanceId, model: selection.model };
+  const { options: _, ...withoutOptions } = selection;
+  return options ? { ...selection, options } : withoutOptions;
 }
 
-/** A model picker's pick: re-picking the current model keeps its options, another model starts without any. */
+/**
+ * A model picker's pick: re-picking the current model keeps its options, another model starts
+ * without any. Either one turns Auto off.
+ */
 export function pickModelSelection(
   current: ModelSelection | null | undefined,
   instanceId: ProviderInstanceId,
   model: string,
 ): ModelSelection {
-  return current?.instanceId === instanceId && current.model === model
-    ? current
-    : createModelSelection(instanceId, model);
+  if (current?.instanceId !== instanceId || current.model !== model) {
+    return createModelSelection(instanceId, model);
+  }
+  if (!current.auto) return current;
+  const { auto: _, ...pinned } = current;
+  return pinned;
 }
 
 export function resolvePromptInjectedEffort(

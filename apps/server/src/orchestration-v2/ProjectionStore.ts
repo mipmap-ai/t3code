@@ -260,7 +260,26 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "snoozedUntil"
 >;
 
-type LimitRecoveryRow = ProjectionLimitRecoveryCandidate & { readonly latestRunModel: string };
+/** One provider's refusal of a run because its allowance was used up. */
+export interface UsageLimitRefusalRow {
+  readonly threadId: ThreadId;
+  readonly instanceId: ProviderInstanceId;
+  readonly model: string;
+  readonly refusedAt: number;
+  readonly until: number;
+  /** What has completed a run that started after the refusal. */
+  readonly ranSince: ReadonlyArray<{
+    readonly instanceId: ProviderInstanceId;
+    readonly model: string;
+  }>;
+}
+
+const UNKNOWN_RESET_MS = 60 * 60_000;
+
+type LimitRecoveryRow = ProjectionLimitRecoveryCandidate &
+  Pick<OrchestrationV2ThreadShell, "projectId" | "modelSelection" | "runtimeMode"> & {
+    readonly latestRunModel: string;
+  };
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
@@ -959,6 +978,13 @@ export interface ProjectionStoreV2Shape {
     readonly autoResume: boolean;
     readonly snooze: boolean;
   }) => Effect.Effect<ReadonlyArray<LimitRecoveryRow>, ProjectionStoreV2Error>;
+  /**
+   * Runs a provider refused for lack of allowance and whose limit has not reset by `now`, newest
+   * first. A limit that gave no reset counts for an hour.
+   */
+  readonly getUsageLimitRefusals: (
+    now: number,
+  ) => Effect.Effect<ReadonlyArray<UsageLimitRefusalRow>, ProjectionStoreV2Error>;
   /** Epoch ms of the next armed reset or snooze end after `now`, when a waiting thread becomes a candidate. */
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
@@ -6877,6 +6903,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           if (summary.lastErrorClass !== "usage_limit") continue;
           candidates.push({
             id: thread.id,
+            projectId: thread.projectId,
+            modelSelection: thread.modelSelection,
+            runtimeMode: thread.runtimeMode,
             providerInstanceId: thread.providerInstanceId,
             status: "failed",
             lastErrorClass: summary.lastErrorClass,
@@ -6894,6 +6923,65 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           });
         }
         return candidates;
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
+    const getUsageLimitRefusals = Effect.fn("ProjectionStore.getUsageLimitRefusals")(
+      function* (now: number) {
+        const refusals = yield* sql<{
+          readonly thread_id: string;
+          readonly instance_id: string;
+          readonly model: string;
+          readonly refused_ms: number;
+          readonly reset_ms: number | null;
+        }>`
+          SELECT * FROM (
+            SELECT item.thread_id AS thread_id, r.provider_instance_id AS instance_id,
+              json_extract(r.payload_json, '$.modelSelection.model') AS model,
+              CAST(round((julianday(r.completed_at) - 2440587.5) * 86400000) AS INTEGER) AS refused_ms,
+              CAST(round((julianday(json_extract(item.payload_json, '$.failure.resetAt')) - 2440587.5) * 86400000) AS INTEGER) AS reset_ms
+            FROM orchestration_v2_projection_turn_items item
+            INNER JOIN orchestration_v2_projection_runs r ON r.run_id = item.run_id
+            -- Spelled as in 099_BackgroundRecoveryIndexes so the partial index serves it.
+            WHERE item.type = 'error' AND item.status = 'failed'
+              AND CASE WHEN json_valid(item.payload_json) THEN
+                json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
+                ELSE 0 END
+              AND r.status = 'failed' AND r.completed_at IS NOT NULL
+          )
+          WHERE COALESCE(reset_ms, refused_ms + ${UNKNOWN_RESET_MS}) > ${now}
+          ORDER BY refused_ms DESC
+        `;
+        if (refusals.length === 0) return [];
+        const since = Math.min(...refusals.map((refusal) => refusal.refused_ms));
+        const successes = yield* sql<{
+          readonly instance_id: string;
+          readonly model: string;
+          readonly started_ms: number;
+        }>`
+          SELECT provider_instance_id AS instance_id,
+            json_extract(payload_json, '$.modelSelection.model') AS model,
+            CAST(round((julianday(MAX(json_extract(payload_json, '$.startedAt'))) - 2440587.5) * 86400000) AS INTEGER) AS started_ms
+          FROM orchestration_v2_projection_runs
+          WHERE status = 'completed'
+            AND completed_at > ${DateTime.formatIso(DateTime.makeUnsafe(since))}
+            AND json_extract(payload_json, '$.startedAt') IS NOT NULL
+          GROUP BY provider_instance_id, model
+        `;
+        return refusals.map((refusal) => ({
+          threadId: ThreadId.make(refusal.thread_id),
+          instanceId: ProviderInstanceId.make(refusal.instance_id),
+          model: refusal.model,
+          refusedAt: refusal.refused_ms,
+          until: refusal.reset_ms ?? refusal.refused_ms + UNKNOWN_RESET_MS,
+          ranSince: successes
+            .filter(({ started_ms }) => started_ms > refusal.refused_ms)
+            .map(({ instance_id, model }) => ({
+              instanceId: ProviderInstanceId.make(instance_id),
+              model,
+            })),
+        }));
       },
       Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
     );
@@ -13706,6 +13794,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
+      getUsageLimitRefusals: readOnReader(getUsageLimitRefusals),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),
       getUnreadableThreadIds: readOnReader(getUnreadableThreadIds),
