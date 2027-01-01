@@ -252,6 +252,7 @@ function readAutoAccount(
     readAt,
   };
   const weekEnded = weekly.some((window) => (resetOf(window) ?? Infinity) <= now);
+  if (now - readAt > maxReadingAge(provider)) return { ...measured, state: "stale" };
   if (spent.length > 0) {
     const resets = spent.map(resetOf);
     const reopensAt = resets.some((reset) => reset === null)
@@ -261,9 +262,7 @@ function readAutoAccount(
   }
   // After a failed read only the limits a running session mentioned are known.
   if (!tightest || limits.unavailable) return { ...measured, state: "unread" };
-  if (now - readAt > maxReadingAge(provider) || (weekEnded && !isAntigravity)) {
-    return { ...measured, state: "stale" };
-  }
+  if (weekEnded && !isAntigravity) return { ...measured, state: "stale" };
   const sessionIsLow =
     sessionLeft !== null &&
     sessionLeft < LOW_SESSION_PERCENT &&
@@ -386,12 +385,8 @@ export function readAutoRoute(input: AutoRouteInput, now: number): AutoRoute {
 }
 
 /** Whether a thread that runs here has to go elsewhere. A missing or old reading never says so. */
-export const isAutoRouteSpent = ({ accounts, provider }: AutoRoute, now: number) =>
-  accounts.length > 0 &&
-  accounts.every(
-    ({ state, readAt }) =>
-      state === "spent" && readAt !== null && now - readAt <= maxReadingAge(provider),
-  );
+export const isAutoRouteSpent = ({ accounts }: AutoRoute) =>
+  accounts.length > 0 && accounts.every(({ state }) => state === "spent");
 
 /** The accounts a route is judged by: those with room, else those that are low, else all. */
 export function scoredAutoAccounts({ accounts }: AutoRoute): ReadonlyArray<AutoAccount> {

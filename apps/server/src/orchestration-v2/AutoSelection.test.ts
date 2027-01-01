@@ -114,6 +114,8 @@ describe("settleAutoSelection", () => {
       assert.deepEqual(yield* settle(message(stored), stored, { isSpent: true }), moved);
       assert.isUndefined(yield* settle(message(), stored, { isSpent: true, isBusy: true }));
       assert.deepEqual(yield* settle(message(on("claudeAgent")), stored, { isSpent: true }), moved);
+      const resumed = { ...message(), usageLimitContinuationOfRunId: RunId.make("run:limited") };
+      assert.deepEqual(yield* settle(resumed, stored, { isSpent: true }), moved);
     }),
   );
 });

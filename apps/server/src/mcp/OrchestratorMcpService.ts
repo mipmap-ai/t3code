@@ -3573,13 +3573,6 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
-      const sources = Option.isSome(usageLimitSources)
-        ? yield* usageLimitSources.value.current
-        : [];
-      const now = yield* Clock.currentTimeMillis;
-      const listsAuto =
-        searchTerms.every((term) => "auto".includes(term)) &&
-        offersAuto(providers.filter(enabledForCaller), sources);
       const favorites = settings.favorites ?? [];
       const listings = providers.map((provider) => {
         const isFavorite = (model: ServerProviderModel) =>
@@ -3615,6 +3608,14 @@ const make = Effect.gen(function* () {
           (route, index) =>
             areReady[index] && route.instanceId === instanceId && route.model === model,
         );
+      // Read after the readiness check, which may have refreshed them.
+      const sources = Option.isSome(usageLimitSources)
+        ? yield* usageLimitSources.value.current
+        : [];
+      const now = yield* Clock.currentTimeMillis;
+      const listsAuto =
+        searchTerms.every((term) => "auto".includes(term)) &&
+        offersAuto(providers.filter(enabledForCaller), sources);
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,

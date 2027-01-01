@@ -55,7 +55,8 @@ const continuesThread = (command: ThreadCommand) =>
     ("botFinish" in command && command.botFinish !== undefined) ||
     command.restartContinuationOfRunId !== undefined ||
     command.steerFollowUpOfRunId !== undefined ||
-    command.usageLimitContinuationOfRunId !== undefined ||
+    // Without a selection it waited for the reset, and its account may be billed per use by then.
+    (command.usageLimitContinuationOfRunId !== undefined && command.modelSelection !== undefined) ||
     command.keepWorkingAfterRunId !== undefined);
 
 /**

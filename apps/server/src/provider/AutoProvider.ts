@@ -505,7 +505,7 @@ const make = Effect.gen(function* () {
           const refusing = byId.get(instanceId);
           return refusing !== undefined && keyOf(refusing) === keyOf(provider);
         });
-        return refusedHere || route.excluded === "pay_per_use" || isAutoRouteSpent(route, now);
+        return refusedHere || route.excluded === "pay_per_use" || isAutoRouteSpent(route);
       },
     };
   });
