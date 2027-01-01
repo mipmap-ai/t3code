@@ -192,7 +192,7 @@ function windowsLimiting(
  * Reads one account for a model. `provider` carries the account's driver and limits, and `readAt`
  * is when they were measured, which a token tick does not move.
  */
-export function readAutoAccount(
+function readAutoAccount(
   provider: ServerProvider,
   model: string,
   readAt: number | null,
@@ -371,7 +371,7 @@ export const isAutoRouteSpent = ({ accounts }: AutoRoute) =>
   accounts.length > 0 && accounts.every(({ state }) => state === "spent");
 
 /** Weekly allowance left for each share of the week left. Above 1 it would go unused. */
-export function autoRouteScore(route: AutoRoute, state: "open" | "low"): number | null {
+function autoRouteScore(route: AutoRoute, state: "open" | "low"): number | null {
   const ratios = route.accounts
     .filter((account) => account.state === state)
     .map(
