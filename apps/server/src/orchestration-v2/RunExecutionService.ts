@@ -1233,6 +1233,7 @@ export const layer: Layer.Layer<
           status: input.terminal.status,
           completedAt,
           childrenRunning: hasOpenSubagentProjection && cascadedSubagentEvents.length === 0,
+          failure: input.terminal.failure,
         });
         yield* input.refreshAfterTurn;
         return true;
@@ -1414,6 +1415,8 @@ export const layer: Layer.Layer<
         if (input.attempt.reason === "initial") {
           yield* turnAnalytics.runStarted({
             runId: input.run.id,
+            threadId: input.run.threadId,
+            isFirstRun: input.run.ordinal === 1,
             driver: input.providerThread.driver,
             context: { ...analyticsContext, segment: "initial" },
           });

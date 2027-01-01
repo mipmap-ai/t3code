@@ -219,7 +219,7 @@ const catalogSlug = (provider: ServerProvider | undefined, model: string) =>
   model;
 
 /** When the instance's own weekly limit was last measured; a token tick does not count. */
-const ownReadAt = (provider: ServerProvider) => {
+export const ownReadAt = (provider: ServerProvider) => {
   const times = usageReports(provider).flatMap(({ usageLimits }) =>
     usageLimits?.windows.some(({ kind }) => kind === "weekly")
       ? [Date.parse(usageLimits.checkedAt)]

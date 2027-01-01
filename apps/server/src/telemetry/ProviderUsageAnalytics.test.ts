@@ -5,6 +5,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  ThreadId,
   type OrchestrationV2ProviderTurn,
   type ServerProvider,
   type TurnTokenUsage,
@@ -149,7 +150,13 @@ describe("provider usage reporting", () => {
           VALUES ('bot.run.requested:m',1,'bot.run.requested','2026-12-20','2026-12-20','private-bot','private-bot','{"triggerType":"interval","botModelRole":"secondary","botFallbackReason":"usage_limited"}'),
                  ('bot.run.requested:m-b',1,'bot.run.requested','2026-12-20','2026-12-20','private-bot','private-bot','{"triggerType":null,"botModelRole":"primary","botFallbackReason":null}')`;
         const root = context("run-a", "initial");
-        yield* analytics.runStarted({ runId: RunId.make("run-a"), driver: "codex", context: root });
+        yield* analytics.runStarted({
+          runId: RunId.make("run-a"),
+          threadId: ThreadId.make("t"),
+          isFirstRun: true,
+          driver: "codex",
+          context: root,
+        });
         const first = { driver: "codex", context: root };
         const firstTurn = turn("root", complete(100, 10, { models: ["gpt-6-sol"] }));
         yield* analytics.turnCompleted({ ...first, providerTurn: firstTurn });
@@ -171,12 +178,35 @@ describe("provider usage reporting", () => {
           providerTurn: turn("late-child", complete(7, 1)),
         });
         yield* analytics.runSettled(settled("run-a"));
+        const followUp = context("run-b", "initial");
         yield* analytics.runStarted({
           runId: RunId.make("run-b"),
+          threadId: ThreadId.make("t-b"),
+          isFirstRun: false,
           driver: "codex",
-          context: context("run-b", "initial"),
+          context: {
+            ...followUp,
+            modelSelection: {
+              ...followUp.modelSelection,
+              auto: {
+                level: "high",
+                request: "default",
+                without: { driver: ProviderDriverKind.make("claudeAgent"), model: "private-model" },
+              },
+            },
+          },
         });
-        yield* analytics.runSettled(settled("run-b"));
+        yield* analytics.runSettled({
+          ...settled("run-b"),
+          status: "failed",
+          failure: {
+            class: "usage_limit",
+            message: "private limit text",
+            code: null,
+            retryable: null,
+            resetAt: "1970-01-03T00:00:00.000Z",
+          },
+        });
 
         yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
           VALUES ('wake','t',2,'codex','completed','2026-12-20','{"userMessageId":"monitor"}'),
@@ -221,6 +251,9 @@ describe("provider usage reporting", () => {
           requestKind: "user",
           terminalStatus: "completed",
           lifecycleObserved: true,
+          limitHit: "none",
+          selection: "explicit",
+          source: "own",
           model: "gpt-6-sol",
           effort: "xhigh",
           serviceTier: "fast",
@@ -250,6 +283,12 @@ describe("provider usage reporting", () => {
         expect(requests[1]?.[1]).toMatchObject({
           providerTurns: 0,
           usageStatus: "unavailable",
+          limitHit: "weekly",
+          selection: "default",
+          autoLevel: "high",
+          autoReason: "stayed_put",
+          withoutProvider: "claudeAgent",
+          withoutModel: "custom:claudeAgent",
           botId: hashTelemetryId("private-bot"),
           botModelRole: "primary",
         });

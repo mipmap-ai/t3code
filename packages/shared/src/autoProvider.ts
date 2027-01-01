@@ -30,7 +30,11 @@ const MINUTE = 60_000;
 const WEEK_MINS = 7 * 24 * 60;
 
 /** Providers whose weekly allowance can be read and balanced. */
-const AUTO_PROVIDER_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "codex", "antigravity"]);
+export const AUTO_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
+  "claudeAgent",
+  "codex",
+  "antigravity",
+]);
 
 /** Below this an account is used only when no other has more. */
 const LOW_SESSION_PERCENT = 15;
