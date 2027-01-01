@@ -220,8 +220,7 @@ describe("accounts behind a hub", () => {
         }),
       ],
     });
-    expect(choice).toMatchObject({ outcome: "picked" });
-    expect(choice.outcome === "picked" && choice.score).toBeCloseTo((50 / 50 + 10 / 50) / 2);
+    expect(choice).toMatchObject({ outcome: "picked", score: (50 / 50 + 10 / 50) / 2 });
   });
 
   it("accepts kinds a hub holds only as subscriptions, and no other unread kind", () => {

@@ -41,6 +41,8 @@ const now = Date.parse("2026-09-03T12:00:00.000Z");
 const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const threadId = ThreadId.make("thread:auto");
 
+type Recorded = readonly [event: string, properties: Readonly<Record<string, unknown>> | undefined];
+
 /** A subscription halfway through its week. */
 const provider = (id: string, usedPercent: number, readAt = now): ServerProvider => ({
   instanceId: ProviderInstanceId.make(id),
@@ -96,7 +98,7 @@ const run = <A, E>(
     /** Providers that refused the thread, the latest last. */
     readonly refusedBy?: ReadonlyArray<string>;
     readonly onRefresh?: Effect.Effect<void>;
-    readonly recorded?: Array<unknown>;
+    readonly recorded?: Array<Recorded>;
     readonly threads?: ReadonlyArray<OrchestrationV2AppThread>;
     readonly botThreadId?: ThreadId;
     readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
@@ -155,9 +157,9 @@ const run = <A, E>(
           consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
         }),
         Layer.succeed(AnalyticsService.AnalyticsService, {
-          record: (_, properties) =>
+          record: (event, properties) =>
             Effect.sync(() => {
-              setup.recorded?.push(properties?.reason);
+              setup.recorded?.push([event, properties]);
               return true;
             }),
           flush: Effect.void,
@@ -242,21 +244,40 @@ describe("AutoProvider", () => {
   );
 
   it.effect("counts one change away from Auto each time it is turned on", () => {
-    const recorded: Array<unknown> = [];
+    const recorded: Array<Recorded> = [];
     const providers = [provider("claudeAgent", 10), provider("codex", 50)];
     return run({ providers, recorded, refusedBy: ["antigravity"] }, (autoProvider) =>
       Effect.gen(function* () {
         const pick = autoProvider.pick({ ...work, requested: auto });
         const from = yield* pick;
-        const change = autoProvider.overridden({ threadId, from, to: from, by: "person" });
+        const to = { instanceId: ProviderInstanceId.make("codex"), model: "codex-model" };
+        const change = autoProvider.overridden({ threadId, from, to, by: "person" });
+        const once = ["auto_provider.decided", "auto_provider.overridden"];
         yield* change;
         yield* change;
         yield* TestClock.adjust("1 second");
-        assert.lengthOf(recorded, 2);
+        assert.deepEqual(
+          recorded.map(([event]) => event),
+          once,
+        );
+        assert.deepEqual(recorded[1]?.[1], {
+          by: "person",
+          request: "auto",
+          level: "high",
+          fromProvider: "claudeAgent",
+          fromModel: "claudeAgent-model",
+          toProvider: "codex",
+          toModel: "codex-model",
+          turnsSincePick: 0,
+          lastRunStatus: "none",
+        });
         yield* pick;
         yield* change;
         yield* TestClock.adjust("1 second");
-        assert.lengthOf(recorded, 4);
+        assert.deepEqual(
+          recorded.map(([event]) => event),
+          [...once, ...once],
+        );
       }),
     );
   });
@@ -279,7 +300,7 @@ describe("AutoProvider", () => {
   });
 
   it.effect("fails a spent start a person asked for, and lets an agent inherit", () => {
-    const recorded: Array<unknown> = [];
+    const recorded: Array<Recorded> = [];
     const providers = [provider("claudeAgent", 100), provider("codex", 100)];
     return run({ providers, recorded, threads: [parent] }, (autoProvider) =>
       Effect.gen(function* () {
@@ -287,7 +308,13 @@ describe("AutoProvider", () => {
         assert.equal(error.reason, "spent");
         assert.equal(error.reopensAt, now + 84 * HOUR);
         assert.isNull(yield* autoProvider.forAgent({ ...agentWork, parentThreadId: threadId }));
-        assert.deepEqual(recorded, ["spent", "spent"]);
+        assert.deepEqual(
+          recorded.map(([event, properties]) => [event, properties?.reason]),
+          [
+            ["auto_provider.decided", "spent"],
+            ["auto_provider.decided", "spent"],
+          ],
+        );
       }),
     );
   });
