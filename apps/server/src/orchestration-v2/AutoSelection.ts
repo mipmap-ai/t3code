@@ -72,7 +72,7 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
     const namesAuto = isAutoSelection(sent);
     if (
       !namesAuto &&
-      (continuesThread(command) || (!sent?.auto && command.type !== "message.dispatch"))
+      (continuesThread(command) || (!sent && command.type !== "message.dispatch"))
     ) {
       return command;
     }
@@ -90,7 +90,15 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
       const modelSelection = yield* pick(command, { ...work, requested: sent, inherited: current });
       return { ...command, modelSelection };
     }
-    if (sent && !namesAuto && !sent.auto && keepAuto(sent, current) === sent) return command;
+    const isChoice =
+      command.type === "thread.model-selection.set" || command.type === "provider.switch";
+    if (sent && !namesAuto && !sent.auto && (isChoice || keepAuto(sent, current) === sent)) {
+      const isPerson = command.type !== "message.dispatch" || command.createdBy === "user";
+      if (isPerson) {
+        yield* deps.autoProvider.overridden({ threadId: thread.id, from: current, to: sent });
+      }
+      return command;
+    }
 
     let next: ModelSelection = current;
     if (sent?.auto && sent.instanceId === current.instanceId && sent.model === current.model) {

@@ -53,7 +53,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
-import { modelLabel } from "../telemetry/ProviderDimensions.ts";
+import { modelLabel, providerDimensions } from "../telemetry/ProviderDimensions.ts";
 import { REFILL_POLL_MS, readAccounts } from "../usage/UsageLimitRefill.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -184,6 +184,12 @@ export class AutoProvider extends Context.Reference<{
   }) => Effect.Effect<AutoPickFacts | null>;
   /** The provider kind Auto would pick from the readings at hand. */
   readonly wouldPick: Effect.Effect<string | null>;
+  /** Counts a person taking a thread off Auto. Returns before it is recorded. */
+  readonly overridden: (input: {
+    readonly threadId: ThreadId;
+    readonly from: ModelSelection;
+    readonly to: ModelSelection;
+  }) => Effect.Effect<void>;
 }>("t3/provider/AutoProvider", {
   defaultValue: () => ({
     pick: () =>
@@ -194,6 +200,7 @@ export class AutoProvider extends Context.Reference<{
     atLevel: (selection) => Effect.succeed(selection),
     takeFacts: () => Effect.succeed(null),
     wouldPick: Effect.succeed(null),
+    overridden: () => Effect.void,
   }),
 }) {}
 
@@ -692,6 +699,28 @@ const make = Effect.gen(function* () {
     return settings.autoProviderForAgents && (yield* isOutsideBots(input.parentThreadId));
   });
 
+  const reportOverride = Effect.fn("AutoProvider.reportOverride")(function* (input: {
+    readonly threadId: ThreadId;
+    readonly from: ModelSelection;
+    readonly to: ModelSelection;
+  }) {
+    const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"]);
+    const providers = yield* providerRegistry.getProviders;
+    const from = providerDimensions(providers, input.from);
+    const to = providerDimensions(providers, input.to);
+    const beforeAuto = runs.findLastIndex(({ modelSelection }) => !modelSelection.auto);
+    yield* analytics.record("auto_provider.overridden", {
+      request: input.from.auto?.request ?? "auto",
+      level: input.from.auto?.level,
+      fromProvider: from.provider,
+      fromModel: from.model ?? "unknown",
+      toProvider: to.provider,
+      toModel: to.model ?? "unknown",
+      turnsSincePick: runs.length - 1 - beforeAuto,
+      lastRunStatus: runs.at(-1)?.status ?? "none",
+    });
+  });
+
   return AutoProvider.of({
     pick: Effect.fn("AutoProvider.pick")((input) =>
       once<ModelSelection, AutoProviderUnavailableError>(
@@ -775,6 +804,13 @@ const make = Effect.gen(function* () {
         const choice = chooseAutoRoute(routes);
         return choice.outcome === "picked" ? choice.route.provider.driver : null;
       }),
+    ),
+    overridden: Effect.fn("AutoProvider.overridden")((input) =>
+      reportOverride(input).pipe(
+        Effect.ignoreCause({ log: true }),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      ),
     ),
   });
 });

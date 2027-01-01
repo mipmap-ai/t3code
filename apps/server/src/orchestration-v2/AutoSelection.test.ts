@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import { settleAutoSelection } from "./AutoSelection.ts";
 
 const at = DateTime.makeUnsafe("2026-09-03T12:00:00.000Z");
@@ -31,17 +32,17 @@ const stored = on("claudeAgent", { level: "high", request: "default" });
 const settle = (
   command: OrchestrationV2ServerCommand,
   current: ModelSelection,
-  { isBusy = false, isSpent = false } = {},
+  { isBusy = false, isSpent = false, pins = [] as Array<ModelSelection> } = {},
 ) =>
   settleAutoSelection({
     autoProvider: {
+      ...AutoProvider.AutoProvider.defaultValue(),
       pick: () => Effect.succeed(on("codex", { level: "low", request: "auto" })),
       move: ({ selection }) =>
         Effect.succeed(isSpent ? { ...on("codex"), auto: selection.auto! } : null),
       atLevel: (selection, level) =>
         Effect.succeed({ ...selection, auto: { ...selection.auto, level } }),
-      takeFacts: () => Effect.succeed(null),
-      wouldPick: Effect.succeed(null),
+      overridden: ({ to }) => Effect.sync(() => void pins.push(to)),
     },
     getThread: () =>
       Effect.succeed({
@@ -93,8 +94,14 @@ describe("settleAutoSelection", () => {
 
   it.effect("lets a person's own pick through untouched", () =>
     Effect.gen(function* () {
-      assert.deepEqual(yield* settle(message(on("codex")), stored), on("codex"));
-      assert.deepEqual(yield* settle(choose(on("claudeAgent")), stored), on("claudeAgent"));
+      const pins: Array<ModelSelection> = [];
+      assert.deepEqual(yield* settle(message(on("codex")), stored, { pins }), on("codex"));
+      // Choosing the model Auto already uses pins the thread to it.
+      const same = on("claudeAgent");
+      assert.deepEqual(yield* settle(choose(same), stored, { pins }), same);
+      assert.deepEqual(pins, [on("codex"), same]);
+      yield* settle(choose(same), on("codex"), { pins });
+      assert.lengthOf(pins, 2);
     }),
   );
 
