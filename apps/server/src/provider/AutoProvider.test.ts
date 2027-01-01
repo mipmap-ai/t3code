@@ -241,7 +241,7 @@ describe("AutoProvider", () => {
     ),
   );
 
-  it.effect("counts one change away from Auto for each pick", () => {
+  it.effect("counts one change away from Auto each time it is turned on", () => {
     const recorded: Array<unknown> = [];
     const providers = [provider("claudeAgent", 10), provider("codex", 50)];
     return run({ providers, recorded, refusedBy: ["antigravity"] }, (autoProvider) =>

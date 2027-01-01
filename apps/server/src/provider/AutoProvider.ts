@@ -317,7 +317,7 @@ const make = Effect.gen(function* () {
   let recentPicks: ReadonlyArray<{ readonly key: string; readonly at: number }> = [];
   /** Threads whose wait for a provider is recorded; the recovery worker asks again every 5 minutes. */
   const stuckThreads = new Map<ThreadId, true>();
-  /** Threads whose last pick was already reported as overridden. */
+  /** Threads already reported as taken off Auto since it was last turned on. */
   const overriddenThreads = new Map<ThreadId, true>();
   /** By thread, or by request until its thread is named. */
   const pickFacts = new Map<
@@ -662,7 +662,9 @@ const make = Effect.gen(function* () {
       if (factsKey !== undefined) remember(pickFacts, factsKey, { selection, facts });
     }
 
-    if (selection && work.threadId) overriddenThreads.delete(work.threadId);
+    if (trigger === "turned_on" && selection && work.threadId) {
+      overriddenThreads.delete(work.threadId);
+    }
     if (trigger === "moved" && work.threadId) {
       const isKnown = stuckThreads.delete(work.threadId);
       if (!selection) {
