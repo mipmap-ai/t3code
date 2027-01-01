@@ -19,6 +19,7 @@ const similar = track("similar", "Similar", "Ada");
 function startSpotify() {
   let clock = 0;
   let current;
+  let next;
   const start = (item, positionMs = 0) => {
     current = { item, startedAt: clock - positionMs, device: MAC, is_playing: true };
   };
@@ -32,25 +33,36 @@ function startSpotify() {
     spotifyFetch: async (endpoint) => {
       if (endpoint === "me/player/devices") return { devices: [MAC] };
       if (endpoint === "search") return { tracks: { items: catalog } };
+      if (next && clock >= next.at) {
+        start(next.item, clock - next.at);
+        next = undefined;
+      }
       return current && { ...current, progress_ms: clock - current.startedAt };
     },
     send: async (endpoint, { query, body }) => {
       if (endpoint === "me/player/seek") return start(current.item, query.position_ms);
+      // The real player confirms first, then starts the song from 0:00 whatever `position_ms` is.
       const id = body.uris[0].split(":")[2];
-      start(
-        catalog.find((item) => item.id === id),
-        body.position_ms,
-      );
+      next = { item: catalog.find((item) => item.id === id), at: clock + 1100 };
     },
   });
   return {
     player,
+    now: () => clock,
     start,
     wait: (ms) => void (clock += ms),
     pause: () => void (current.is_playing = false),
     playing: () => ({ id: current.item.id, positionMs: clock - current.startedAt }),
   };
 }
+
+/** Within half a second of where the other machine is. */
+const assertInSync = (spotify, id, askedPositionMs, askedAt) => {
+  const playing = spotify.playing();
+  NodeAssert.equal(playing.id, id);
+  const off = playing.positionMs - (askedPositionMs + spotify.now() - askedAt);
+  NodeAssert.ok(Math.abs(off) < 500, `${off} ms out of sync`);
+};
 
 const ask = (song, artist, positionMs, previousId) => ({
   title: song.name,
@@ -64,7 +76,7 @@ const ask = (song, artist, positionMs, previousId) => ({
 NodeTest.test("plays a song whose artists Windows reports as one name", async () => {
   const spotify = startSpotify();
   NodeAssert.equal(await spotify.player.play(ask(duet, "Ada, Grace", 60_000)), "duet");
-  NodeAssert.deepEqual(spotify.playing(), { id: "duet", positionMs: 60_900 });
+  assertInSync(spotify, "duet", 60_000, 0);
   await NodeAssert.rejects(spotify.player.play(ask(duet, "Ada, Edsger", 60_000)));
 });
 
@@ -75,11 +87,12 @@ for (const [name, atEnd] of [
   NodeTest.test(`follows to the next song after Spotify ${name}`, async () => {
     const spotify = startSpotify();
     await spotify.player.play(ask(first, "Ada", SONG_MS - 30_000));
-    spotify.wait(29_100);
+    spotify.wait(30_000 - spotify.now());
     atEnd(spotify);
     spotify.wait(3000);
+    const askedAt = spotify.now();
     NodeAssert.equal(await spotify.player.play(ask(second, "Ada", 3000, "first")), "second");
-    NodeAssert.deepEqual(spotify.playing(), { id: "second", positionMs: 3900 });
+    assertInSync(spotify, "second", 3000, askedAt);
   });
 }
 

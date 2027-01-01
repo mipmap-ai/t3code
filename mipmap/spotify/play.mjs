@@ -16,6 +16,8 @@ const isBy = (reported, artists) =>
 
 // How far Spotify's position can be from the one asked for.
 const END_TOLERANCE_MS = 2000;
+// How long a seek takes to reach the speakers.
+const SEEK_DELAY_MS = 200;
 
 export function createPlayer({
   spotifyFetch,
@@ -129,7 +131,9 @@ export function createPlayer({
         await send(endpoint, options(), signal);
       };
       const seek = () =>
-        command("me/player/seek", () => ({ query: { ...query, position_ms: position() } }));
+        command("me/player/seek", () => ({
+          query: { ...query, position_ms: position() + SEEK_DELAY_MS },
+        }));
       // Playing a song that is already on here would replace the playlist it came from.
       if (!recent || input.previousId || playingHere(recent.state)) {
         // Check after the lookup so a local pause or manual selection wins during a slow search.
@@ -153,10 +157,18 @@ export function createPlayer({
         if (!reused) throw error;
         return this.play({ ...input, positionMs: position() }, signal);
       }
-      // Spotify may acknowledge play before the new item is active. Never seek the previous song.
-      await settle(900, undefined, { signal });
-      const state = await spotifyFetch("me/player").catch(() => undefined);
-      if (playingHere(state) && Math.abs(state.progress_ms - position()) >= 1000) await seek();
+      // Spotify starts the song from the beginning whatever position it is given. It can also
+      // confirm before the song is active, and seeking then would move the previous one.
+      let seeks = 0;
+      for (let tries = 0; tries < 10 && seeks < 2; tries++) {
+        // A seek can be held up while the song loads, so its result is checked too.
+        await settle(seeks ? 1000 : 250, undefined, { signal });
+        const state = await spotifyFetch("me/player").catch(() => undefined);
+        if (!playingHere(state)) continue;
+        if (Math.abs(state.progress_ms - position()) < 500) break;
+        await seek();
+        seeks++;
+      }
       return startedHere();
     },
   };
