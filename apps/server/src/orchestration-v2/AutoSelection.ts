@@ -97,7 +97,10 @@ export const settleAutoSelection = (deps: AutoSelectionDeps) => {
     const { thread, runs } = yield* deps.getThread(command.threadId);
     const current = thread.modelSelection;
     const work = {
-      surface: "thread",
+      surface:
+        command.type === "message.dispatch" && command.usageLimitContinuationOfRunId !== undefined
+          ? "recovery"
+          : "thread",
       projectId: thread.projectId,
       runtimeMode: thread.runtimeMode,
       threadId: thread.id,

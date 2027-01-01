@@ -3609,6 +3609,7 @@ const make = Effect.gen(function* () {
             areReady[index] && route.instanceId === instanceId && route.model === model,
         );
       // Read after the readiness check, which may have refreshed them.
+      const readings = searched.length > 0 ? yield* loadProviders : providers;
       const sources = Option.isSome(usageLimitSources)
         ? yield* usageLimitSources.value.current
         : [];
@@ -3637,11 +3638,12 @@ const make = Effect.gen(function* () {
               enabledForCaller(provider) ? provider : { ...provider, enabled: false },
               orchestrationCapableInstanceIds.has(provider.instanceId),
             );
+            const read = readings.find((it) => it.instanceId === provider.instanceId) ?? provider;
             const [billing, ...otherBilling] = new Set(
-              listed.map((model) => billingOf(provider, sources, model.slug)),
+              listed.map((model) => billingOf(read, sources, model.slug)),
             );
             const usedUp = areUsedUp(
-              listed.map((model) => ({ provider, sources, model: model.slug })),
+              listed.map((model) => ({ provider: read, sources, model: model.slug })),
               now,
             );
             return {

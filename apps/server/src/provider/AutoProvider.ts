@@ -36,9 +36,7 @@ import {
 } from "@t3tools/shared/autoProvider";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { billingOf } from "@t3tools/shared/providerBilling";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
-import { exhaustedUsageWindow, isProxied } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -491,11 +489,7 @@ const make = Effect.gen(function* () {
         const route = routeOf(selection);
         if (!provider || !route || isSignedOut(provider) || !isAllowed(provider)) return false;
         if (isBanned(selection) || refusedUntil(provider, selection.model) !== null) return false;
-        // A hub nobody could read does not say how its accounts are paid for.
-        return isProxied(provider)
-          ? route.excluded === null
-          : billingOf(provider, sources, selection.model) === "subscription" &&
-              exhaustedUsageWindow(provider, now, selection.model) === undefined;
+        return route.excluded === null;
       },
       isOver: (selection) => {
         const provider = byId.get(selection.instanceId);
