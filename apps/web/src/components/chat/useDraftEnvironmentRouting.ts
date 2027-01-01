@@ -7,6 +7,8 @@ import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvi
 import { useScratchProject } from "../../hooks/useScratchProject";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
+  AUTO_PROVIDER_INSTANCE_ID,
+  AUTO_PROVIDER_MODEL,
   type EnvironmentId,
   type ProviderDriverKind,
   ProviderInstanceId,
@@ -48,6 +50,7 @@ import {
   useComposerDraftModelState,
   useComposerDraftStore,
 } from "../../composerDraftStore";
+import { autoModelSelection, requestedAutoLevel } from "@t3tools/shared/autoProvider";
 import { createModelSelection } from "@t3tools/shared/model";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { AUTO_ENVIRONMENT_PICK } from "./newThreadEnvironment.logic";
@@ -220,11 +223,19 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           selectedInstanceId: activeProviderInstanceId,
         })
       : null;
-  const shownRun = {
-    preferredInstanceId: activeProviderInstanceId,
-    driver: selectedProvider,
-    model: shownModel?.selectedModel,
-  };
+  const draftSelection = draftModels.activeProvider
+    ? draftModels.modelSelectionByProvider[draftModels.activeProvider]
+    : undefined;
+  const autoLevel = requestedAutoLevel(
+    draftSelection ?? modelSources.threadModelSelection ?? modelSources.projectModelSelection,
+  );
+  const shownRun = autoLevel
+    ? { preferredInstanceId: AUTO_PROVIDER_INSTANCE_ID, driver: null, model: AUTO_PROVIDER_MODEL }
+    : {
+        preferredInstanceId: activeProviderInstanceId,
+        driver: selectedProvider,
+        model: shownModel?.selectedModel,
+      };
   const fanoutSelections = useAtomValue(
     draftThread
       ? fanoutSelectionsOn(draftThread.environmentId, draftThread.threadId)
@@ -268,6 +279,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       requireModelMatch,
       keepPreferred: staysOnMachine,
       usage: usageOn(environmentId, keepsInstances ? undefined : now),
+      supportsAuto:
+        environmentById.get(environmentId)?.serverConfig?.environment.capabilities.autoProvider ===
+        true,
     });
   };
   const remapBalancedModelSelection = (
@@ -291,6 +305,14 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             }),
           ) ?? null,
       );
+    }
+    if (autoLevel) {
+      // The project's default on the other machine may not be Auto.
+      if (!draftSelection && draftThread?.environmentId !== environmentId)
+        useComposerDraftStore
+          .getState()
+          .setModelSelection(targetDraftId, autoModelSelection(autoLevel));
+      return;
     }
     const matched = findProviderForCandidate(environmentId, projectId, false, shownRun, now);
     if (!matched) return;
