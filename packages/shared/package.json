@@ -546,6 +546,7 @@
       "import": "./src/usageLimits.ts"
     },
     "./providerBilling": "./src/providerBilling.ts",
+    "./autoProvider": "./src/autoProvider.ts",
     "./desktopAppControl": {
       "types": "./src/desktopAppControl.ts",
       "import": "./src/desktopAppControl.ts"
