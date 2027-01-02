@@ -1,0 +1,5 @@
+{
+  "4df51cc126245cd1": "Agenter som startar andra agenter utan att ange en modell använder Auto, som väljer abonnemanget med mest veckoanvändning kvar. Stäng av för att behålla modellen från tråden som startade dem.",
+  "4e291371cf117965": "Auto för agenter",
+  "e65d1064d1a16be4": "balansera veckoanvändning leverantör underagent delegera standardmodell"
+}

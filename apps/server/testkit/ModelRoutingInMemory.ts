@@ -26,7 +26,7 @@ const status: ModelRoutingLedgerStatus = {
 };
 
 /** Keeps the policy in memory in place of the Git ledger, so bans set through the service take effect. */
-const layerLedger = Layer.sync(ModelRoutingLedgerService, () => {
+export const layerLedger = Layer.sync(ModelRoutingLedgerService, () => {
   let bans: ReadonlyArray<ModelRoutingBan> = [];
   const records = new Map<string, ModelRoutingRecord>();
   const write = (record: ModelRoutingRecord) =>

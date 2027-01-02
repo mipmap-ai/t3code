@@ -1,4 +1,6 @@
 import {
+  AUTO_PROVIDER_INSTANCE_ID,
+  AUTO_PROVIDER_MODEL,
   diskSevereBytes,
   repositoryGroupingKeyOf,
   resolveReportedProviderEnabled,
@@ -13,6 +15,7 @@ import {
   type ServerSettings,
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
+import { autoBalancedProviders } from "@t3tools/shared/autoProvider";
 import { areUsedUp, billingOf, keepsBilling } from "@t3tools/shared/providerBilling";
 import type { ModelRun } from "@t3tools/shared/usageLimits";
 import { readHostLoads } from "./hostLoads.ts";
@@ -118,6 +121,14 @@ interface BalancedRun extends ModelRun {
   readonly environmentId: string;
 }
 
+/** Usage is kept by model, so a run on Auto is read by its provider's default one. */
+function withConcreteModel(run: ModelRun): ModelRun {
+  if (run.model !== AUTO_PROVIDER_MODEL) return run;
+  const { models } = run.provider;
+  const model = models.find(({ isDefault }) => isDefault) ?? models[0];
+  return model ? { ...run, model: model.slug } : run;
+}
+
 /**
  * Machines whose account is known to have nothing left for a run there. None when that is all of
  * them, so the choice then goes by load alone.
@@ -126,7 +137,7 @@ export function findUsedUpEnvironments(
   runs: ReadonlyArray<BalancedRun>,
   now: number,
 ): ReadonlySet<string> {
-  const used = areUsedUp(runs, now);
+  const used = areUsedUp(runs.map(withConcreteModel), now);
   const usedUp = new Set(
     runs.filter((_, index) => used[index]).map(({ environmentId }) => environmentId),
   );
@@ -220,8 +231,29 @@ export function findMatchingBalancedProvider(input: {
   /** For the draft's own host: only a list that rules the model out moves it to another account. */
   readonly keepPreferred?: boolean | undefined;
   readonly usage: BalancedUsage;
+  /** Whether this host's server can choose a provider itself. Without it, Auto matches nothing. */
+  readonly supportsAuto?: boolean | undefined;
 }): ServerProvider | null {
   const { source, model, usage } = input;
+  const isEnabled = (provider: ServerProvider) =>
+    input.settings
+      ? resolveReportedProviderEnabled(input.settings, input.projectId, provider)
+      : provider.enabled;
+  if (input.preferredInstanceId === AUTO_PROVIDER_INSTANCE_ID) {
+    if (!input.supportsAuto) return null;
+    // The server picks the one that runs; this only says whether the host has one with usage left.
+    const balanced = autoBalancedProviders(input.providers.filter(isEnabled), usage.sources);
+    const spent =
+      usage.now === undefined
+        ? []
+        : areUsedUp(
+            balanced.map((provider) =>
+              withConcreteModel({ provider, sources: usage.sources, model: AUTO_PROVIDER_MODEL }),
+            ),
+            usage.now,
+          );
+    return balanced.find((_, index) => !spent[index]) ?? balanced[0] ?? null;
+  }
   const preferred = source?.providers.find(
     ({ instanceId }) => instanceId === input.preferredInstanceId,
   );
@@ -229,12 +261,9 @@ export function findMatchingBalancedProvider(input: {
   const offersModel = (provider: ServerProvider) =>
     !model || providerSupportsModel(provider, model);
   const eligible = input.providers.filter((provider) => {
-    const enabled = input.settings
-      ? resolveReportedProviderEnabled(input.settings, input.projectId, provider)
-      : provider.enabled;
     const checking = !input.requireModelMatch && isFirstCheckPending(provider);
     if (
-      !enabled ||
+      !isEnabled(provider) ||
       (!provider.installed && !checking) ||
       provider.status === "error" ||
       provider.auth.status === "unauthenticated" ||
@@ -349,6 +378,7 @@ export async function pickBalancedProject(input: {
       driver: sourceDriver,
       model,
       requireModelMatch: true,
+      supportsAuto: config.environment.capabilities.autoProvider === true,
       usage: { sources, now: input.now() },
     });
     if (!provider || eligible.has(id)) return;

@@ -57,6 +57,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { createModelSelection } from "@t3tools/shared/model";
 import { type SetStateAction, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -1646,11 +1647,13 @@ export function useComposerSend(input: ComposerSendInput) {
     }
 
     const title = deriveComposerSendTitle(sendSnapshot, m);
-    const threadCreateModelSelection = createModelSelection(
-      ctxSelectedModelSelection.instanceId,
-      ctxSelectedModel || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
-      ctxSelectedModelSelection.options,
-    );
+    const threadCreateModelSelection = isAutoSelection(ctxSelectedModelSelection)
+      ? ctxSelectedModelSelection
+      : createModelSelection(
+          ctxSelectedModelSelection.instanceId,
+          ctxSelectedModel || activeProjectDefaultModelSelection?.model || DEFAULT_MODEL,
+          ctxSelectedModelSelection.options,
+        );
 
     let failure: AtomCommandResult<unknown, unknown> | null = null;
 
@@ -1822,7 +1825,7 @@ export function useComposerSend(input: ComposerSendInput) {
       } else {
         selectedItems.commit();
         turnStartSucceeded = true;
-        if (isSkillReloadCommand(trimmed)) {
+        if (isSkillReloadCommand(trimmed) && !isAutoSelection(ctxSelectedModelSelection)) {
           void refreshProviders({
             environmentId,
             input: {

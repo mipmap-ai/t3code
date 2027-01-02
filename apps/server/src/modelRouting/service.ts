@@ -82,7 +82,6 @@ import {
 } from "./pricing.ts";
 import {
   admitResolvedRoute,
-  describeBan,
   findBan,
   type AdmissionResult,
   type ResolvedRouteAdmission,
@@ -112,6 +111,7 @@ import {
 } from "./health.ts";
 import { harnessProfileVersionFor, lookupHarnessProfile } from "./harnessProfiles.ts";
 import * as LedgerLayer from "./ledgerService.ts";
+import { bannedModelMessage } from "./bans.ts";
 import { ModelRoutingLedgerService } from "./ledgerService.ts";
 import { normalizedOptionsHash } from "./options.ts";
 import {
@@ -575,26 +575,15 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const banRefusal = Effect.fn("ModelRoutingService.banRefusal")(function* ({
-    instanceId,
-    model,
-  }: ModelSelection) {
+  const banRefusal = Effect.fn("ModelRoutingService.banRefusal")(function* (
+    selection: ModelSelection,
+  ) {
     const snapshot = yield* ledger.getActiveSnapshot;
     if (snapshot === null || snapshot.overrides.bans.length === 0) return null;
-    const providers = yield* source.providers;
-    const provider = providers.find((candidate) => candidate.instanceId === instanceId);
-    const catalog = catalogFor(snapshot, yield* source.modelManifest);
-    // What an instance nobody lists would run is unknown, so any reading of the name counts against it.
-    const names = (provider === undefined ? [undefined, ...providers] : [provider]).flatMap(
-      (candidate) => canonicalModelsNamed(catalog, candidate, model),
+    return bannedModelMessage(
+      { snapshot, providers: yield* source.providers, manifest: yield* source.modelManifest },
+      selection,
     );
-    // A ban on a model outside the catalog keeps the name it was given.
-    const ban = snapshot.overrides.bans.find(
-      ({ canonicalModel, driverKind }) =>
-        [model, ...names].includes(canonicalModel) &&
-        (driverKind === undefined || provider === undefined || driverKind === provider.driver),
-    );
-    return ban === undefined ? null : describeBan(ban);
   });
 
   /** The catalog's name for a model to ban, which may be given as an alias; else the name as given. */

@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  type ModelSelection,
   type OrchestrationV2Command,
   type OrchestrationV2LimitRecovery,
 } from "@t3tools/contracts";
@@ -29,6 +30,8 @@ export function limitRecoveryCommand(
   snooze = false,
   /** The limit's account has allowance again, so the scheduled reset no longer applies. */
   refilled = false,
+  /** Where Auto takes the thread instead of waiting for the reset. */
+  moved: ModelSelection | null = null,
 ): OrchestrationV2Command | null {
   if (
     thread.status !== "failed" ||
@@ -67,12 +70,14 @@ export function limitRecoveryCommand(
   const early = resetMs > nowMs;
   if (
     !recovery.autoResume ||
-    (early && !refilled) ||
+    (early && !refilled && !moved) ||
     snoozeHoldsLimitResume(thread.snoozedUntil, recovery, early, nowMs)
   )
     return null;
+  const movesTo = early && !refilled ? moved : null;
   // A refused early resume keeps its own identity, so the scheduled one still runs.
-  const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}${early ? ":refilled" : ""}`;
+  const suffix = movesTo ? `:moved:${movesTo.instanceId}` : early ? ":refilled" : "";
+  const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}${suffix}`;
   return {
     type: "message.dispatch",
     commandId: CommandId.make(`limit-resume:${deliveryIdentity}`),
@@ -82,7 +87,7 @@ export function limitRecoveryCommand(
     ...(recovery.requestId === undefined
       ? {}
       : { usageLimitRecoveryRequestId: recovery.requestId }),
-    ...(early ? { usageLimitRefilled: true as const } : {}),
+    ...(movesTo ? { modelSelection: movesTo } : early ? { usageLimitRefilled: true as const } : {}),
     text: "Continue where you left off.",
     attachments: [],
     dispatchMode: { type: "start_immediately" },

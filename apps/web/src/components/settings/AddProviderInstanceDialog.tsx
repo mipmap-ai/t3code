@@ -15,6 +15,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
 import {
   type AcpRegistrySearchAgent,
+  AUTO_PROVIDER_INSTANCE_ID,
   AuthProvidersManageScope,
   ProviderInstanceId,
   ProviderDriverKind,
@@ -87,7 +88,8 @@ function validateInstanceId(
       msg("Instance ID must start with a letter and use only letters, digits, '-', or '_'."),
     );
   }
-  if (existing.has(id)) return resolve(msg`An instance named '${{ id }}' already exists.`);
+  if (existing.has(id) || id === AUTO_PROVIDER_INSTANCE_ID)
+    return resolve(msg`An instance named '${{ id }}' already exists.`);
   return null;
 }
 

@@ -12,6 +12,7 @@ import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Digest from "effect/crypto/Digest";
@@ -29,6 +30,7 @@ import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -70,6 +72,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const autoProvider = yield* AutoProvider.AutoProvider;
   const digest = yield* Digest.Digest;
   const linked = yield* WorkflowAgentLinks.make;
   const forge = yield* WorkflowForge;
@@ -214,7 +217,8 @@ const make = Effect.gen(function* () {
       }
       const projectId = yield* projectIdOf(input.project);
       const defaults = yield* projectDefaults(projectId);
-      const modelSelection: ModelSelection | undefined =
+      const runtimeMode = input.launch?.runtimeMode ?? defaults.defaultRuntimeMode;
+      const ownSelection: ModelSelection | undefined =
         input.model === undefined
           ? (resolveNewThreadModelSelection({
               defaultSelection: defaults.defaultModelSelection,
@@ -229,11 +233,21 @@ const make = Effect.gen(function* () {
               model: input.model.model,
               ...(input.model.options === undefined ? {} : { options: input.model.options }),
             };
-      if (modelSelection === undefined) {
+      if (ownSelection === undefined) {
         return yield* new WorkflowAgentError({
           reason: `Project ${input.project} has no default model. Give the agent step a \`model\`.`,
         });
       }
+      const modelSelection =
+        (input.model === undefined && !isAutoSelection(ownSelection)
+          ? yield* autoProvider.forAgent({
+              surface: "workflow",
+              projectId,
+              runtimeMode,
+              inherited: ownSelection,
+              requestKey: commandId,
+            })
+          : null) ?? ownSelection;
       const launched = yield* launches
         .launch({
           commandId,
@@ -242,7 +256,7 @@ const make = Effect.gen(function* () {
           title: input.title,
           titleRenamed: true,
           modelSelection,
-          runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
+          runtimeMode,
           interactionMode: input.launch?.interactionMode ?? "default",
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },
           initialMessage: { messageId, text: input.prompt, attachments: [], ...outputSchema },

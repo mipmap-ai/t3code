@@ -67,6 +67,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { settleAutoSelection } from "./AutoSelection.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
@@ -86,6 +87,7 @@ import {
 } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
@@ -1005,10 +1007,27 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const autoProvider = yield* AutoProvider.AutoProvider;
+  const settleAuto = settleAutoSelection({
+    autoProvider,
+    getThread: (threadId) =>
+      orchestrator.getThreadRecords(threadId, ["runs"], { runStatuses: [...ACTIVE_RUN_STATUSES] }),
+    hasReceipt,
+  });
+
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
     const result = ensureCommandTranscripts(command).pipe(
-      Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(orchestrator.dispatch(command)),
+      Effect.andThen(settleAuto(command)),
+      Effect.tap(({ command }) => assertDispatchTargetEnabled(command)),
+      Effect.flatMap(({ command, override }) =>
+        orchestrator
+          .dispatch(command)
+          .pipe(
+            Effect.tap(({ replayed }) =>
+              override && !replayed ? autoProvider.overridden(override) : Effect.void,
+            ),
+          ),
+      ),
       Effect.tap((result) =>
         command.type === "thread.project.move" &&
         !result.replayed &&

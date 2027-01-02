@@ -1,5 +1,6 @@
 import type { ModelSelection, ProjectId, ServerProvider } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { mSource, msg } from "gt-react";
 
 import { resolveEffectiveDefaultModelSelection } from "../../modelSelection";
@@ -22,6 +23,7 @@ export function resolveDefaultModelSettingsPresentation(
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly settings: UnifiedSettings;
     readonly projectId: ProjectId | null;
+    readonly supportsAuto: boolean;
   },
   resolve: MessageResolver = mSource,
 ): DefaultModelSettingsPresentation {
@@ -39,6 +41,8 @@ export function resolveDefaultModelSettingsPresentation(
       providerNote: null,
     };
   }
+
+  if (input.supportsAuto && isAutoSelection(saved)) return { selection: saved, providerNote: null };
 
   const savedEntry = input.entries.find((entry) => entry.instanceId === saved.instanceId);
   const resolved = resolveDefaultProviderModelSelection(input.providers, saved);

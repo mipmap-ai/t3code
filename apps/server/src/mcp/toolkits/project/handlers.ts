@@ -37,9 +37,11 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
+import * as AutoProvider from "../../../provider/AutoProvider.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { ModelRoutingService } from "../../../modelRouting/service.ts";
 import * as DateTime from "effect/DateTime";
+import { AUTO_BY_DEFAULT, isAutoSelection } from "@t3tools/shared/autoProvider";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
   resolveProjectFileBackedSetting,
@@ -627,7 +629,11 @@ const launchesThread = McpToolAccess.startsThreads(
         }
       }
       let validatedModelSelection = requestedModelSelection;
-      if (!replaying && requestedModelSelection !== undefined) {
+      if (
+        !replaying &&
+        requestedModelSelection !== undefined &&
+        !isAutoSelection(requestedModelSelection)
+      ) {
         const requestedSelection = requestedModelSelection;
         const { instanceId, model } = requestedSelection;
         const registry = yield* ProviderRegistry.ProviderRegistry;
@@ -748,7 +754,7 @@ const launchesThread = McpToolAccess.startsThreads(
       // project's effective defaults, as the composer does. Its mode stays
       // within the ceiling it was approved with.
       const projectDefaults = caller === undefined ? projectSettings : undefined;
-      const modelSelection =
+      const askedSelection =
         launchedModel ??
         validatedModelSelection ??
         caller?.modelSelection ??
@@ -765,23 +771,52 @@ const launchesThread = McpToolAccess.startsThreads(
             }).selection
           : null) ??
         undefined;
-      if (modelSelection === undefined)
+      if (askedSelection === undefined)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
-      if (!replaying) {
-        const refuseBanned = yield* bannedModelRefusal;
-        yield* refuseBanned(modelSelection);
-      }
       let startedRuntimeMode =
         projectDefaults !== undefined && input.runtimeMode === undefined
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
               Effect.orElseSucceed(() => runtimeMode),
             )
           : runtimeMode;
+      let modelSelection = askedSelection;
       if (!replaying) {
+        const autoProvider = yield* AutoProvider.AutoProvider;
+        const work = {
+          surface: "agent_launch",
+          projectId,
+          runtimeMode: yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode),
+          requestKey: commandId,
+        } as const;
+        if (isAutoSelection(askedSelection)) {
+          modelSelection = yield* autoProvider
+            .pick({
+              ...work,
+              requested: askedSelection,
+              ...(askedSelection.model === AUTO_BY_DEFAULT.model ? { request: "default" } : {}),
+              inherited: caller?.modelSelection,
+            })
+            .pipe(
+              Effect.mapError(
+                ({ message }) =>
+                  new OrchestratorMcpFailure({ code: "provider_unavailable", message }),
+              ),
+            );
+        } else if (caller !== undefined && validatedModelSelection === undefined) {
+          const { auto: _, ...inherited } = askedSelection;
+          modelSelection =
+            (yield* autoProvider.forAgent({
+              ...work,
+              inherited: askedSelection,
+              parentThreadId: caller.id,
+            })) ?? inherited;
+        }
+        const refuseBanned = yield* bannedModelRefusal;
+        yield* refuseBanned(modelSelection);
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
         startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
           modelSelection,

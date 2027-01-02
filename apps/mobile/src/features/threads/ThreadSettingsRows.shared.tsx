@@ -13,7 +13,8 @@ export type ModelRowProps = {
   readonly onPress: () => void;
   readonly isFavorite: boolean;
   readonly favoritesLoaded: boolean;
-  readonly onToggleFavorite: () => void;
+  /** Left out for a row that is always in Favorites. */
+  readonly onToggleFavorite?: (() => void) | undefined;
   readonly showProvider?: boolean;
 };
 
@@ -130,25 +131,27 @@ export function ModelRowContent(
         </View>
         {props.trailingSelection}
       </Pressable>
-      <Pressable
-        accessibilityLabel={
-          props.isFavorite
-            ? gt`Remove from favorites: ${{ provider: props.option.providerLabel }}, ${{ model: props.option.label }}`
-            : gt`Add to favorites: ${{ provider: props.option.providerLabel }}, ${{ model: props.option.label }}`
-        }
-        accessibilityRole="button"
-        accessibilityState={{ disabled: !props.favoritesLoaded, selected: props.isFavorite }}
-        className="min-h-[46px] min-w-[46px] items-center justify-center android:min-h-[48px] android:min-w-[48px]"
-        disabled={!props.favoritesLoaded}
-        onPress={props.onToggleFavorite}
-      >
-        <SymbolView
-          name={props.isFavorite ? "star.fill" : "star"}
-          size={18}
-          tintColorClassName={props.isFavorite ? "accent-icon" : "accent-icon-subtle"}
-          type="monochrome"
-        />
-      </Pressable>
+      {props.onToggleFavorite ? (
+        <Pressable
+          accessibilityLabel={
+            props.isFavorite
+              ? gt`Remove from favorites: ${{ provider: props.option.providerLabel }}, ${{ model: props.option.label }}`
+              : gt`Add to favorites: ${{ provider: props.option.providerLabel }}, ${{ model: props.option.label }}`
+          }
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !props.favoritesLoaded, selected: props.isFavorite }}
+          className="min-h-[46px] min-w-[46px] items-center justify-center android:min-h-[48px] android:min-w-[48px]"
+          disabled={!props.favoritesLoaded}
+          onPress={props.onToggleFavorite}
+        >
+          <SymbolView
+            name={props.isFavorite ? "star.fill" : "star"}
+            size={18}
+            tintColorClassName={props.isFavorite ? "accent-icon" : "accent-icon-subtle"}
+            type="monochrome"
+          />
+        </Pressable>
+      ) : null}
     </View>
   );
 }

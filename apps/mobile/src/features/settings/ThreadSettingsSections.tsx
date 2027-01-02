@@ -209,6 +209,7 @@ export function AutoSettleSettingsRows(props: {
 
   const writeToAll = (
     patch: Partial<AutoSettleSettings> & {
+      autoProviderForAgents?: boolean;
       autoResumeLimitedThreads?: boolean;
       snoozeLimitedThreads?: boolean;
     },
@@ -237,6 +238,19 @@ export function AutoSettleSettingsRows(props: {
     <View className="gap-6">
       {!projectSelected ? (
         <SettingsSection title={gt`Usage limits`}>
+          {displayTargets.some(
+            ({ environment }) =>
+              environment.serverConfig?.environment.capabilities.autoProvider === true,
+          ) ? (
+            <SettingsSwitchRow
+              icon="arrow.triangle.branch"
+              label={gt`Auto for agents`}
+              subtitle={gt`Agents that start other agents without naming a model use Auto, which picks the subscription with the most weekly usage to spare. Turn this off to keep the model of the thread that started them.`}
+              value={uniformMobileSetting(displayTargets, "autoProviderForAgents")}
+              disabled={disabledFor("autoProviderForAgents")}
+              onValueChange={(value) => writeToAll({ autoProviderForAgents: value })}
+            />
+          ) : null}
           <SettingsSwitchRow
             icon="clock"
             label={gt`Resume after usage limits`}

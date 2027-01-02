@@ -28,10 +28,12 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import { AutoProviderUnavailableError } from "../provider/AutoProvider.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import { fencingLinkOrigin } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -150,6 +152,8 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
   });
 });
 
+const isAutoUnavailable = Schema.is(AutoProviderUnavailableError);
+
 export const unavailable = () =>
   new OrchestratorMcpFailure({
     code: "orchestration_error",
@@ -163,18 +167,20 @@ export const dispatchFailure = (
   error._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
   error._tag === "OrchestratorProviderSelectionBusyError"
     ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
-    : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-        error._tag === "OrchestratorSubagentThreadReadOnlyError"
-      ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
-      : (error._tag === "OrchestratorDispatchError" ||
-            error._tag === "OrchestratorCommandRejectedError") &&
-          typeof error.cause === "string" &&
-          error.cause.length > 0
-        ? new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message: Array.from(error.cause).slice(0, 1000).join(""),
-          })
-        : unavailable();
+    : error._tag === "OrchestratorDispatchError" && isAutoUnavailable(error.cause)
+      ? new OrchestratorMcpFailure({ code: "provider_unavailable", message: error.cause.message })
+      : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+          error._tag === "OrchestratorSubagentThreadReadOnlyError"
+        ? new OrchestratorMcpFailure({ code: "thread_not_sendable", message: error.message })
+        : (error._tag === "OrchestratorDispatchError" ||
+              error._tag === "OrchestratorCommandRejectedError") &&
+            typeof error.cause === "string" &&
+            error.cause.length > 0
+          ? new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: Array.from(error.cause).slice(0, 1000).join(""),
+            })
+          : unavailable();
 
 export interface CallerLimits {
   readonly runtimeMode: RuntimeMode;

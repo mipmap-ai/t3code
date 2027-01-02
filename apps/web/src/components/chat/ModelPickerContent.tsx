@@ -2,6 +2,8 @@ import { T, useGT, useLocale, useMessages, plural, part } from "gt-react";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  AUTO_PROVIDER_INSTANCE_ID,
+  AUTO_PROVIDER_MODEL,
   type ProviderInstanceId,
   type EnvironmentId,
   type ProviderDriverKind,
@@ -443,6 +445,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     );
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
+      if (props.activeInstanceId === AUTO_PROVIDER_INSTANCE_ID) return "favorites";
       if (
         props.lockedProvider !== null ||
         activeInstanceHasSelectableUnavailableModel ||
@@ -474,7 +477,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     gitCwd: props.workspaceCwd ?? null,
     instanceId: selectedInstanceId === "favorites" ? undefined : selectedInstanceId,
   });
-  const favoritesSet = new Set(favorites.map((fav) => providerModelKey(fav.provider, fav.model)));
+  const favoritesSet = new Set([
+    // Auto has no tab of its own; it leads Favorites.
+    providerModelKey(AUTO_PROVIDER_INSTANCE_ID, AUTO_PROVIDER_MODEL),
+    ...favorites.map((fav) => providerModelKey(fav.provider, fav.model)),
+  ]);
   const [expandedLegacyInstances, setExpandedLegacyInstances] = useState(
     () =>
       new Set<ProviderInstanceId>(
@@ -687,7 +694,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return disabled;
   })();
   const sidebarInstanceEntries = (() => {
-    const enabledEntries = instanceEntries.filter(isProviderInstancePickerVisible);
+    const enabledEntries = instanceEntries.filter(
+      (entry) =>
+        entry.instanceId !== AUTO_PROVIDER_INSTANCE_ID && isProviderInstancePickerVisible(entry),
+    );
     if (!isLocked) {
       return enabledEntries;
     }

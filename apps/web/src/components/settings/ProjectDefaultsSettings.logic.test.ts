@@ -57,6 +57,7 @@ function present(
     providers,
     settings,
     projectId: null,
+    supportsAuto: true,
   });
 }
 

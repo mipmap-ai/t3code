@@ -14,6 +14,7 @@ import {
   type ServerProviderAuth,
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
+import { autoModelSelection } from "@t3tools/shared/autoProvider";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { mSource, type M } from "gt-i18n";
@@ -214,7 +215,7 @@ describe("load balancing shared project machines", () => {
   const instanceId = ProviderInstanceId.make("codex");
   const config = {
     scratchWorkspaceRoot: "/scratch",
-    environment: {},
+    environment: { capabilities: {} },
     providers: [
       {
         instanceId,
@@ -538,6 +539,45 @@ describe("load balancing shared project machines", () => {
       targetUsage: { sources: usageLimitSources, now },
     });
     expect([picked?.environmentId, runsOn]).toEqual(picks);
+  });
+
+  it("sends Auto only to a server that has it, and to one with weekly usage left first", async () => {
+    const weekly = (email: string, usedPercent: number) => ({
+      ...codex(email),
+      usageLimits: {
+        checkedAt: "1970-01-01T00:00:00.000Z",
+        windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent }],
+      },
+    });
+    const older = EnvironmentId.make("older");
+    const servers = new Map([
+      [older, weekly("a@x.test", 10)],
+      [EnvironmentId.make("spent"), weekly("b@x.test", 100)],
+      [EnvironmentId.make("open"), weekly("c@x.test", 40)],
+    ]);
+    const projects = [...servers.keys()].map((id) => makeProject(id, "/", { environmentId: id }));
+    const pick = (excluded: ReadonlyArray<string>) =>
+      pickBalancedProject({
+        now: () => now,
+        project: projects[0]!,
+        projects,
+        selection: autoModelSelection("medium"),
+        connected: new Set(servers.keys()),
+        excluded: new Set(excluded.map((id) => EnvironmentId.make(id))),
+        config: (id) =>
+          ({
+            ...config,
+            environment: {
+              ...config.environment,
+              capabilities: { ...config.environment.capabilities, autoProvider: id !== older },
+            },
+            providers: [servers.get(id)!],
+          }) as typeof config,
+        read: async () => resources,
+      });
+    expect((await pick([]))?.environmentId).toBe("open");
+    expect((await pick(["open"]))?.environmentId).toBe("spent");
+    expect(await pick(["open", "spent"])).toBeNull();
   });
 
   it("tries the next machine when the best cannot open its scratch folder", async () => {

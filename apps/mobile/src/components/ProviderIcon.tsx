@@ -14,6 +14,7 @@ import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { AppText as Text } from "./ui/AppText";
 import {
+  AUTO_ICON_PATHS,
   elevenLabsIcon,
   getProviderClient,
   openRouterIcon,
@@ -93,6 +94,25 @@ export function ProviderIcon(props: ProviderIconProps) {
   }
   if (props.provider === "acpRegistry") {
     return <AcpRegistryProviderIcon color={mono} iconUrl={props.iconUrl} size={size} />;
+  }
+
+  if (props.provider === "auto") {
+    return (
+      <Svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke={mono}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {AUTO_ICON_PATHS.map((d) => (
+          <Path key={d} d={d} />
+        ))}
+      </Svg>
+    );
   }
 
   if (props.provider === "claudeAgent") {

@@ -123,7 +123,8 @@ export const OrchestratorMcpModelSelection = Schema.Any.check(
 export const OrchestratorMcpTarget = Schema.Struct({
   providerInstanceId: Schema.optional(
     ProviderInstanceId.annotate({
-      description: "Provider instance id from `orchestrator_capabilities`.",
+      description:
+        "Provider instance id from `orchestrator_capabilities`. Omit unless the work needs one.",
     }),
   ),
   driverKind: Schema.optional(
@@ -141,7 +142,7 @@ export const OrchestratorMcpTarget = Schema.Struct({
   environmentId: Schema.optional(
     EnvironmentId.annotate({
       description:
-        "Linked environment to run in. Provider and model default to yours; others come from `orchestrator_capabilities` with this `environmentId`.",
+        "Linked environment to run in. Its providers and models come from `orchestrator_capabilities` with this `environmentId`.",
     }),
   ),
   projectId: Schema.optional(
@@ -812,6 +813,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       favorite: Schema.optional(Schema.Literal(true)),
       /** Set only while the subscription has nothing left for this model. */
       usedUp: Schema.optional(Schema.Literal(true)),
+      /** Told only to a linked machine that searched: a subscription with room, by a fresh reading. */
+      autoReady: Schema.optional(Schema.Literal(true)),
     }),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */

@@ -4,6 +4,7 @@ import {
   textGeneratorForSelection,
   type UnifiedSettings,
 } from "@t3tools/contracts";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { useGT } from "gt-react";
 
 import { mergeEnvironmentSettings } from "../../hooks/useSettings";
@@ -42,6 +43,12 @@ export function useScopedModelDisabledReason(
       const unavailable = environment
         ? gt`This model is unavailable on ${{ environment: environment.label }}. Select that environment to choose its model separately.`
         : gt`This model is unavailable on a selected environment. Select that environment to choose its model separately.`;
+      if (isAutoSelection({ instanceId })) {
+        if (environment?.serverConfig?.environment.capabilities.autoProvider !== true) {
+          return unavailable;
+        }
+        continue;
+      }
       const generator = textGeneratorForSelection(candidate.settings, instanceId);
       if (shownGenerator !== undefined || generator !== undefined) {
         // Only the shown environment's model list is loaded; elsewhere it must reach the same API.

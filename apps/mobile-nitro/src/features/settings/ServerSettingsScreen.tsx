@@ -726,6 +726,20 @@ export function ServerSettingsScreen() {
             </GroupedSection>
             {!projectSelected && autoSettleRef !== null ? (
               <GroupedSection title={m(msg("Usage limits"))}>
+                {autoSettleTargets.some(
+                  ({ environment }) =>
+                    environment.serverConfig?.environment.capabilities.autoProvider === true,
+                )
+                  ? toggle(
+                      "autoProviderForAgents",
+                      m(msg("Auto for agents")),
+                      m(
+                        msg(
+                          "Agents that start other agents without naming a model use Auto, which picks the subscription with the most weekly usage to spare. Turn this off to keep the model of the thread that started them.",
+                        ),
+                      ),
+                    )
+                  : null}
                 {toggle(
                   "autoResumeLimitedThreads",
                   m(msg("Resume after usage limits")),

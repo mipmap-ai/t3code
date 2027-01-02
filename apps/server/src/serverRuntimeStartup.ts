@@ -361,6 +361,11 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
                 projectId: project.id,
                 instanceId: error.instanceId,
               }).pipe(Effect.as(undefined)),
+            AutoProviderUnavailableError: (error) =>
+              Effect.logInfo("Skipped bootstrap thread because Auto found no provider", {
+                projectId: project.id,
+                reason: error.reason,
+              }).pipe(Effect.as(undefined)),
             ThreadLaunchError: (error) =>
               Effect.logWarning("Failed to launch bootstrap thread", {
                 projectId: project.id,

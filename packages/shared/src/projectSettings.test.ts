@@ -5,6 +5,7 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import { autoModelSelection } from "./autoProvider.ts";
 import { createModelSelection } from "./model.ts";
 import {
   clearProjectSettingsOverrides,
@@ -99,6 +100,16 @@ describe("resolveProjectSettings", () => {
     const resolved = resolveProjectSettings(settings, projectId);
     expect(resolved.settings.defaultModelSelection).toBeNull();
     expect(resolved.sources.defaultModelSelection).toBe("environment");
+  });
+
+  it("uses a project's Auto default, which is no provider of its own", () => {
+    const auto = autoModelSelection("high");
+    const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectSettingsOverrides: { [projectId]: { defaultModelSelection: auto } },
+    });
+    expect(resolveProjectSettings(settings, projectId).settings.defaultModelSelection).toEqual(
+      auto,
+    );
   });
 
   // regression: #17556 a hidden project default silently became the catalog's first model

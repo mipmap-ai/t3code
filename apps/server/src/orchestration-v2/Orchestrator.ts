@@ -104,7 +104,8 @@ import {
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
-import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { isAutoSelection, keepAuto } from "@t3tools/shared/autoProvider";
+import { modelSelectionsEqual, storedModelSelectionsEqual } from "@t3tools/shared/model";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
@@ -1288,9 +1289,14 @@ function queuedRunModelSelection(
   run: OrchestrationV2Run,
 ): ModelSelection {
   const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
-  return followsCurrentConversation(message)
-    ? projection.thread.modelSelection
-    : run.modelSelection;
+  const { modelSelection } = projection.thread;
+  // Auto may have moved the thread to another provider since this was queued.
+  const movedByAuto =
+    run.modelSelection.auto !== undefined &&
+    modelSelection.auto !== undefined &&
+    (run.modelSelection.instanceId !== modelSelection.instanceId ||
+      run.modelSelection.model !== modelSelection.model);
+  return movedByAuto || followsCurrentConversation(message) ? modelSelection : run.modelSelection;
 }
 
 /** The selection the thread will be on once every queued run has started. */
@@ -3166,7 +3172,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         createdAt: now,
         updatedAt: now,
       };
-      const selectionChanged = !modelSelectionsEqual(
+      const selectionChanged = !storedModelSelectionsEqual(
         projection.thread.modelSelection,
         queuedRun.modelSelection,
       );
@@ -8051,7 +8057,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (
         steerCarriesSelection &&
         (instanceChanged ||
-          !modelSelectionsEqual(input.projection.thread.modelSelection, input.modelSelection))
+          !storedModelSelectionsEqual(input.projection.thread.modelSelection, input.modelSelection))
       ) {
         yield* emitEvent({
           type: instanceChanged ? "thread.provider-switched" : "thread.model-selection-updated",
@@ -8823,6 +8829,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const recovery = projection.thread.limitRecovery;
       const now = yield* DateTime.now;
+      // Another provider need not wait for this one's reset.
+      const startsEarly =
+        command.usageLimitRefilled === true ||
+        (projection.thread.modelSelection.auto !== undefined &&
+          command.modelSelection?.auto !== undefined &&
+          command.modelSelection.instanceId !== run?.providerInstanceId);
       if (
         run?.id !== command.usageLimitContinuationOfRunId ||
         failure?.class !== "usage_limit" ||
@@ -8831,8 +8843,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         recovery.requestId !== command.usageLimitRecoveryRequestId ||
         recovery.runId !== run.id ||
         recovery.resetAt !== failure.resetAt ||
-        (Date.parse(recovery.resetAt) > DateTime.toEpochMillis(now) &&
-          command.usageLimitRefilled !== true) ||
+        (Date.parse(recovery.resetAt) > DateTime.toEpochMillis(now) && !startsEarly) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         projection.thread.settledOverride === "settled" ||
@@ -8841,7 +8852,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         snoozeHoldsLimitResume(
           projection.thread.snoozedUntil,
           recovery,
-          command.usageLimitRefilled === true,
+          startsEarly,
           DateTime.toEpochMillis(now),
         )
       ) {
@@ -8862,7 +8873,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               snoozeHoldsLimitResume(
                 projection.thread.snoozedUntil,
                 recovery,
-                command.usageLimitRefilled === true,
+                startsEarly,
                 DateTime.toEpochMillis(now),
               ))
               ? { limitRecovery: { ...recovery, requestId: command.commandId } }
@@ -9090,7 +9101,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
       projection = applyToProjection(projection, event);
     }
-    let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
+    let modelSelection = command.modelSelection
+      ? keepAuto(command.modelSelection, projection.thread.modelSelection)
+      : projection.thread.modelSelection;
     // Native goal commands must not steer an existing turn.
     const parsedGoalCommand = parseGoalCommand(command);
     const goalCommand =
@@ -10101,7 +10114,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const now = yield* DateTime.now;
     if (
-      !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
+      !storedModelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
       projection.thread.providerInstanceId !== modelSelection.instanceId
     ) {
       yield* emit(
@@ -15107,7 +15120,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "A guest's message cannot be edited. Cancel it instead.",
       });
     }
-    const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);
+    const queuedSelection = queuedRunModelSelection(projection, queuedRun);
+    const modelSelection = command.modelSelection
+      ? keepAuto(command.modelSelection, queuedSelection)
+      : queuedSelection;
     yield* ensureGoalCommandSupported(
       command,
       { text: command.text, attachments: command.attachments ?? queuedMessage.attachments },
@@ -19865,6 +19881,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (Option.isSome(existingReceipt)) {
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+    // Nothing below can run "auto"; whoever sent this skipped the step that picks a provider.
+    if ("modelSelection" in command && isAutoSelection(command.modelSelection)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Auto has not picked a provider for this command.",
+        retryable: true,
+      });
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

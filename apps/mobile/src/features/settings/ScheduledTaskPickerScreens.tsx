@@ -2,6 +2,7 @@ import { msg, T, useGT, useMessages } from "gt-react-native";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { LegendList } from "@legendapp/list/react-native";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { savedModelSelection, serverConfigWithAuto } from "@t3tools/client-runtime/auto-provider";
 import { scheduledTaskDestinationRows } from "@t3tools/client-runtime/scheduled-task-destination";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import { trimAsciiWhitespace, type ModelSelection } from "@t3tools/contracts";
@@ -49,14 +50,23 @@ export function ScheduledTaskModelPickerRouteScreen({
     (fallback ? editor?.draft.fallbackModelSelection : editor?.draft.modelSelection) ?? null;
   const projectId = editor?.draft.projectId ?? null;
   const models = useMemo(
-    () => buildModelOptions(config, selectedModel, undefined, projectId),
-    [config, selectedModel, projectId],
+    () =>
+      buildModelOptions(
+        fallback ? config : serverConfigWithAuto(config, selectedModel),
+        selectedModel,
+        undefined,
+        projectId,
+      ),
+    [config, fallback, selectedModel, projectId],
   );
   const providerGroups = useMemo(() => groupByProvider(models), [models]);
-  const picked = (selection: ModelSelection) =>
+  const picked = (selection: ModelSelection, previous: ModelSelection | null) =>
     fallback
       ? { fallbackModelSelection: selection }
-      : { modelSelection: selection, modelSelectionIsExplicit: true };
+      : {
+          modelSelection: savedModelSelection(selection, previous, config?.providers ?? []),
+          modelSelectionIsExplicit: true,
+        };
 
   if (!editor) return <MissingTaskDraft />;
 
@@ -80,7 +90,7 @@ export function ScheduledTaskModelPickerRouteScreen({
                 ...current,
                 draft: {
                   ...current.draft,
-                  ...picked(option.selection),
+                  ...picked(option.selection, selectedModel),
                 },
               }
             : current,
@@ -94,7 +104,7 @@ export function ScheduledTaskModelPickerRouteScreen({
           return current && selection
             ? {
                 ...current,
-                draft: { ...current.draft, ...picked({ ...selection, options }) },
+                draft: { ...current.draft, ...picked({ ...selection, options }, selection) },
               }
             : current;
         })

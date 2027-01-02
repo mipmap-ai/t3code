@@ -1,8 +1,12 @@
 import {
+  AUTO_PROVIDER_INSTANCE_ID,
+  AUTO_PROVIDER_MODEL,
   canonicalJsonDigest,
   CommandId,
   type EnvironmentId,
   MessageId,
+  type ModelSelection,
+  type ModelSelectionAuto,
   NodeId,
   RuntimeRequestId,
   OrchestratorMcpFailure,
@@ -21,6 +25,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { autoLevelOf } from "@t3tools/shared/autoProvider";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -44,12 +49,14 @@ import {
   taskPrompt,
   withoutAgentModePicks,
 } from "../mcp/delegatedTaskModes.ts";
+import { readAutoTarget } from "../mcp/autoTarget.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -80,6 +87,11 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
 
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
 
+/** A task whose target may be a route that Auto already chose here. */
+export type PlacedTask = OrchestratorMcpDelegateTaskInput & {
+  readonly auto?: ModelSelectionAuto | undefined;
+};
+
 /**
  * `delegate_task` to a linked environment. The task's child is an ordinary
  * thread there, launched through the link; the parent here records the task
@@ -97,10 +109,10 @@ export class RemoteDelegation extends Context.Service<
         Pick<AutoPlacement.Work, "modelSelection" | "runtimeMode">,
         OrchestratorMcpFailure
       >,
-    ) => Effect.Effect<OrchestratorMcpDelegateTaskInput, OrchestratorMcpFailure>;
+    ) => Effect.Effect<PlacedTask, OrchestratorMcpFailure>;
     readonly delegate: (
       scope: ThreadScope,
-      input: OrchestratorMcpDelegateTaskInput & {
+      input: PlacedTask & {
         readonly target: NonNullable<OrchestratorMcpDelegateTaskInput["target"]> & {
           readonly environmentId: EnvironmentId;
         };
@@ -186,6 +198,7 @@ const delegatingRun = (scope: ThreadScope, runs: ReadonlyArray<OrchestrationV2Ru
 
 const make = Effect.gen(function* () {
   const autoPlacement = yield* AutoPlacement.AutoPlacement;
+  const autoProvider = yield* AutoProvider.AutoProvider;
   const followRetry = yield* FollowRetrySchedule;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
@@ -323,7 +336,7 @@ const make = Effect.gen(function* () {
 
   const withPlacement =
     yield* AutoPlacement.makeRequestMemory<
-      Pick<OrchestratorMcpDelegateTaskInput, "target" | "runtimeMode" | "isolation">
+      Pick<PlacedTask, "target" | "runtimeMode" | "isolation" | "auto">
     >();
 
   const place: RemoteDelegation["Service"]["place"] = Effect.fn("RemoteDelegation.place")(
@@ -359,7 +372,7 @@ const make = Effect.gen(function* () {
           toolOverrides: thread.toolOverrides,
         });
         if (destination === undefined) return { target };
-        const { instanceId, model, options = [] } = destination.modelSelection;
+        const { instanceId, model, options = [], auto } = destination.modelSelection;
         return {
           target: {
             environmentId: destination.environmentId,
@@ -368,6 +381,7 @@ const make = Effect.gen(function* () {
             model,
             options,
           },
+          ...(auto === undefined ? {} : { auto }),
           // Named, so a narrower default there cannot leave the task waiting for approvals.
           runtimeMode: task.runtimeMode,
           // Nobody picked that machine's own checkout, which may be on any branch and in use.
@@ -401,45 +415,76 @@ const make = Effect.gen(function* () {
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
-      const instanceId =
-        target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(scope, target.environmentId, {
-              driverKind: target.driverKind,
-              providerInstanceId: target.providerInstanceId,
-              inheritedInstanceId: inherited.instanceId,
-            });
-      const model =
-        target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
-      if (model === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "target_required",
-          message: "Pass target.model from orchestrator_capabilities with this environmentId.",
-        });
-      }
-      const inheritedOptions =
-        instanceId === inherited.instanceId && model === inherited.model
-          ? inherited.options
-          : undefined;
-      // Only full access may pick an agent's own mode there, and the other side cannot see
-      // that this thread already runs in one. Below that the task starts in the agent's default.
-      const options =
-        target.options ??
-        (inheritedOptions === undefined ||
-        (parent.thread.runtimeMode === "full-access" &&
-          (yield* links.get(target.environmentId).pipe(
-            Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
-            Effect.orElseSucceed(() => false),
-          )))
-          ? inheritedOptions
-          : withoutAgentModePicks(
-              inheritedOptions,
-              providerOptionDescriptors(
-                (yield* providerRegistry.getProviders).find(
-                  (provider) => provider.instanceId === instanceId,
+      const named = input.auto === undefined ? yield* readAutoTarget(target) : null;
+      const auto =
+        named?.request === "default" &&
+        !(yield* autoProvider.isAgentDefault({
+          projectId: parent.thread.projectId,
+          parentThreadId: parent.thread.id,
+        }))
+          ? null
+          : named;
+      const resolveSelection = Effect.gen(function* () {
+        const instanceId =
+          target.driverKind === undefined
+            ? (target.providerInstanceId ?? inherited.instanceId)
+            : yield* resolveRemoteInstance(scope, target.environmentId, {
+                driverKind: target.driverKind,
+                providerInstanceId: target.providerInstanceId,
+                inheritedInstanceId: inherited.instanceId,
+              });
+        const model =
+          target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
+        if (model === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "target_required",
+            message: "Pass target.model from orchestrator_capabilities with this environmentId.",
+          });
+        }
+        const inheritedOptions =
+          instanceId === inherited.instanceId && model === inherited.model
+            ? inherited.options
+            : undefined;
+        // Only full access may pick an agent's own mode there, and the other side cannot see
+        // that this thread already runs in one. Below that the task starts in the agent's default.
+        const options =
+          target.options ??
+          (inheritedOptions === undefined ||
+          (parent.thread.runtimeMode === "full-access" &&
+            (yield* links.get(target.environmentId).pipe(
+              Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
+              Effect.orElseSucceed(() => false),
+            )))
+            ? inheritedOptions
+            : withoutAgentModePicks(
+                inheritedOptions,
+                providerOptionDescriptors(
+                  (yield* providerRegistry.getProviders).find(
+                    (provider) => provider.instanceId === instanceId,
+                  ),
                 ),
-              ),
-            ));
+              ));
+        return {
+          instanceId,
+          model,
+          ...(options === undefined ? {} : { options }),
+          ...(input.auto === undefined ? {} : { auto: input.auto }),
+        } satisfies ModelSelection;
+      });
+      // That machine's accounts may differ, so it picks for itself.
+      const pickThere = Effect.gen(function* () {
+        const driver = (yield* providerRegistry.getProviders).find(
+          ({ instanceId }) => instanceId === inherited.instanceId,
+        )?.driver;
+        const without = inherited.auto?.without ?? (driver && { driver, model: inherited.model });
+        const level = auto?.level ?? autoLevelOf(inherited) ?? "medium";
+        return {
+          instanceId: AUTO_PROVIDER_INSTANCE_ID,
+          model: AUTO_PROVIDER_MODEL,
+          options: [{ id: "effort", value: level }],
+          auto: { level, request: auto?.request ?? "auto", ...(without ? { without } : {}) },
+        } satisfies ModelSelection;
+      });
       // Modes asked for are checked against this thread. Omitted ones are left
       // to the other side, which inherits this thread's modes capped by the
       // link's access, so a narrower link still takes the task.
@@ -463,40 +508,49 @@ const make = Effect.gen(function* () {
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
-      const launched = yield* forwarding
-        .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
-          projectId,
-          title,
-          modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
-          ...(runtimeMode === undefined ? {} : { runtimeMode }),
-          ...(interactionMode === undefined ? {} : { interactionMode }),
-          // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
-          ...(input.isolation === "worktree"
-            ? { workspaceStrategy: { type: "worktree" as const, startFromOrigin: true } }
-            : {}),
-          message: task,
-          clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
-          // The thread there shows it is this thread's subagent, with a way back.
-          delegatedFrom: {
-            environmentId: hereId,
-            threadId: parent.thread.id,
-            title: parent.thread.title,
-          },
-        })
-        .pipe(
-          Effect.catchIf(
-            (error) =>
-              input.isolation === "worktree" &&
-              error.code === "invalid_request" &&
-              error.message.includes("baseRef"),
-            () =>
-              new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message:
-                  'This linked environment does not yet support isolation "worktree" on delegate_task. Update the peer, omit isolation, or use t3_thread_launch with environmentId and an explicit workspaceStrategy.baseRef.',
-              }),
-          ),
-        );
+      const launch = (modelSelection: ModelSelection) =>
+        forwarding
+          .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
+            projectId,
+            title,
+            modelSelection,
+            ...(runtimeMode === undefined ? {} : { runtimeMode }),
+            ...(interactionMode === undefined ? {} : { interactionMode }),
+            // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
+            ...(input.isolation === "worktree"
+              ? { workspaceStrategy: { type: "worktree" as const, startFromOrigin: true } }
+              : {}),
+            message: task,
+            clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
+            // The thread there shows it is this thread's subagent, with a way back.
+            delegatedFrom: {
+              environmentId: hereId,
+              threadId: parent.thread.id,
+              title: parent.thread.title,
+            },
+          })
+          .pipe(
+            Effect.catchIf(
+              (error) =>
+                input.isolation === "worktree" &&
+                error.code === "invalid_request" &&
+                error.message.includes("baseRef"),
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message:
+                    'This linked environment does not yet support isolation "worktree" on delegate_task. Update the peer, omit isolation, or use t3_thread_launch with environmentId and an explicit workspaceStrategy.baseRef.',
+                }),
+            ),
+          );
+      const launched = yield* auto === null
+        ? Effect.flatMap(resolveSelection, launch)
+        : Effect.flatMap(pickThere, launch).pipe(
+            Effect.catchIf(
+              (error) => auto.request === "default" && error.code === "provider_unavailable",
+              () => Effect.flatMap(resolveSelection, launch),
+            ),
+          );
       const link = yield* links.get(target.environmentId).pipe(
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),

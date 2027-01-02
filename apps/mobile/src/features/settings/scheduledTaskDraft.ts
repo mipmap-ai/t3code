@@ -29,12 +29,14 @@ import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,
 } from "@t3tools/shared/projectSettings";
+import { offeredModelSelection } from "@t3tools/client-runtime/auto-provider";
 import {
   buildModelOptions,
   resolveDefaultableModelSelection,
   resolveNewTaskModelSelection,
 } from "../../lib/modelOptions";
 
+/** Bots start on the config without Auto, as they always name their model. */
 export function scheduledTaskDefaultModel(
   config: ServerConfig | null,
   project: (LegacyProjectSettingsFields & { readonly id: ProjectId }) | null,
@@ -43,8 +45,16 @@ export function scheduledTaskDefaultModel(
   const configured = resolveProjectSettings(settings, project?.id ?? null, project).settings
     .defaultModelSelection;
   const projectDefaultSelection =
-    resolveDefaultableModelSelection(config, configured, project?.id ?? null) ??
-    resolveDefaultableModelSelection(config, settings.defaultModelSelection, project?.id ?? null);
+    resolveDefaultableModelSelection(
+      config,
+      offeredModelSelection(config, configured),
+      project?.id ?? null,
+    ) ??
+    resolveDefaultableModelSelection(
+      config,
+      offeredModelSelection(config, settings.defaultModelSelection),
+      project?.id ?? null,
+    );
   return resolveNewTaskModelSelection({
     draftSelection: null,
     projectDefaultSelection,

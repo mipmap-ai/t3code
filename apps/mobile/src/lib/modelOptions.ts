@@ -18,6 +18,7 @@ import {
   isProviderDriverKind,
   resolveReportedProviderEnabled,
 } from "@t3tools/contracts";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { normalizeSelectionOptions } from "@t3tools/shared/model";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
@@ -301,7 +302,8 @@ export function resolveNewTaskModelSelection(input: {
     input.projectDefaultSelection ??
     input.stickySelection ??
     input.modelOptions.find((option) => option.isDefault && !option.isUnavailable)?.selection ??
-    input.modelOptions.find((option) => !option.isUnavailable)?.selection ??
+    input.modelOptions.find((option) => !option.isUnavailable && !isAutoSelection(option.selection))
+      ?.selection ??
     null
   );
 }
@@ -332,8 +334,9 @@ export function withStoredThreadModelOptions(
   const pick =
     !selection.options?.length &&
     selection.instanceId === stored.instanceId &&
-    selection.model === stored.model
-      ? stored
+    selection.model === stored.model &&
+    stored.options
+      ? { ...selection, options: stored.options }
       : selection;
   return normalizeSelectionOptions(pick, option.providerDriver, option.capabilities);
 }
@@ -396,6 +399,8 @@ function computeModelOptions(
   );
   const matchesLockedProvider = (provider: T3ServerConfig["providers"][number]) => {
     if (providerInstanceId === undefined || provider.instanceId === providerInstanceId) return true;
+    // A thread already on Auto can still change its level.
+    if (isAutoSelection(provider)) return isAutoSelection(fallbackModelSelection);
     if (!lockedProvider || provider.driver !== lockedProvider.driver) return false;
     const groupKey = lockedProvider.continuation?.groupKey;
     if (groupKey) return provider.continuation?.groupKey === groupKey;

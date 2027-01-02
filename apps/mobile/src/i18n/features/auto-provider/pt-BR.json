@@ -1,0 +1,4 @@
+{
+  "4df51cc126245cd1": "Agentes que iniciam outros agentes sem indicar um modelo usam o Auto, que escolhe a assinatura com mais uso semanal disponível. Desative para manter o modelo da thread que os iniciou.",
+  "4e291371cf117965": "Auto para agentes"
+}

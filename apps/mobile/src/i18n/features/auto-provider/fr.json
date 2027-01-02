@@ -1,0 +1,4 @@
+{
+  "4df51cc126245cd1": "Les agents qui lancent d’autres agents sans préciser de modèle utilisent Auto, qui choisit l’abonnement avec le plus d’utilisation hebdomadaire disponible. Désactivez cette option pour conserver le modèle du fil qui les a lancés.",
+  "4e291371cf117965": "Auto pour les agents"
+}

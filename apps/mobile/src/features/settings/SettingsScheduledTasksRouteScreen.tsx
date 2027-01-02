@@ -1,4 +1,8 @@
 import { getMessages, msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
+import {
+  requestedModelSelection,
+  serverConfigWithAuto,
+} from "@t3tools/client-runtime/auto-provider";
 import { formatBotEventDelay } from "@t3tools/client-runtime/bot-trigger-draft";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { weekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
@@ -794,9 +798,11 @@ function TaskForm({
   const destinationLabel = useScheduledTaskDestinationLabel(environmentId, draft.threadId);
   const boundThread = useScheduledTaskThread(environmentId, draft.threadId);
   // Bound runs use the thread's current model, so the locked row shows that one.
-  const shownSelection =
+  const savedSelection =
     draft.threadId === null ? draft.modelSelection : (boundThread?.modelSelection ?? null);
-  const modelOptions = buildModelOptions(config, null, undefined, draft.projectId);
+  const pickerConfig = serverConfigWithAuto(config, savedSelection);
+  const shownSelection = savedSelection && requestedModelSelection(pickerConfig, savedSelection);
+  const modelOptions = buildModelOptions(pickerConfig, null, undefined, draft.projectId);
   // Existing webhook tasks keep the option so they can still switch to a timer.
   const webhookDenial = managedCapabilityDenial(config?.managedPolicy, "webhookTasks", m);
   const canOperate = useAtomValue(
@@ -1052,7 +1058,7 @@ function TaskForm({
               const project = projects.find((item) => item.id === id);
               if (!project) return;
               setEnvironmentDraft((current) => {
-                const selectedProvider = config?.providers.find(
+                const selectedProvider = pickerConfig?.providers.find(
                   (provider) => provider.instanceId === current.modelSelection?.instanceId,
                 );
                 const keepsExplicitModel =
@@ -1074,7 +1080,10 @@ function TaskForm({
                   ...changeDraftProject(current, project.id),
                   modelSelection: keepsExplicitModel
                     ? current.modelSelection
-                    : scheduledTaskDefaultModel(config, project),
+                    : scheduledTaskDefaultModel(
+                        serverConfigWithAuto(config, config?.settings.defaultModelSelection),
+                        project,
+                      ),
                   modelSelectionIsExplicit: keepsExplicitModel,
                 };
               });

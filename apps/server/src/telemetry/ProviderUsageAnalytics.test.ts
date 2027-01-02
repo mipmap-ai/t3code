@@ -1,13 +1,17 @@
 import {
   NodeId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  ThreadId,
+  UsageLimitSourceId,
   type OrchestrationV2ProviderTurn,
   type ServerProvider,
   type TurnTokenUsage,
+  type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
@@ -16,8 +20,10 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 import {
@@ -47,8 +53,30 @@ const makeServerProvider = (driver: string, models: ReadonlyArray<string>): Serv
   skills: [],
 });
 
+const limits = (
+  kind: "session" | "weekly",
+  resetsAt: string,
+): NonNullable<ServerProvider["usageLimits"]> => ({
+  checkedAt: "1970-01-01T00:00:00.000Z",
+  windows: [{ id: kind, kind, label: kind, usedPercent: 100, resetsAt }],
+});
+
 const providers: ReadonlyArray<ServerProvider> = [
-  makeServerProvider("codex", ["gpt-6-sol"]),
+  {
+    ...makeServerProvider("codex", ["gpt-6-sol"]),
+    // A week that ends within five hours is still the weekly limit.
+    usageLimits: {
+      checkedAt: "1970-01-01T00:00:00.000Z",
+      windows: [
+        ...limits("weekly", "1970-01-01T02:00:30.000Z").windows,
+        // Another model's limit with the same reset did not end the run.
+        {
+          ...limits("session", "1970-01-01T02:00:00.000Z").windows[0]!,
+          modelIds: ["gpt-6-luna"],
+        },
+      ],
+    },
+  },
   makeServerProvider("claudeAgent", ["claude-opus-5-5"]),
 ];
 const label = (driver: string, model: string) => modelLabel(providers, driver, model);
@@ -103,6 +131,21 @@ const settled = (runId: string) => ({
   childrenRunning: false,
 });
 
+/** Another login, whose own limit says nothing about a run here. */
+const hub: UsageLimitSourceSnapshot = {
+  id: UsageLimitSourceId.make("hub"),
+  label: "Hub",
+  kind: "cliproxy",
+  checkedAt: "1970-01-01T00:00:00.000Z",
+  accounts: [
+    {
+      id: "account",
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: limits("session", "1970-01-01T02:00:00.000Z"),
+    },
+  ],
+};
+
 describe("provider usage reporting", () => {
   it.effect(
     "records one request across a continuation, a child, a replay, and a late child",
@@ -124,6 +167,12 @@ describe("provider usage reporting", () => {
                 recordOwners: () => Effect.void,
               }),
             ),
+            Layer.succeed(UsageLimitSources.UsageLimitSources, {
+              current: Effect.succeed([hub]),
+              streamChanges: Stream.empty,
+              refresh: Effect.void,
+              consumeResetCredit: () => Effect.die("unused"),
+            }),
             Layer.effect(
               ProviderRegistry.ProviderRegistry,
               Effect.map(ProviderRegistry.ProviderRegistry, (base) =>
@@ -149,7 +198,14 @@ describe("provider usage reporting", () => {
           VALUES ('bot.run.requested:m',1,'bot.run.requested','2026-12-20','2026-12-20','private-bot','private-bot','{"triggerType":"interval","botModelRole":"secondary","botFallbackReason":"usage_limited"}'),
                  ('bot.run.requested:m-b',1,'bot.run.requested','2026-12-20','2026-12-20','private-bot','private-bot','{"triggerType":null,"botModelRole":"primary","botFallbackReason":null}')`;
         const root = context("run-a", "initial");
-        yield* analytics.runStarted({ runId: RunId.make("run-a"), driver: "codex", context: root });
+        yield* analytics.runStarted({
+          runId: RunId.make("run-a"),
+          threadId: ThreadId.make("t"),
+          projectId: ProjectId.make("p"),
+          isFirstRun: true,
+          driver: "codex",
+          context: root,
+        });
         const first = { driver: "codex", context: root };
         const firstTurn = turn("root", complete(100, 10, { models: ["gpt-6-sol"] }));
         yield* analytics.turnCompleted({ ...first, providerTurn: firstTurn });
@@ -171,12 +227,36 @@ describe("provider usage reporting", () => {
           providerTurn: turn("late-child", complete(7, 1)),
         });
         yield* analytics.runSettled(settled("run-a"));
+        const followUp = context("run-b", "initial");
         yield* analytics.runStarted({
           runId: RunId.make("run-b"),
+          threadId: ThreadId.make("t-b"),
+          projectId: ProjectId.make("p"),
+          isFirstRun: false,
           driver: "codex",
-          context: context("run-b", "initial"),
+          context: {
+            ...followUp,
+            modelSelection: {
+              ...followUp.modelSelection,
+              auto: {
+                level: "high",
+                request: "default",
+                without: { driver: ProviderDriverKind.make("claudeAgent"), model: "private-model" },
+              },
+            },
+          },
         });
-        yield* analytics.runSettled(settled("run-b"));
+        yield* analytics.runSettled({
+          ...settled("run-b"),
+          status: "failed",
+          failure: {
+            class: "usage_limit",
+            message: "private limit text",
+            code: null,
+            retryable: null,
+            resetAt: "1970-01-01T02:00:00.000Z",
+          },
+        });
 
         yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
           VALUES ('wake','t',2,'codex','completed','2026-12-20','{"userMessageId":"monitor"}'),
@@ -221,6 +301,9 @@ describe("provider usage reporting", () => {
           requestKind: "user",
           terminalStatus: "completed",
           lifecycleObserved: true,
+          limitHit: "none",
+          selection: "explicit",
+          source: "own",
           model: "gpt-6-sol",
           effort: "xhigh",
           serviceTier: "fast",
@@ -250,6 +333,12 @@ describe("provider usage reporting", () => {
         expect(requests[1]?.[1]).toMatchObject({
           providerTurns: 0,
           usageStatus: "unavailable",
+          limitHit: "weekly",
+          selection: "default",
+          autoLevel: "high",
+          autoReason: "stayed_put",
+          withoutProvider: "claudeAgent",
+          withoutModel: "custom:claudeAgent",
           botId: hashTelemetryId("private-bot"),
           botModelRole: "primary",
         });

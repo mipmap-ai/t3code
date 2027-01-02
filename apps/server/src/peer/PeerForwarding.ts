@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  ModelSelection,
   OrchestratorMcpFailure,
   type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
@@ -11,6 +12,7 @@ import {
   type PeerLinkError,
   RuntimeMode,
 } from "@t3tools/contracts";
+import { agentAutoSelection, autoLevelOf, isAutoSelection } from "@t3tools/shared/autoProvider";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -33,6 +35,7 @@ import {
   validateThreadWaitTimeoutMs,
 } from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 
@@ -94,6 +97,7 @@ export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
 export const AUTO_ENVIRONMENT = EnvironmentId.make("auto");
 
 const isRuntimeMode = Schema.is(RuntimeMode);
+const isModelSelection = Schema.is(ModelSelection);
 
 const linkStorageFailure = (error: PeerLinkError) =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
@@ -122,6 +126,7 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const crypto = yield* Digest.Digest;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const autoProvider = yield* AutoProvider.AutoProvider;
 
   /**
    * The caller's own limits and thread, which travel with every forwarded call: the peer sees only the
@@ -169,6 +174,22 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /** An older machine would start the thread on a provider it does not have. */
+  const assertOffersAuto = Effect.fn("PeerForwarding.assertOffersAuto")(function* (
+    environmentId: EnvironmentId,
+    selection: unknown,
+  ) {
+    if (!isModelSelection(selection) || !isAutoSelection(selection)) return;
+    const { link, capabilities } = yield* links
+      .resolve(environmentId)
+      .pipe(Effect.mapError(linkStorageFailure));
+    if (capabilities.autoProvider === true) return;
+    return yield* new OrchestratorMcpFailure({
+      code: "provider_unavailable",
+      message: `"${link.label}" runs a version of T3 Code without Auto. Name a provider and model, or update it.`,
+    });
+  });
+
   /** Tool and contract schemas are plain data: they encode and decode without services. */
   const forward = Effect.fn("PeerForwarding.forward")(function* <A>(
     scope: Scope,
@@ -185,6 +206,7 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
     const { environmentId: _target, ...args } = encoded;
     yield* assertWithinLinkAccess(environmentId, args.runtimeMode);
+    yield* assertOffersAuto(environmentId, args.modelSelection);
     // A pending upload lives here, so it cannot go with the call.
     if (Array.isArray(args.attachments) && args.attachments.length > 0) {
       return yield* new OrchestratorMcpFailure({
@@ -280,6 +302,49 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
+  const namesNoModel = (toolName: string, params: unknown) => {
+    const { modelSelection, resolvedRoute } = params as Readonly<Record<string, unknown>>;
+    return (
+      toolName === "t3_thread_launch" && modelSelection === undefined && resolvedRoute === undefined
+    );
+  };
+
+  /** What a launch that names no model sends, so the other machine picks. Null when it inherits there. */
+  const defaultLaunchSelection = Effect.fn("PeerForwarding.defaultLaunchSelection")(function* (
+    scope: Scope,
+    environmentId: EnvironmentId,
+  ) {
+    const { caller } = yield* forwardingCaller(scope);
+    if (caller === undefined) return null;
+    const isDefault = yield* autoProvider.isAgentDefault({
+      projectId: caller.projectId,
+      parentThreadId: caller.id,
+    });
+    if (!isDefault) return null;
+    const offersAuto = yield* links.resolve(environmentId).pipe(
+      Effect.map(({ capabilities }) => capabilities.autoProvider === true),
+      Effect.orElseSucceed(() => false),
+    );
+    return offersAuto ? agentAutoSelection(autoLevelOf(caller.modelSelection) ?? "medium") : null;
+  });
+
+  const launchOnAuto = <A>(
+    scope: Scope,
+    environmentId: EnvironmentId,
+    params: unknown,
+    launch: (params: unknown) => Effect.Effect<A, OrchestratorMcpFailure>,
+  ) =>
+    Effect.flatMap(defaultLaunchSelection(scope, environmentId), (modelSelection) =>
+      modelSelection === null
+        ? launch(params)
+        : launch({ ...(params as object), modelSelection }).pipe(
+            Effect.catchIf(
+              ({ code }) => code === "provider_unavailable",
+              () => launch(params),
+            ),
+          ),
+    );
+
   const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
     const forwardTool = (
       args: unknown,
@@ -299,7 +364,9 @@ const make = Effect.gen(function* () {
           ),
         ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
       : newest === undefined
-        ? forwardTool(params)
+        ? namesNoModel(tool.name, params)
+          ? launchOnAuto(scope, environmentId, params, forwardTool)
+          : forwardTool(params)
         : readNewestOrRetry(forwardTool, newest, params);
     return Effect.andThen(requireEnabled, forwarded);
   };

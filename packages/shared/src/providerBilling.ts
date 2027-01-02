@@ -20,6 +20,13 @@ const SIGN_IN_BILLING: ReadonlyMap<string | undefined, ProviderBilling> = new Ma
   ["agent-platform", "pay-per-use"],
 ]);
 
+// A hub holds these only as subscription sign-ins, so leaving their usage unread hides no billing.
+const SUBSCRIPTION_ONLY_HUB_PROVIDERS: ReadonlySet<string> = new Set([
+  "antigravity",
+  "kimi",
+  "kimi-ai",
+]);
+
 /** How a run on an instance is paid for, or null when what it reports does not tell. */
 export function billingOf(
   provider: ServerProvider,
@@ -30,7 +37,11 @@ export function billingOf(
   if (endpoint !== undefined || type === "customEndpoint") {
     // Every account a hub lists is a sign-in with a plan. An unread one may be anything.
     const hubs = instanceHubs(provider, sources);
-    const readable = hubs.every((hub) => !hub.error && !hub.unreadProviders?.length);
+    const readable = hubs.every(
+      (hub) =>
+        !hub.error &&
+        !hub.unreadProviders?.some((name) => !SUBSCRIPTION_ONLY_HUB_PROVIDERS.has(name)),
+    );
     const accounts = hubs.flatMap((hub) => hub.accounts);
     return readable && accounts.some(hubRoutes(hubs, provider.driver, model ?? null))
       ? "subscription"

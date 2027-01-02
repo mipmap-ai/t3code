@@ -1,4 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import {
+  pickedModelSelection,
+  savedModelSelection,
+  requestedModelSelection,
+  serverConfigWithAuto,
+} from "@t3tools/client-runtime/auto-provider";
 import { rankModelPickerSearch } from "@t3tools/client-runtime/model-search";
 import { isReasoningSelect } from "@t3tools/client-runtime/model-traits";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -11,8 +17,10 @@ import {
   type ProjectId,
   type ProviderOptionDescriptor,
   type RuntimeMode,
+  type ServerConfig,
   type ThreadId,
 } from "@t3tools/contracts";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import {
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
@@ -88,6 +96,8 @@ export type DraftModelPickerTarget = {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
   readonly selection: ModelSelection | null;
+  /** Lists Auto. Bots leave it out, as they always name their model. */
+  readonly offersAuto?: boolean;
   readonly runtimeMode: RuntimeMode;
   readonly onSelectModel: (selection: ModelSelection) => void;
   readonly onUpdateRuntimeMode: (runtimeMode: RuntimeMode) => void;
@@ -132,7 +142,7 @@ export function useThreadPicks(ref: ThreadRef | null) {
       ? environmentProjects.projectAtom({ environmentId: ref.environmentId, projectId })
       : NO_PROJECT,
   );
-  const selection: ModelSelection | null =
+  const requested: ModelSelection | null =
     settings.modelSelection ??
     (shell
       ? resolveUnstartedThreadModelSelection(shell, config?.providers ?? [], () =>
@@ -140,10 +150,16 @@ export function useThreadPicks(ref: ThreadRef | null) {
         )
       : null) ??
     (draftProjectId ? defaultNewThreadModel(config, project) : null);
+  // Auto chooses when the message is sent. Until then skills, commands and limits follow the
+  // thread's model, or a new thread's default provider.
+  const selection = isAutoSelection(requested)
+    ? (shell?.modelSelection ?? firstModel(buildModelOptions(config, null, projectId)))
+    : requested;
   const options = buildModelOptions(config, selection, projectId);
   const current = findModelOption(config, options, selection);
   return {
     config,
+    requested,
     hasThread: shell !== null,
     projectId,
     options,
@@ -155,14 +171,36 @@ export function useThreadPicks(ref: ThreadRef | null) {
       (draftProjectId ? defaultNewThreadRuntimeMode(config, project) : "full-access"),
   };
 }
+const firstModel = (options: ReadonlyArray<ModelOption>) =>
+  (options.find((option) => option.isDefault) ?? options[0])?.selection ?? null;
 const NO_SHELL = Atom.make(null);
 const NO_PROJECT = Atom.make(null);
 const NO_SETTINGS = Atom.make<ComposerSettings>({});
 
+/** The rows a picker lists and the one it shows as chosen, with Auto among them. */
+function pickerModels(
+  baseConfig: ServerConfig | null,
+  requested: ModelSelection | null,
+  projectId: ProjectId | null,
+) {
+  const config = serverConfigWithAuto(baseConfig, requested);
+  return concreteModels(config, requested && requestedModelSelection(config, requested), projectId);
+}
+
+function concreteModels(
+  config: ServerConfig | null,
+  selection: ModelSelection | null,
+  projectId: ProjectId | null,
+) {
+  const options = buildModelOptions(config, selection, projectId);
+  return { options, selection, current: findModelOption(config, options, selection) };
+}
+
 /** What the composer chip shows: the model's short name and its reasoning effort. */
 export function useModelSummary(ref: ThreadRef) {
   const m = useMessages();
-  const { current, selection } = useThreadPicks(ref);
+  const picks = useThreadPicks(ref);
+  const { current, selection } = pickerModels(picks.config, picks.requested, picks.projectId);
   const effort = optionDescriptors(current, selection).find(isReasoningSelect);
   return {
     driver: current?.driver ?? null,
@@ -365,16 +403,18 @@ function ModelRowView(props: MainRowMap["model"]) {
           <View layout={{ flexGrow: 1 }} />
           {props.selected ? <Icon name="checkmark" size={17} color={theme.icon} /> : null}
         </Pressable>
-        <Pressable
-          onPress={() => actions?.current.toggleFavorite(props.option)}
-          layout={{ width: 44, height: 44, justifyContent: "center", alignItems: "center" }}
-        >
-          <Icon
-            name={props.favorite ? "star.fill" : "star"}
-            size={18}
-            color={props.favorite ? theme.icon : theme.iconSubtle}
-          />
-        </Pressable>
+        {isAutoSelection(props.option.selection) ? null : (
+          <Pressable
+            onPress={() => actions?.current.toggleFavorite(props.option)}
+            layout={{ width: 44, height: 44, justifyContent: "center", alignItems: "center" }}
+          >
+            <Icon
+              name={props.favorite ? "star.fill" : "star"}
+              size={18}
+              color={props.favorite ? theme.icon : theme.iconSubtle}
+            />
+          </Pressable>
+        )}
       </View>
     </View>
   );
@@ -643,16 +683,19 @@ function ModelPickerContent() {
   const draftConfig = useAtomValue(
     serverEnvironment.configValueAtom(draftTarget?.environmentId ?? null),
   );
-  const draftOptions = draftTarget
-    ? buildModelOptions(draftConfig, draftTarget.selection, draftTarget.projectId)
-    : [];
-  const draftCurrent = draftTarget
-    ? findModelOption(draftConfig, draftOptions, draftTarget.selection)
-    : null;
   const config = draftTarget ? draftConfig : threadPicks.config;
-  const options = draftTarget ? draftOptions : threadPicks.options;
-  const selection = draftTarget ? draftTarget.selection : threadPicks.selection;
-  const current = draftTarget ? draftCurrent : threadPicks.current;
+  const requested = draftTarget ? draftTarget.selection : threadPicks.requested;
+  const projectId = draftTarget ? draftTarget.projectId : threadPicks.projectId;
+  const { options, selection, current } =
+    draftTarget && !draftTarget.offersAuto
+      ? concreteModels(config, requested, projectId)
+      : pickerModels(config, requested, projectId);
+  // Access follows the model a thread on Auto runs on now.
+  const running = isAutoSelection(selection)
+    ? threadPicks.hasThread
+      ? threadPicks.current
+      : null
+    : current;
   const runtimeMode = draftTarget ? draftTarget.runtimeMode : threadPicks.runtimeMode;
 
   const favorites = resolveModelPreferences(config?.settings ?? DEFAULT_SERVER_SETTINGS).favorites;
@@ -663,7 +706,10 @@ function ModelPickerContent() {
       (favorite) => `${favorite.provider}:${resolveModelFavoriteSlug(providers, favorite)}`,
     ),
   );
-  const groups = groupByProvider(options);
+  // Auto has no tab of its own; it leads Favorites.
+  const groups = groupByProvider(options.filter((option) => !isAutoSelection(option.selection)));
+  const isFavorite = (option: ModelOption) =>
+    isAutoSelection(option.selection) || favoriteKeys.has(option.key);
   const validRailChoice =
     railChoice !== null &&
     (railChoice === "favorites" || groups.some((group) => group.providerKey === railChoice))
@@ -671,14 +717,13 @@ function ModelPickerContent() {
       : null;
   const rail: Rail =
     validRailChoice ??
-    (favoriteKeys.size > 0
+    (favoriteKeys.size > 0 || isAutoSelection(selection)
       ? "favorites"
       : (current?.providerKey ?? groups[0]?.providerKey ?? "favorites"));
   const searching = query.trim().length > 0;
   const inRail = options.filter(
     (option) =>
-      searching ||
-      (rail === "favorites" ? favoriteKeys.has(option.key) : option.providerKey === rail),
+      searching || (rail === "favorites" ? isFavorite(option) : option.providerKey === rail),
   );
   // As on web, a provider lists its older models last, behind "Show more"; a favorite is never
   // older, the selected model always shows, and search and Favorites stay flat.
@@ -705,8 +750,8 @@ function ModelPickerContent() {
   const descriptors = optionDescriptors(current, selection);
   const runtimeModes = RUNTIME_MODE_CHOICES.filter(
     (choice) =>
-      (current?.supportedRuntimeModes === undefined ||
-        current.supportedRuntimeModes.includes(choice.mode)) &&
+      (running?.supportedRuntimeModes === undefined ||
+        running.supportedRuntimeModes.includes(choice.mode)) &&
       (managedRuntimeModeDenial(config?.managedPolicy, choice.mode) === undefined ||
         choice.mode === runtimeMode),
   );
@@ -723,8 +768,9 @@ function ModelPickerContent() {
     const applySelection = (next: ModelSelection) => {
       if (target === null) return;
       if (isDraftTarget(target)) {
-        appAtomRegistry.set(targetAtom, { ...target, selection: next });
-        target.onSelectModel(next);
+        const saved = savedModelSelection(next, target.selection, providers);
+        appAtomRegistry.set(targetAtom, { ...target, selection: saved });
+        target.onSelectModel(saved);
       } else {
         selectThreadModel(target, next);
       }
@@ -734,7 +780,11 @@ function ModelPickerContent() {
       selectModel: (key) => {
         const option = options.find((candidate) => candidate.key === key);
         if (!option || target === null) return;
-        if (key !== current?.key) applySelection(option.selection);
+        if (key !== current?.key) {
+          applySelection(
+            draftTarget ? option.selection : pickedModelSelection(option.selection, selection),
+          );
+        }
         uikit().dismissSheet();
       },
       toggleLegacy: (providerKey) => {

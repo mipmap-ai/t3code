@@ -805,6 +805,7 @@ export const layer: Layer.Layer<
           status,
           completedAt: now,
           childrenRunning: false,
+          failure: item.type === "error" ? item.failure : null,
         });
         return "settled" as const;
       },

@@ -36,6 +36,7 @@ import {
   backgroundWorkHoldsCompletion,
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
@@ -108,11 +109,27 @@ const wrap = (cause: unknown) =>
     ? cause
     : new ScheduledTaskError({ message: "Could not process Bot request.", cause });
 
+/** A Bot keeps the model it was tested on, so one made from an Auto thread keeps only the model. */
+const ownModel = ({ auto: _, ...selection }: ModelSelection): ModelSelection => selection;
+
 function normalizeBot(bot: UltraBot): UltraBot {
-  if (bot.skills === undefined) return bot;
+  const named = {
+    ...bot,
+    modelSelection: ownModel(bot.modelSelection),
+    ...(bot.fallbackModelSelection
+      ? { fallbackModelSelection: ownModel(bot.fallbackModelSelection) }
+      : {}),
+  };
+  if (bot.skills === undefined) return named;
   const uniqueSkills = [...new Set(bot.skills.map((skill) => skill.trim()).filter(Boolean))];
-  return { ...bot, skills: uniqueSkills };
+  return { ...named, skills: uniqueSkills };
 }
+
+const refuseAuto = (bot: UltraBot) =>
+  isAutoSelection(bot.modelSelection) ||
+  (bot.fallbackModelSelection && isAutoSelection(bot.fallbackModelSelection))
+    ? error("Bots can't use Auto. Choose a model for this Bot.")
+    : Effect.void;
 
 /** Stores no fallback as an absent field, so clearing one restores the Bot's earlier definition. */
 function withFallbackModel(
@@ -1435,6 +1452,7 @@ export const makeBots = Effect.gen(function* () {
       });
       if (cloudBotError !== null) return yield* error(cloudBotError);
     }
+    yield* refuseAuto(effectiveBot);
     const definition = yield* encodeBot(effectiveBot);
     const encodedModel = yield* encodeModel(effectiveBot.modelSelection);
     const binding =
@@ -1622,6 +1640,7 @@ export const makeBots = Effect.gen(function* () {
       return yield* error("Bot already exists.");
     if ((yield* sql`SELECT 1 FROM ultra_bot_runs WHERE bot_id=${bot.id} LIMIT 1`).length)
       return yield* error("Bot ID already used.");
+    yield* refuseAuto(bot);
     const stored = withFallbackModel(bot, bot.fallbackModelSelection);
     const definition = yield* encodeBot(stored);
     yield* sql`INSERT INTO ultra_bots(id,definition) VALUES(${bot.id},${definition})`;

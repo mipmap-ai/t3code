@@ -1,0 +1,5 @@
+{
+  "4df51cc126245cd1": "Agenci, którzy uruchamiają innych agentów bez podania modelu, używają opcji Auto. Wybiera ona subskrypcję z największym zapasem tygodniowego użycia. Wyłącz, aby zachować model wątku, który ich uruchomił.",
+  "4e291371cf117965": "Auto dla agentów",
+  "e65d1064d1a16be4": "równoważenie tygodniowe użycie dostawca podagent delegowanie domyślny model"
+}

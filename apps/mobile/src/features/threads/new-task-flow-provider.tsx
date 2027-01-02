@@ -10,7 +10,9 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { serverEnvironment } from "../../state/server";
 import { ActiveNewTaskContext, ActiveNewTaskEnvironmentContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
+import { pickedModelSelection, serverConfigWithAuto } from "@t3tools/client-runtime/auto-provider";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { isAutoSelection } from "@t3tools/shared/autoProvider";
 import { mSource, msg, useMessages } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { normalizeSelectionOptions, trimMessageText } from "@t3tools/shared/model";
@@ -498,9 +500,11 @@ export function NewTaskFlowProvider(
     (workspaceMode === "worktree"
       ? selectedProject?.workspaceRoot
       : (selectedWorktreePath ?? selectedProject?.workspaceRoot)) || null;
-  const selectedEnvironmentServerConfig = serverConfigForCwd(
-    projectDefaults.serverConfig,
-    workspaceCwd,
+  const selectedEnvironmentServerConfig = serverConfigWithAuto(
+    serverConfigForCwd(projectDefaults.serverConfig, workspaceCwd),
+    selectedProjectDraft.modelSelection ??
+      projectSettings.settings.defaultModelSelection ??
+      storedStickyModelSelection,
   );
   // Keep the user's explicit choice separate from the resolved display value:
   // only the explicit flag is ever written back to the draft, so the resolved
@@ -574,9 +578,18 @@ export function NewTaskFlowProvider(
         option.selection.instanceId === selectedModel.instanceId &&
         option.selection.model === selectedModel.model,
     ) ?? null;
+  // Auto has no skills or commands of its own, so the composer offers the default provider's.
+  const composerModel = isAutoSelection(selectedModel)
+    ? resolveNewTaskModelSelection({
+        draftSelection: null,
+        projectDefaultSelection: null,
+        stickySelection: null,
+        modelOptions,
+      })
+    : selectedModel;
   const selectedProviderStatus =
     selectedEnvironmentServerConfig?.providers.find(
-      (provider) => provider.instanceId === selectedModel?.instanceId,
+      (provider) => provider.instanceId === composerModel?.instanceId,
     ) ?? null;
   const setSelectedModelKey = (
     key: string | null,
@@ -589,10 +602,13 @@ export function NewTaskFlowProvider(
     if (!option) {
       return;
     }
-    const selection = normalizeSelectionOptions(
-      options ? { ...option.selection, options } : withRememberedModelOptions(option.selection),
-      option.providerDriver,
-      option.capabilities,
+    const selection = pickedModelSelection(
+      normalizeSelectionOptions(
+        options ? { ...option.selection, options } : withRememberedModelOptions(option.selection),
+        option.providerDriver,
+        option.capabilities,
+      ),
+      selectedModel,
     );
     rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
     updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });

@@ -6,7 +6,9 @@ import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
+import { autoLevelOf, autoModelSelection, requestedAutoLevel } from "@t3tools/shared/autoProvider";
 import {
+  AUTO_PROVIDER_INSTANCE_ID,
   type EnvironmentId,
   type ModelSelection,
   ProviderInstanceId,
@@ -167,6 +169,32 @@ export function useComposerSelection(input: ComposerSelectionInput) {
         return;
       }
     }
+    const storedDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+    const draft = draftModelSelectionApplies(storedDraft, threadHasStarted(activeThread))
+      ? storedDraft
+      : null;
+    const requested =
+      (draft?.activeProvider ? draft.modelSelectionByProvider[draft.activeProvider] : undefined) ??
+      activeThread.modelSelection;
+    if (instanceId === AUTO_PROVIDER_INSTANCE_ID) {
+      const remembered =
+        useComposerDraftStore.getState().stickyOptionsByModelByProvider[instanceId]?.[model];
+      // Re-picking Auto keeps its level; coming from a model keeps that model's effort.
+      const level =
+        requestedAutoLevel(requested) ??
+        (remembered ? autoLevelOf({ options: remembered }) : null) ??
+        autoLevelOf(requested) ??
+        "medium";
+      const selection = autoModelSelection(level);
+      setComposerDraftModelSelection(composerDraftTarget, selection, {
+        explicit: true,
+        replaceOptions: true,
+      });
+      setStickyComposerModelSelection(selection);
+      if (!isLocalDraftThread) applyThreadModelPick(composerDraftTarget);
+      if (options?.focusComposer !== false) scheduleComposerFocus();
+      return;
+    }
     // The picker lists an unavailable or hidden model only as the active selection, so re-picking keeps it.
     const resolvedModel = resolveAppModelSelectionForInstance(
       instanceId,
@@ -181,10 +209,6 @@ export function useComposerSelection(input: ComposerSelectionInput) {
           activeThread.modelSelection.model === model,
       },
     );
-    const storedDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
-    const draft = draftModelSelectionApplies(storedDraft, threadHasStarted(activeThread))
-      ? storedDraft
-      : null;
     const shownInstanceId =
       draft?.activeProvider ??
       activeRuntime?.providerInstanceId ??
@@ -193,7 +217,9 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection;
     if (
       !resolvedModel ||
-      (instanceId === shownInstanceId &&
+      // On Auto, picking the model it runs on now keeps the thread there.
+      (requestedAutoLevel(requested) === null &&
+        instanceId === shownInstanceId &&
         shownSelection.instanceId === instanceId &&
         shownSelection.model === resolvedModel)
     ) {

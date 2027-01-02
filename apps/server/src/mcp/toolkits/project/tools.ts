@@ -171,7 +171,7 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. `environmentId:'auto'` puts a `scratch` thread or new worktree from origin on the linked or own machine with the most room. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
+    "Top-level thread. Task in `message`. Inherits project and modes (cannot exceed yours). Omit `modelSelection` unless the work needs one. Outside a thread: `projectId` or `scratch`. `environmentId:'auto'` puts a `scratch` thread or new worktree from origin on the linked or own machine with the most room. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpLaunchEnvironmentTarget,
     projectId: Schema.optional(ProjectId),

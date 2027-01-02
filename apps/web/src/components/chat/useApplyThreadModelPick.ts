@@ -7,6 +7,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import {
+  autoModelSelection,
+  isAutoSelection,
+  requestedAutoLevel,
+} from "@t3tools/shared/autoProvider";
 import { useContext } from "react";
 
 import { type ComposerThreadTarget, useComposerDraftStore } from "../../composerDraftStore";
@@ -29,12 +34,18 @@ export function useApplyThreadModelPick() {
     const pick = draft.modelSelectionByProvider[draft.activeProvider];
     const thread = registry.get(environmentThreadShells.threadShellAtom(target));
     if (!pick || !thread || store.draftThreadsByThreadKey[scopedThreadKey(target)]) return;
+    const auto = isAutoSelection(pick);
     // Another instance replaces the live session, which may hold an open question; that pick
-    // still waits for a sent message.
-    if (pick.instanceId !== thread.modelSelection.instanceId) return;
+    // still waits for a sent message. A new level on an Auto thread keeps its instance.
+    if (auto ? !thread.modelSelection.auto : pick.instanceId !== thread.modelSelection.instanceId) {
+      return;
+    }
     const result = await setModelSelection({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId, modelSelection: pick },
+      input: {
+        threadId: target.threadId,
+        modelSelection: auto ? autoModelSelection(requestedAutoLevel(pick) ?? "medium") : pick,
+      },
     });
     if (result._tag === "Success") {
       useComposerDraftStore.getState().releaseModelSelection(target, pick);

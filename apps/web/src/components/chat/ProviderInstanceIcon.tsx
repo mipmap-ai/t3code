@@ -8,7 +8,8 @@ import {
   providerInstanceTabMetrics,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { AUTO_PROVIDER_INSTANCE_ID, ProviderDriverKind } from "@t3tools/contracts";
+import { ScaleIcon } from "lucide-react";
 import {
   AnthropicIcon,
   AntigravityIcon,
@@ -32,6 +33,7 @@ const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
   [ProviderDriverKind.make("codex")]: OpenAI,
   [ProviderDriverKind.make("claudeAgent")]: ClaudeAI,
   [ProviderDriverKind.make("antigravity")]: AntigravityIcon,
+  [ProviderDriverKind.make(AUTO_PROVIDER_INSTANCE_ID)]: ScaleIcon,
   // Text generators, by the service they reach (see textGeneratorBrand).
   [ProviderDriverKind.make("openai")]: OpenAI,
   [ProviderDriverKind.make("anthropic")]: AnthropicIcon,

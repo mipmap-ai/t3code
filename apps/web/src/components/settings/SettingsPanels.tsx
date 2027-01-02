@@ -602,6 +602,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.autoResumeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads
       ? [gt`Resume after usage limits`]
       : []),
+    ...(settings.autoProviderForAgents !== DEFAULT_UNIFIED_SETTINGS.autoProviderForAgents
+      ? [gt`Auto for agents`]
+      : []),
     ...(settings.autopilotMode !== DEFAULT_UNIFIED_SETTINGS.autopilotMode ? [gt`Autopilot`] : []),
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [gt`Snooze until limits reset`]
@@ -810,6 +813,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
       autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
+      autoProviderForAgents: DEFAULT_UNIFIED_SETTINGS.autoProviderForAgents,
       autopilotMode: DEFAULT_UNIFIED_SETTINGS.autopilotMode,
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
@@ -2206,6 +2210,9 @@ export function ThreadsSettingsPanel() {
     (environment?.serverConfig
       ? providersByEnvironment.get(environment.environmentId)
       : undefined) ?? EMPTY_SERVER_PROVIDERS;
+  const offersAutoProvider = connectedEnvironments.some(
+    (target) => target.serverConfig?.environment.capabilities.autoProvider === true,
+  );
   const supportsAutoSettlementScope = connectedEnvironments.every(
     (target) => target.serverConfig?.environment.capabilities.threadAutoSettlementScope === true,
   );
@@ -2354,6 +2361,24 @@ export function ThreadsSettingsPanel() {
         </SettingsSection>
       ) : null}
       <SettingsSection id="usage-limits" title={gt`Usage limits`}>
+        {offersAutoProvider ? (
+          <SettingsRow
+            serverScoped
+            {...setting("auto-provider-for-agents")}
+            description={gt`Agents that start other agents without naming a model use Auto, which picks the subscription with the most weekly usage to spare. Turn this off to keep the model of the thread that started them.`}
+            settingKeys={["autoProviderForAgents"]}
+            control={
+              <ScopedSwitch
+                settingKeys={["autoProviderForAgents"]}
+                checked={settings.autoProviderForAgents}
+                onCheckedChange={(checked) =>
+                  updateSettings({ autoProviderForAgents: Boolean(checked) })
+                }
+                aria-label={gt`Auto for agents`}
+              />
+            }
+          />
+        ) : null}
         <SettingsRow
           serverScoped
           {...setting("auto-resume-limited-threads")}

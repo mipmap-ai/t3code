@@ -1,0 +1,4 @@
+{
+  "4df51cc126245cd1": "Agents that start other agents without naming a model use Auto, which picks the subscription with the most weekly usage to spare. Turn this off to keep the model of the thread that started them.",
+  "4e291371cf117965": "Auto for agents"
+}

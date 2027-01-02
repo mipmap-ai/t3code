@@ -3,6 +3,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  type ModelSelection,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -28,6 +29,7 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
@@ -241,38 +243,48 @@ describe("limitRecoveryCommand arming", () => {
     { cancel: "as its limit lands", cancelStatus: "cancel_requested", resumed: false },
     { cancel: "never", cancelStatus: null, resumed: true },
     { cancel: "never, with an early refill", cancelStatus: null, resumed: true },
+    { cancel: "never, on Auto", cancelStatus: null, resumed: true },
   ] as const)(
     "a delegated child whose task is cancelled $cancel resumes: $resumed",
     ({ cancel, cancelStatus, resumed }) =>
       Effect.gen(function* () {
         const early = cancel === "never, with an early refill";
+        const isAuto = cancel === "never, on Auto";
         let state: AccountReading["state"] = "open";
         const driver = ProviderDriverKind.make("claudeAgent");
         const instanceId = ProviderInstanceId.make("claudeAgent");
-        const modelSelection = { instanceId, model: "claude-test" };
+        const modelSelection: ModelSelection = {
+          instanceId,
+          model: "claude-test",
+          ...(isAuto ? { auto: { level: "medium" } } : {}),
+        };
+        const other = ProviderInstanceId.make("codex");
         const cwd = yield* checkpointWorkspace("task-cancel-usage-limit");
         let limitInFlight: Effect.Effect<void> = Effect.void;
         const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
-        const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
-          instanceId,
-          driver,
-          model: modelSelection.model,
-          cwd,
-          capabilities: ClaudeProviderCapabilities,
-          turns,
-          onInterrupt: () => Effect.suspend(() => limitInFlight),
-        });
+        const adapters = [instanceId, other].map((id) =>
+          McpToolkitSupport.makeScriptedProviderAdapter({
+            instanceId: id,
+            driver: ProviderDriverKind.make(id),
+            model: modelSelection.model,
+            cwd,
+            capabilities: ClaudeProviderCapabilities,
+            turns,
+            onInterrupt: () => Effect.suspend(() => limitInFlight),
+          }),
+        );
         const sweeps = new Map<string, Effect.Effect<void>>();
         const base = McpToolkitSupport.makeMcpTestBaseLayer({
           prefix: "t3-task-cancel-usage-limit-",
           name: "task-cancel-usage-limit",
-          adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
+          adapterRegistry: ProviderAdapterRegistry.layerFromAdapters(adapters),
           settings: { autoResumeLimitedThreads: true },
           environmentDescriptor: descriptorOf(
             EnvironmentId.make("environment:task-cancel-limit"),
             "Task Cancel Limit",
           ),
         });
+        const defaultAutoProvider = yield* AutoProvider.AutoProvider;
         const layerTest = Layer.merge(
           OrchestratorMcpService.layer,
           UsageLimitRecoveryWorker.layer.pipe(
@@ -280,6 +292,12 @@ describe("limitRecoveryCommand arming", () => {
               Layer.succeed(UsageLimitRefill, {
                 read: () => Effect.sync(() => [{ account: "one", state }]),
                 changes: Stream.empty,
+              }),
+            ),
+            Layer.provide(
+              Layer.succeed(AutoProvider.AutoProvider, {
+                ...defaultAutoProvider,
+                move: ({ selection }) => Effect.succeed({ ...selection, instanceId: other }),
               }),
             ),
             Layer.provide(
@@ -425,7 +443,9 @@ describe("limitRecoveryCommand arming", () => {
                   message: "Claude usage limit reached.",
                   code: null,
                   retryable: null,
-                  resetAt: DateTime.formatIso(DateTime.add(now, { minutes: early ? 60 : 1 })),
+                  resetAt: DateTime.formatIso(
+                    DateTime.add(now, { minutes: early || isAuto ? 60 : 1 }),
+                  ),
                 },
                 threadDisposition: "reusable",
               },
@@ -482,9 +502,13 @@ describe("limitRecoveryCommand arming", () => {
               state = next;
             }
             yield* TestClock.adjust(REFILL_POLL_MS);
-          } else if (cancel !== "never") yield* TestClock.adjust("1 minute");
+          } else if (cancel !== "never" && !isAuto) yield* TestClock.adjust("1 minute");
           yield* sweep;
           const childAfter = yield* orchestrator.getThreadProjection(childThreadId);
+          assert.deepEqual(
+            childAfter.runs.map((run) => run.providerInstanceId),
+            isAuto ? [instanceId, other] : resumed ? [instanceId, instanceId] : [instanceId],
+          );
           assert.deepEqual(
             childAfter.messages.flatMap((message) =>
               message.role === "user" ? [message.text] : [],

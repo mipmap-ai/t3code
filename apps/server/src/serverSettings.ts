@@ -1,4 +1,5 @@
 import {
+  AUTO_PROVIDER_INSTANCE_ID,
   DEFAULT_SERVER_SETTINGS,
   type McpServerName,
   type McpServerProjectOverride,
@@ -322,9 +323,11 @@ function ensureProviderInstanceMutationAllowed(
   mutation: ProviderInstanceMutation,
   settingsPath: string,
 ): Effect.Effect<void, ServerSettingsError> {
+  // "auto" in a model selection means Ultra picks the provider, so no instance can take the name.
   if (
-    mutation.operation === "create" &&
-    Object.hasOwn(settings.providerInstances, mutation.instanceId)
+    (mutation.operation === "create" &&
+      Object.hasOwn(settings.providerInstances, mutation.instanceId)) ||
+    (mutation.operation !== "remove" && mutation.instanceId === AUTO_PROVIDER_INSTANCE_ID)
   ) {
     return Effect.fail(
       new ServerSettingsError({

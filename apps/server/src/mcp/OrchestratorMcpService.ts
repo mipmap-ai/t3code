@@ -1,6 +1,9 @@
 import { graphemeSegmenter } from "../utils/graphemePrefix.ts";
 
 import {
+  AUTO_PROVIDER_INSTANCE_ID,
+  AUTO_PROVIDER_MODEL,
+  type AutoProviderLevel,
   CommandId,
   ProviderDriverKind,
   type RunId,
@@ -30,6 +33,7 @@ import {
   type OrchestratorMcpDeleteScheduledTaskInput,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
+  type OrchestratorMcpRuntimeMode,
   type OrchestratorMcpDeleteScheduledTaskResult,
   type OrchestratorMcpListScheduledTasksResult,
   type OrchestratorMcpScheduledTask,
@@ -56,6 +60,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
+  type ProviderInstanceId,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -78,6 +83,7 @@ import {
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import { AUTO_PROVIDER_LEVELS, autoModelSelection, offersAuto } from "@t3tools/shared/autoProvider";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -172,6 +178,8 @@ import {
   runtimeModeRank,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
+import * as AutoProvider from "../provider/AutoProvider.ts";
+import { readAutoTarget } from "./autoTarget.ts";
 import { bannedModelRefusal } from "./bannedModels.ts";
 import {
   assertSendableThread,
@@ -224,6 +232,12 @@ function promptTitle(prompt: string): string {
   }
   return title;
 }
+
+const requestAuto = (level: AutoProviderLevel | undefined): ModelSelection => ({
+  instanceId: AUTO_PROVIDER_INSTANCE_ID,
+  model: AUTO_PROVIDER_MODEL,
+  ...(level === undefined ? {} : { options: [{ id: "effort", value: level }] }),
+});
 
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
@@ -538,6 +552,22 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
     ...(defaultValue === undefined ? {} : { default: defaultValue }),
   };
 }
+
+/** Agents trust the provider list over any description, so Auto has to be on it to be used by name. */
+const AUTO_CAPABILITY: OrchestratorMcpCapabilitiesResult["providers"][number] = {
+  providerInstanceId: AUTO_PROVIDER_INSTANCE_ID,
+  driverKind: ProviderDriverKind.make("auto"),
+  displayName: "Auto: the provider with the most weekly budget left",
+  models: [
+    {
+      id: AUTO_PROVIDER_MODEL,
+      options: [{ id: "effort", values: [...AUTO_PROVIDER_LEVELS], default: "medium" }],
+    },
+  ],
+  canRunChildTask: true,
+  canRunCrossProviderChildTask: true,
+  constraints: [],
+};
 
 const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
@@ -1729,6 +1759,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const refuseBanned = yield* bannedModelRefusal;
+  const autoProvider = yield* AutoProvider.AutoProvider;
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
 
@@ -2080,6 +2111,59 @@ const make = Effect.gen(function* () {
       Effect.tap(refuseBannedTarget),
     );
   };
+
+  /** The target of new work, where Auto may pick it. A retry keeps what its first attempt started. */
+  const resolveWorkTarget = Effect.fn("OrchestratorMcpService.resolveWorkTarget")(function* (
+    input: Pick<
+      Parameters<typeof resolveTargetRechecking>[0],
+      "parent" | "target" | "providers" | "cwd"
+    > & {
+      readonly surface: AutoProvider.AutoSurface;
+      readonly requestKey: string;
+      readonly runtimeMode: OrchestratorMcpRuntimeMode | undefined;
+      readonly isRetry: boolean;
+      /** The instance a retried thread already runs on. */
+      readonly committedInstanceId?: ProviderInstanceId | undefined;
+    },
+  ): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
+    const { parent, requestKey, surface, isRetry, committedInstanceId } = input;
+    const auto = yield* readAutoTarget(input.target);
+    if (auto !== null && !isRetry) {
+      const { thread } = parent;
+      const work = {
+        surface,
+        requestKey,
+        projectId: thread.projectId,
+        runtimeMode: yield* resolveRuntimeMode(thread.runtimeMode, input.runtimeMode),
+        inherited: thread.modelSelection,
+      };
+      const picked = yield* auto.request === "default"
+        ? autoProvider.forAgent({ ...work, level: auto.level, parentThreadId: thread.id })
+        : autoProvider
+            .pick({ ...work, requested: requestAuto(auto.level) })
+            .pipe(Effect.mapError(({ message }) => failure("provider_unavailable", message)));
+      if (picked !== null) {
+        return {
+          modelSelection: picked,
+          supportedRuntimeModes: (yield* providerRegistry.getProviders).find(
+            ({ instanceId }) => instanceId === picked.instanceId,
+          )?.supportedRuntimeModes,
+        };
+      }
+    }
+    const target = auto?.request === "auto" ? {} : input.target;
+    return yield* resolveTargetRechecking({
+      parent,
+      target:
+        committedInstanceId === undefined
+          ? target
+          : { ...target, providerInstanceId: committedInstanceId },
+      providers: input.providers,
+      cwd: input.cwd,
+      skipProjectEnablementFilter: isRetry,
+      skipAgentModeRefusal: isRetry,
+    });
+  });
 
   /**
    * The user's top starred model on this instance, else their top visible model. With every model
@@ -2931,8 +3015,12 @@ const make = Effect.gen(function* () {
             : "bindToCurrentThread binds to this thread, which belongs to a different project.",
         );
       }
-      const modelSelection =
+      const inherited =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+      // A task from an Auto thread picks again on every start.
+      const modelSelection = inherited.auto
+        ? autoModelSelection(inherited.auto.level, inherited.auto.without)
+        : inherited;
       if (input.enabled !== false) yield* refuseBanned(modelSelection);
       const derivedTitle = promptTitle(input.prompt);
       const title =
@@ -3485,10 +3573,50 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms =
         input.search?.normalize("NFD").toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const favorites = settings.favorites ?? [];
+      const listings = providers.map((provider) => {
+        const isFavorite = (model: ServerProviderModel) =>
+          favorites.some(
+            (favorite) =>
+              favorite.provider === provider.instanceId &&
+              resolveModelFavoriteSlug([provider], favorite) === model.slug,
+          );
+        return {
+          provider,
+          isFavorite,
+          ...listCapabilityModels({
+            provider,
+            preferences: settings.providerModelPreferences?.[provider.instanceId],
+            searchTerms,
+            isPinned: (model) =>
+              model.isCustom ||
+              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
+              isFavorite(model),
+          }),
+        };
+      });
+      // Another machine placing work that Auto chose needs to know its plan has room here too.
+      const searched =
+        scope.client?.linked === true && searchTerms.length > 0
+          ? listings.flatMap(({ provider: { instanceId }, listed }) =>
+              listed.map(({ slug }) => ({ instanceId, model: slug })),
+            )
+          : [];
+      const areReady = yield* autoProvider.areReady(searched);
+      const isReady = (instanceId: ProviderInstanceId, model: string) =>
+        searched.some(
+          (route, index) =>
+            areReady[index] && route.instanceId === instanceId && route.model === model,
+        );
+      // Read after the readiness check, which may have refreshed them.
+      const readings = searched.length > 0 ? yield* loadProviders : providers;
       const sources = Option.isSome(usageLimitSources)
         ? yield* usageLimitSources.value.current
         : [];
       const now = yield* Clock.currentTimeMillis;
+      const listsAuto =
+        searchTerms.every((term) => "auto".includes(term)) &&
+        offersAuto(providers.filter(enabledForCaller), sources);
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3503,61 +3631,50 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        providers: providers.map((provider) => {
-          // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
-            enabledForCaller(provider) ? provider : { ...provider, enabled: false },
-            orchestrationCapableInstanceIds.has(provider.instanceId),
-          );
-          const isFavorite = (model: ServerProviderModel) =>
-            (settings.favorites ?? []).some(
-              (favorite) =>
-                favorite.provider === provider.instanceId &&
-                resolveModelFavoriteSlug([provider], favorite) === model.slug,
+        providers: (listsAuto ? [AUTO_CAPABILITY] : []).concat(
+          listings.map(({ provider, isFavorite, listed, omitted }) => {
+            // Snapshots list instances any project enables; delegate_task checks the caller's project.
+            const constraints = providerConstraints(
+              enabledForCaller(provider) ? provider : { ...provider, enabled: false },
+              orchestrationCapableInstanceIds.has(provider.instanceId),
             );
-          const { listed, omitted } = listCapabilityModels({
-            provider,
-            preferences: settings.providerModelPreferences?.[provider.instanceId],
-            searchTerms,
-            isPinned: (model) =>
-              model.isCustom ||
-              (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-              isFavorite(model),
-          });
-          const [billing, ...otherBilling] = new Set(
-            listed.map((model) => billingOf(provider, sources, model.slug)),
-          );
-          const usedUp = areUsedUp(
-            listed.map((model) => ({ provider, sources, model: model.slug })),
-            now,
-          );
-          return {
-            providerInstanceId: provider.instanceId,
-            driverKind: provider.driver,
-            displayName: provider.displayName ?? null,
-            ...(billing && otherBilling.length === 0 ? { billing } : {}),
-            models: listed.map((model, index) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
-              return {
-                id: model.slug,
-                ...(model.name.toLowerCase() === model.slug.toLowerCase()
-                  ? {}
-                  : { label: model.name }),
-                ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
-                ...(isFavorite(model) ? { favorite: true as const } : {}),
-                ...(usedUp[index] ? { usedUp: true as const } : {}),
-              };
-            }),
-            ...(omitted === 0 ? {} : { omittedModels: omitted }),
-            ...(provider.supportedRuntimeModes === undefined ||
-            provider.supportedRuntimeModes.length === 0
-              ? {}
-              : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
-          };
-        }),
+            const read = readings.find((it) => it.instanceId === provider.instanceId) ?? provider;
+            const [billing, ...otherBilling] = new Set(
+              listed.map((model) => billingOf(read, sources, model.slug)),
+            );
+            const usedUp = areUsedUp(
+              listed.map((model) => ({ provider: read, sources, model: model.slug })),
+              now,
+            );
+            return {
+              providerInstanceId: provider.instanceId,
+              driverKind: provider.driver,
+              displayName: provider.displayName ?? null,
+              ...(billing && otherBilling.length === 0 ? { billing } : {}),
+              models: listed.map((model, index) => {
+                const options = model.capabilities?.optionDescriptors ?? [];
+                return {
+                  id: model.slug,
+                  ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                    ? {}
+                    : { label: model.name }),
+                  ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
+                  ...(isFavorite(model) ? { favorite: true as const } : {}),
+                  ...(usedUp[index] ? { usedUp: true as const } : {}),
+                  ...(isReady(provider.instanceId, model.slug) ? { autoReady: true as const } : {}),
+                };
+              }),
+              ...(omitted === 0 ? {} : { omittedModels: omitted }),
+              ...(provider.supportedRuntimeModes === undefined ||
+              provider.supportedRuntimeModes.length === 0
+                ? {}
+                : { runtimeModes: [...provider.supportedRuntimeModes] }),
+              canRunChildTask: constraints.length === 0,
+              canRunCrossProviderChildTask: constraints.length === 0,
+              constraints: [...constraints],
+            };
+          }),
+        ),
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,
@@ -3571,16 +3688,21 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, asked) {
-      let input = asked;
+      let input: RemoteDelegation.PlacedTask = asked;
+      const key = yield* requestKey(asked.clientRequestId);
       if (asked.target?.environmentId === PeerForwarding.AUTO_ENVIRONMENT) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
         const { environmentId: _auto, ...target } = asked.target;
         const here = Effect.gen(function* () {
-          const resolved = yield* resolveTargetRechecking({
+          const resolved = yield* resolveWorkTarget({
             parent,
             target,
             providers: yield* loadProviders,
             cwd: yield* parentWorkspaceCwd(parent),
+            surface: "delegate",
+            requestKey: stableCommandId({ scope, requestKey: key, operation: "delegate-task" }),
+            runtimeMode: asked.runtimeMode,
+            isRetry: false,
           });
           return {
             modelSelection: resolved.modelSelection,
@@ -3635,20 +3757,21 @@ const make = Effect.gen(function* () {
         );
       }
       const providers = yield* loadProviders;
-      const key = yield* requestKey(input.clientRequestId);
       const commandId = stableCommandId({
         scope,
         requestKey: key,
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
+      const target = yield* resolveWorkTarget({
         parent,
         target: input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        surface: "delegate",
+        requestKey: commandId,
+        runtimeMode: input.runtimeMode,
+        isRetry: isRetryOfAcceptedDelegation,
       });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
@@ -4086,19 +4209,16 @@ const make = Effect.gen(function* () {
                     .getThreadShell(threadId)
                     .pipe(Effect.mapError(threadManagementFailure))
                 : null;
-              const target = yield* resolveTargetRechecking({
+              const target = yield* resolveWorkTarget({
                 parent,
-                target:
-                  committedThread === null
-                    ? request.target
-                    : {
-                        ...request.target,
-                        providerInstanceId: committedThread.modelSelection.instanceId,
-                      },
+                target: request.target,
                 providers,
                 cwd,
-                skipProjectEnablementFilter: isRetryOfAcceptedCreation,
-                skipAgentModeRefusal: isRetryOfAcceptedCreation,
+                surface: "agent_launch",
+                requestKey: commandId,
+                runtimeMode: request.runtimeMode,
+                isRetry: isRetryOfAcceptedCreation,
+                committedInstanceId: committedThread?.modelSelection.instanceId,
               });
               const runtimeMode = yield* resolveRuntimeMode(
                 parent.thread.runtimeMode,

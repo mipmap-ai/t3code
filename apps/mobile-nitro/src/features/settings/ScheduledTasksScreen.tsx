@@ -1,4 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  requestedModelSelection,
+  serverConfigWithAuto,
+} from "@t3tools/client-runtime/auto-provider";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_WEBHOOK_PROMPT,
@@ -494,7 +498,13 @@ function ScheduledTaskEditor(props: {
       const config = appAtomRegistry.get(
         serverEnvironment.configValueAtom(props.initialEnvironmentId),
       );
-      return createDraft(project?.id ?? null, scheduledTaskDefaultModel(config, project));
+      return createDraft(
+        project?.id ?? null,
+        scheduledTaskDefaultModel(
+          serverConfigWithAuto(config, config?.settings.defaultModelSelection),
+          project,
+        ),
+      );
     },
   });
   const environmentId = activeSession?.environmentId ?? props.initialEnvironmentId;
@@ -535,11 +545,13 @@ function ScheduledTaskEditor(props: {
   const destinationLabel = useScheduledTaskDestinationLabel(environmentId, draft.threadId);
   const boundThread = useScheduledTaskThread(environmentId, draft.threadId);
   // Bound runs use the thread's current model, so the locked row shows that one.
-  const shownSelection =
+  const savedSelection =
     draft.threadId === null ? draft.modelSelection : (boundThread?.modelSelection ?? null);
-  const modelOptions = buildModelOptions(config, shownSelection, draft.projectId);
+  const pickerConfig = serverConfigWithAuto(config, savedSelection);
+  const shownSelection = savedSelection && requestedModelSelection(pickerConfig, savedSelection);
+  const modelOptions = buildModelOptions(pickerConfig, shownSelection, draft.projectId);
   const modelLabel =
-    findModelOption(config, modelOptions, shownSelection)?.label ??
+    findModelOption(pickerConfig, modelOptions, shownSelection)?.label ??
     shownSelection?.model ??
     (modelOptions.length > 0 ? m(msg("Choose model")) : m(msg("No models available")));
 
@@ -595,7 +607,10 @@ function ScheduledTaskEditor(props: {
     if (task !== null || nextEnvironmentId === environmentId) return;
     const nextConfig = appAtomRegistry.get(serverEnvironment.configValueAtom(nextEnvironmentId));
     const nextProject = defaultProjectForEnvironment(allProjects, nextEnvironmentId);
-    const nextModel = scheduledTaskDefaultModel(nextConfig, nextProject);
+    const nextModel = scheduledTaskDefaultModel(
+      serverConfigWithAuto(nextConfig, nextConfig?.settings.defaultModelSelection),
+      nextProject,
+    );
     const nextDraft = {
       ...draft,
       projectId: nextProject?.id ?? null,
@@ -887,7 +902,7 @@ function ScheduledTaskEditor(props: {
                   const project = projects.find((item) => item.id === id);
                   if (!project) return;
                   updateDraft((current) => {
-                    const selectedProvider = config?.providers.find(
+                    const selectedProvider = pickerConfig?.providers.find(
                       (provider) => provider.instanceId === current.modelSelection?.instanceId,
                     );
                     const keepsExplicitModel =
@@ -909,7 +924,10 @@ function ScheduledTaskEditor(props: {
                       ...changeDraftProject(current, project.id),
                       modelSelection: keepsExplicitModel
                         ? current.modelSelection
-                        : scheduledTaskDefaultModel(config, project),
+                        : scheduledTaskDefaultModel(
+                            serverConfigWithAuto(config, config?.settings.defaultModelSelection),
+                            project,
+                          ),
                       modelSelectionIsExplicit: keepsExplicitModel,
                     };
                   });
@@ -930,6 +948,7 @@ function ScheduledTaskEditor(props: {
               environmentId,
               projectId: draft.projectId,
               selection: draft.modelSelection,
+              offersAuto: true,
               runtimeMode: effectiveRuntimeMode,
               onSelectModel: (modelSelection) =>
                 updateDraft((current) => ({

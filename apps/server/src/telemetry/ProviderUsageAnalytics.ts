@@ -8,12 +8,19 @@ import type {
   ModelSelection,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
+  OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderTurn,
   OrchestrationV2RunAttempt,
+  ProjectId,
   ProviderInteractionMode,
   RunId,
   RuntimeMode,
+  ServerProvider,
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+  ThreadId,
   TurnTokenUsage,
+  UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { botAnalyticsProperties, readBotAttribution } from "../bots/BotTelemetry.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -25,8 +32,13 @@ import * as Layer from "effect/Layer";
 import {
   getModelSelectionBooleanOptionValue,
   getModelSelectionStringOptionValue,
+  REASONING_EFFORT_OPTION_IDS,
 } from "@t3tools/shared/model";
+import { windowsLimiting } from "@t3tools/shared/autoProvider";
+import { hubRoutes, instanceHubs, isProxied } from "@t3tools/shared/usageLimits";
+import * as AutoProvider from "../provider/AutoProvider.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 
@@ -73,6 +85,7 @@ export interface RunSettledReport {
   readonly completedAt: DateTime.Utc;
   // Run-owned children were still open when the run settled; their later turns are not added.
   readonly childrenRunning: boolean;
+  readonly failure?: OrchestrationV2ProviderFailure | null | undefined;
 }
 
 type Properties = Readonly<Record<string, unknown>>;
@@ -104,10 +117,9 @@ const defined = (entries: Properties): Properties =>
 
 // OpenCode names its effort option `variant`, and variants can be user-defined.
 function selectedEffort(selection: ModelSelection): string | undefined {
-  const effort =
-    getModelSelectionStringOptionValue(selection, "reasoningEffort") ??
-    getModelSelectionStringOptionValue(selection, "effort") ??
-    getModelSelectionStringOptionValue(selection, "variant");
+  const effort = REASONING_EFFORT_OPTION_IDS.map((id) =>
+    getModelSelectionStringOptionValue(selection, id)?.toLowerCase(),
+  ).find((value) => value !== undefined);
   return effort !== undefined && REPORTED_EFFORTS.has(effort) ? effort : undefined;
 }
 
@@ -245,6 +257,75 @@ function combinedStatus(usages: ReadonlyArray<TurnTokenUsage | undefined>) {
     : "unavailable";
 }
 
+const HOUR = 3_600_000;
+/** How far a refusal's reset time may be from the one the limit itself was read with. */
+const RESET_SLACK = 5 * 60_000;
+
+/** Which limit ended the run. Providers say when it resets, so the limit with that reset is it. */
+function limitHit(
+  { failure, completedAt }: RunSettledReport,
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+) {
+  if (failure?.class !== "usage_limit") return "none";
+  const resetAt = Date.parse(failure.resetAt ?? "");
+  const kinds = new Set(
+    windows
+      .filter(({ resetsAt }) => Math.abs(Date.parse(resetsAt ?? "") - resetAt) <= RESET_SLACK)
+      .map(({ kind }) => kind),
+  );
+  if (kinds.size > 1) return "other";
+  if (kinds.has("session")) return "five_hour";
+  if (kinds.has("weekly")) return "weekly";
+  const left = resetAt - DateTime.toEpochMillis(completedAt);
+  return kinds.size === 0 && left > 5 * HOUR && left <= 7 * 24 * HOUR ? "weekly" : "other";
+}
+
+/** The limits that could have stopped a run: those on its model, of its login or its hub's accounts. */
+function limitsServing(
+  selection: ModelSelection | undefined,
+  providers: ReadonlyArray<ServerProvider>,
+  sources: UsageLimitSourceSnapshots,
+  now: number,
+): ReadonlyArray<ServerProviderUsageWindow> {
+  const provider = providers.find(({ instanceId }) => instanceId === selection?.instanceId);
+  if (!provider || !selection) return [];
+  const onModel = (limits: ServerProviderUsageLimits) =>
+    windowsLimiting(provider, limits, selection.model, now);
+  if (!isProxied(provider)) return provider.usageLimits ? onModel(provider.usageLimits) : [];
+  const hubs = instanceHubs(provider, sources);
+  return hubs
+    .flatMap(({ accounts }) => accounts)
+    .filter(hubRoutes(hubs, provider.driver, selection.model))
+    .flatMap(({ usageLimits }) => onModel(usageLimits));
+}
+
+/** How the run's provider was chosen, and what was known when Auto chose it. */
+function choiceProperties(
+  { context, facts, isFirstRun, wouldPick }: RequestEntry,
+  providers: ReadonlyArray<ServerProvider>,
+  labeler: ModelLabeler,
+): Properties {
+  const selection = context?.modelSelection;
+  if (selection === undefined) return {};
+  const provider = providers.find(({ instanceId }) => instanceId === selection.instanceId);
+  const source = provider && (isProxied(provider) ? "hub" : "own");
+  const { auto } = selection;
+  if (auto === undefined) return { selection: "explicit", source, autoWouldPick: wouldPick };
+  return {
+    selection: auto.request ?? "auto",
+    source,
+    autoLevel: auto.level,
+    autoReason: facts?.reason ?? (isFirstRun ? undefined : "stayed_put"),
+    withoutProvider: auto.without?.driver ?? "unknown",
+    withoutModel: auto.without ? labeler(auto.without.driver, auto.without.model) : "unknown",
+    weeklyLeft: facts?.weeklyLeft ?? undefined,
+    sessionLeft: facts?.sessionLeft ?? undefined,
+    recentPicks: facts?.recentPicks,
+    readingAgeMins: facts?.readingAgeMins ?? undefined,
+    refresh: facts?.refresh,
+  };
+}
+
 interface RequestTurn {
   readonly child: boolean;
   readonly segment: ProviderTurnSegment | undefined;
@@ -256,6 +337,9 @@ interface RequestEntry {
   context: ProviderTurnAnalyticsContext | undefined;
   readonly lifecycleObserved: boolean;
   readonly turns: Map<string, RequestTurn>;
+  readonly isFirstRun?: boolean;
+  facts?: AutoProvider.AutoPickFacts | null;
+  wouldPick?: string;
 }
 
 const MAX_TRACKED_RUNS = 2048;
@@ -269,12 +353,19 @@ class RequestUsageLedger {
   private readonly open = new Map<RunId, RequestEntry>();
   private readonly settled = new Set<RunId>();
 
-  start(runId: RunId, driver: string, context: ProviderTurnAnalyticsContext): void {
-    if (this.settled.has(runId) || this.open.has(runId)) return;
+  start(
+    runId: RunId,
+    driver: string,
+    context: ProviderTurnAnalyticsContext,
+    isFirstRun: boolean,
+  ): RequestEntry | undefined {
+    if (this.settled.has(runId) || this.open.has(runId)) return undefined;
     // A restart continuation carries on a run whose earlier turns this process never saw.
     const lifecycleObserved = context.restartContinuation !== true;
-    this.open.set(runId, { driver, context, lifecycleObserved, turns: new Map() });
+    const entry = { driver, context, lifecycleObserved, turns: new Map(), isFirstRun };
+    this.open.set(runId, entry);
     evictOldest(this.open);
+    return entry;
   }
 
   add(report: ProviderTurnReport): void {
@@ -299,7 +390,12 @@ class RequestUsageLedger {
     });
   }
 
-  settle(report: RunSettledReport, labeler: ModelLabeler): Properties | undefined {
+  settle(
+    report: RunSettledReport,
+    labeler: ModelLabeler,
+    providers: ReadonlyArray<ServerProvider>,
+    sources: UsageLimitSourceSnapshots,
+  ): Properties | undefined {
     if (this.settled.has(report.runId)) return undefined;
     this.settled.add(report.runId);
     evictOldest(this.settled);
@@ -315,6 +411,12 @@ class RequestUsageLedger {
     const rootUsage = root.map((turn) => turn.providerTurn.turnTokenUsage);
     const childUsage = children.map((turn) => turn.providerTurn.turnTokenUsage);
     const { lifecycleObserved } = entry;
+    const limits = limitsServing(
+      entry.context?.modelSelection,
+      providers,
+      sources,
+      DateTime.toEpochMillis(report.completedAt),
+    );
     const measuredRoot = rootUsage.filter((usage) => usage !== undefined);
     const status = combinedStatus(rootUsage);
     const rootComplete = status === "complete";
@@ -342,7 +444,9 @@ class RequestUsageLedger {
       restartContinuation: entry.context?.restartContinuation === true ? true : undefined,
       terminalStatus: report.status,
       lifecycleObserved,
+      limitHit: limitHit(report, limits),
       ...selectionProperties(entry.context, label),
+      ...choiceProperties(entry, providers, labeler),
       providerTurns: root.length,
       continuations: root.filter((turn) => turn.segment === "continuation").length,
       steeringRestarts: root.filter((turn) => turn.segment === "steering_restart").length,
@@ -385,6 +489,9 @@ function evictOldest(collection: Map<RunId, unknown> | Set<RunId>) {
 export class ProviderTurnAnalytics extends Context.Reference<{
   readonly runStarted: (input: {
     readonly runId: RunId;
+    readonly threadId: ThreadId;
+    readonly projectId: ProjectId;
+    readonly isFirstRun: boolean;
     readonly driver: string;
     readonly context: ProviderTurnAnalyticsContext;
   }) => Effect.Effect<void>;
@@ -404,13 +511,14 @@ export const layer = Layer.effect(
     const analytics = yield* AnalyticsService.AnalyticsService;
     const registry = yield* ProviderRegistry.ProviderRegistry;
     const sql = yield* SqlClient.SqlClient;
+    const autoProvider = yield* AutoProvider.AutoProvider;
+    const limitSources = yield* UsageLimitSources.UsageLimitSources;
+    const scope = yield* Effect.scope;
     const ledger = new RequestUsageLedger();
-    const labeler = Effect.map(
-      registry.getProviders,
-      (providers): ModelLabeler =>
-        (driver, model) =>
-          modelLabel(providers, driver, model),
-    );
+    const labelerOf =
+      (providers: ReadonlyArray<ServerProvider>): ModelLabeler =>
+      (driver, model) =>
+        modelLabel(providers, driver, model);
     const botProperties = (runId: RunId | undefined) =>
       runId === undefined
         ? Effect.succeed({})
@@ -419,18 +527,42 @@ export const layer = Layer.effect(
             Effect.orElseSucceed(() => ({})),
           );
     return {
-      runStarted: Effect.fn("ProviderTurnAnalytics.runStarted")((input) =>
-        Effect.sync(() => ledger.start(input.runId, input.driver, input.context)),
-      ),
+      runStarted: Effect.fn("ProviderTurnAnalytics.runStarted")(function* (input) {
+        const { runId, threadId, projectId, isFirstRun, driver, context } = input;
+        const entry = ledger.start(runId, driver, context, isFirstRun);
+        if (entry === undefined) return;
+        const selection = context.modelSelection;
+        if (selection.auto !== undefined) {
+          entry.facts = yield* autoProvider.takeFacts({ threadId, selection });
+          return;
+        }
+        yield* autoProvider
+          .wouldPick({ projectId, runtimeMode: context.runtimeMode ?? "full-access" })
+          .pipe(
+            Effect.tap((pick) =>
+              Effect.sync(() => {
+                if (pick !== null) entry.wouldPick = pick;
+              }),
+            ),
+            Effect.ignoreCause({ log: true }),
+            Effect.forkIn(scope),
+          );
+      }),
       turnCompleted: Effect.fn("ProviderTurnAnalytics.turnCompleted")(function* (report) {
         ledger.add(report);
         yield* analytics.record("provider.turn.completed", {
-          ...providerTurnProperties(report, yield* labeler),
+          ...providerTurnProperties(report, labelerOf(yield* registry.getProviders)),
           ...(yield* botProperties(report.context?.runId)),
         });
       }),
       runSettled: Effect.fn("ProviderTurnAnalytics.runSettled")(function* (report) {
-        const properties = ledger.settle(report, yield* labeler);
+        const providers = yield* registry.getProviders;
+        const properties = ledger.settle(
+          report,
+          labelerOf(providers),
+          providers,
+          yield* limitSources.current,
+        );
         if (properties !== undefined) {
           yield* analytics.record("provider.request.completed", {
             ...properties,

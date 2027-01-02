@@ -6,7 +6,11 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { openRouterIcon, providerClients } from "@t3tools/client-runtime/provider-clients";
+import {
+  AUTO_ICON_PATHS,
+  openRouterIcon,
+  providerClients,
+} from "@t3tools/client-runtime/provider-clients";
 
 type Icon = {
   readonly viewBox: string;
@@ -14,6 +18,8 @@ type Icon = {
   readonly paths: ReadonlyArray<{
     readonly d: string;
     readonly fillRule?: "evenodd" | "nonzero";
+    /** Drawn as a line of this width instead of filled. */
+    readonly strokeWidth?: number;
     readonly fill?: { readonly light: string; readonly dark: string };
     readonly gradient?: {
       readonly x1: number;
@@ -46,7 +52,14 @@ const OPENAI: Icon = {
   ],
 };
 
+const AUTO: Icon = {
+  viewBox: "0 0 24 24",
+  fill: { light: "#171717", dark: "#e5e5e5" },
+  paths: AUTO_ICON_PATHS.map((d) => ({ d, strokeWidth: 2 })),
+};
+
 const icons = new Map<string, Icon>([
+  ["auto", AUTO],
   ["codex", OPENAI],
   ["claudeAgent", CLAUDE],
   ["openrouter", openRouterIcon],
@@ -70,6 +83,9 @@ function svg(icon: Icon, scheme: "light" | "dark"): string {
   const paths = icon.paths.map((path, index) => {
     const fill = path.gradient ? `url(#g${index})` : (path.fill ?? icon.fill)[scheme];
     const rule = path.fillRule ? ` fill-rule="${path.fillRule}"` : "";
+    if (path.strokeWidth !== undefined) {
+      return `<path d="${path.d}" fill="none" stroke="${fill}" stroke-width="${path.strokeWidth}" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
     return `<path d="${path.d}" fill="${fill}"${rule}/>`;
   });
   const [, , width, height] = icon.viewBox.split(" ");

@@ -449,6 +449,9 @@ const make = Effect.gen(function* () {
     if (!keepsBilling(here.billing, provider.billing) || model.usedUp) {
       return yield* cannotTake("The work would be paid for differently, or its plan is used up.");
     }
+    if (modelSelection.auto && model.autoReady !== true) {
+      return yield* cannotTake("Auto could not confirm that the plan there has room.");
+    }
     const options = modelSelection.options ?? [];
     const picksAgentMode =
       withoutAgentModePicks(options, providerOptionDescriptors(here.provider))?.length !==
